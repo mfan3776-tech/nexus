@@ -2519,6 +2519,72 @@ return result;`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeParallelFailFastFalseCollectsFailedAgent(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-parallel-fail-fast",
+		Name:       "parallel-fail-fast-flow",
+		Title:      "Parallel fail fast flow",
+		Script: `const work = await parallel([
+  () => agent("write report", { label: "write" }),
+  () => agent("verify report", { label: "verify" }),
+], { failFast: false });
+const failed = work.filter(item => item?.status === "failed");
+return { status: failed.length ? "needs_retry" : "succeeded", failed, work };`,
+	}
+	run := protocol.WorkflowRun{RunID: "run-parallel-fail-fast"}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 2 {
+		t.Fatalf("pending parallel result = %+v", result)
+	}
+	callKeys := map[string]string{}
+	for _, call := range result.AgentCalls {
+		callKeys[call.Label] = call.Key
+	}
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-write",
+			NodeKey:   "write",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": callKeys["write"]},
+			Output: map[string]any{
+				"patch": map[string]any{"status": "succeeded", "summary": "draft"},
+			},
+		},
+		{
+			NodeRunID: "nr-verify",
+			NodeKey:   "verify",
+			Status:    protocol.WorkflowNodeRunStatusFailed,
+			Error:     "verification failed",
+			Input:     map[string]any{"call_key": callKeys["verify"]},
+			Output: map[string]any{
+				"patch": map[string]any{"status": "failed", "summary": "missing evidence"},
+			},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	failed, _ := value["failed"].([]any)
+	if result.Pending || !ok ||
+		value["status"] != "needs_retry" ||
+		len(failed) != 1 {
+		t.Fatalf("completed parallel result = %+v", result)
+	}
+	failedItem, _ := failed[0].(map[string]any)
+	if failedItem["summary"] != "missing evidence" {
+		t.Fatalf("failed parallel item = %+v", failedItem)
+	}
+}
+
 func TestListCommandsSyncsClaudeWorkflowFiles(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

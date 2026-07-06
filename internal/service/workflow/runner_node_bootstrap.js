@@ -143,6 +143,16 @@ function completed_agent_error(result) {
   return error;
 }
 
+function failed_parallel_result(error) {
+  if (error && error.workflowAgentValue !== undefined) {
+    return error.workflowAgentValue;
+  }
+  return {
+    status: String(error && error.workflowAgentStatus ? error.workflowAgentStatus : "failed"),
+    error: String(error && error.message ? error.message : error),
+  };
+}
+
 async function main() {
   const request = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
   const agent_calls = [];
@@ -198,6 +208,7 @@ async function main() {
     const values = Array.isArray(tasks) ? tasks : [];
     const rawConcurrency = Number(options.concurrency || options.maxConcurrency || 16);
     const concurrency = Math.max(1, Math.min(Number.isFinite(rawConcurrency) ? rawConcurrency : 16, 16));
+    const fail_fast = options.failFast !== false && options.fail_fast !== false;
     const results = new Array(values.length);
     let next = 0;
     let pending = false;
@@ -214,6 +225,10 @@ async function main() {
         } catch (error) {
           if (is_workflow_pending(error)) {
             pending = true;
+            continue;
+          }
+          if (!fail_fast) {
+            results[index] = failed_parallel_result(error);
             continue;
           }
           throw error;
