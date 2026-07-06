@@ -1003,6 +1003,92 @@ func TestRoomTaskEventBindsWorkflowNodeByMetadata(t *testing.T) {
 	}
 }
 
+func TestRoomTaskEventIgnoresUnscopedAndForeignTaskEvents(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 17, 30, 0, 0, time.UTC)
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "scoped-task-flow",
+		Title:       "Scoped task flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "only", Title: "Only", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.NodeRuns) != 1 {
+		t.Fatalf("node runs = %+v", run.NodeRuns)
+	}
+	nodeRunID := run.NodeRuns[0].NodeRunID
+	observer := service.observeRoomWorkflowEvent(*run)
+
+	observer(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-unscoped",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 17, 31, 0, 0, time.UTC).UnixMilli(),
+	})
+	observer(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype":     "task_started",
+				"task_id":     "task-foreign",
+				"workflow_id": definition.WorkflowID,
+				"run_id":      "other-run",
+				"node_run_id": nodeRunID,
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 17, 32, 0, 0, time.UTC).UnixMilli(),
+	})
+	observer(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype":     "task_started",
+				"task_id":     "task-current",
+				"workflow_id": definition.WorkflowID,
+				"run_id":      run.RunID,
+				"node_run_id": nodeRunID,
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 17, 33, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedRun.NodeRuns[0].TaskID != "task-current" {
+		t.Fatalf("node run task binding = %+v", updatedRun.NodeRuns[0])
+	}
+	if updatedRun.NodeRuns[0].Output["run_id"] != run.RunID {
+		t.Fatalf("node run output = %+v", updatedRun.NodeRuns[0].Output)
+	}
+}
+
 func TestCreateRunCreatesDynamicNodeRunsForScriptFanout(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

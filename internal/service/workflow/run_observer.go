@@ -12,15 +12,17 @@ import (
 )
 
 type workflowRoomTaskEvent struct {
-	Subtype   string
-	TaskID    string
-	NodeRunID string
-	NodeKey   string
-	Status    protocol.WorkflowNodeRunStatus
-	StatusRaw string
-	Output    map[string]any
-	Error     string
-	EventTime time.Time
+	Subtype    string
+	TaskID     string
+	WorkflowID string
+	RunID      string
+	NodeRunID  string
+	NodeKey    string
+	Status     protocol.WorkflowNodeRunStatus
+	StatusRaw  string
+	Output     map[string]any
+	Error      string
+	EventTime  time.Time
 }
 
 func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNodeRunID ...string) roomsvc.RoomEventObserver {
@@ -34,6 +36,9 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 		}
 		taskEvent, ok := workflowRoomTaskEventFromRoomEvent(event, s.nowFn())
 		if !ok {
+			return
+		}
+		if !workflowRoomTaskEventMatchesRun(run, taskEvent, preferred) {
 			return
 		}
 		startedAt := taskEvent.EventTime
@@ -108,16 +113,32 @@ func workflowRoomTaskEventFromRoomEvent(event protocol.EventMessage, fallback ti
 	output := workflowTaskOutput(message, metadata, progress, event, subtype, taskID, statusRaw, eventTime)
 	status = workflowNodeRunStatusFromOutput(status, output)
 	return workflowRoomTaskEvent{
-		Subtype:   subtype,
-		TaskID:    taskID,
-		NodeRunID: workflowFirstNonEmpty(workflowString(metadata["node_run_id"]), workflowString(progress["node_run_id"])),
-		NodeKey:   workflowFirstNonEmpty(workflowString(metadata["node_key"]), workflowString(progress["node_key"])),
-		Status:    status,
-		StatusRaw: statusRaw,
-		Output:    output,
-		Error:     workflowTaskError(status, statusRaw, message, metadata),
-		EventTime: eventTime,
+		Subtype:    subtype,
+		TaskID:     taskID,
+		WorkflowID: workflowFirstNonEmpty(workflowString(metadata["workflow_id"]), workflowString(progress["workflow_id"])),
+		RunID:      workflowFirstNonEmpty(workflowString(metadata["run_id"]), workflowString(progress["run_id"])),
+		NodeRunID:  workflowFirstNonEmpty(workflowString(metadata["node_run_id"]), workflowString(progress["node_run_id"])),
+		NodeKey:    workflowFirstNonEmpty(workflowString(metadata["node_key"]), workflowString(progress["node_key"])),
+		Status:     status,
+		StatusRaw:  statusRaw,
+		Output:     output,
+		Error:      workflowTaskError(status, statusRaw, message, metadata),
+		EventTime:  eventTime,
 	}, true
+}
+
+func workflowRoomTaskEventMatchesRun(run protocol.WorkflowRun, taskEvent workflowRoomTaskEvent, preferredNodeRunID string) bool {
+	if taskEvent.WorkflowID != "" && taskEvent.WorkflowID != strings.TrimSpace(run.WorkflowID) {
+		return false
+	}
+	if taskEvent.RunID != "" && taskEvent.RunID != strings.TrimSpace(run.RunID) {
+		return false
+	}
+	return taskEvent.WorkflowID != "" ||
+		taskEvent.RunID != "" ||
+		taskEvent.NodeRunID != "" ||
+		taskEvent.NodeKey != "" ||
+		strings.TrimSpace(preferredNodeRunID) != ""
 }
 
 func workflowTaskSubtypeSupported(subtype string) bool {
