@@ -269,6 +269,8 @@ func TestServiceBuildRuntimePromptDirectsWorkflowTools(t *testing.T) {
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__list_workflows")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__start_workflow")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__get_workflow_run")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__pause_workflow")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__cancel_workflow")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__resume_workflow")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__retry_workflow_node")
 	assertPromptContains(t, prompt, "Workflow slash command")

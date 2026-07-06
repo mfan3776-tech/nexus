@@ -30,6 +30,12 @@ type stubWorkflowMCPService struct {
 	getOwnerUserID string
 	getRunID       string
 
+	pauseRunID   string
+	pauseRequest protocol.PauseWorkflowRunRequest
+
+	cancelRunID   string
+	cancelRequest protocol.CancelWorkflowRunRequest
+
 	resumeRunID   string
 	resumeRequest protocol.ResumeWorkflowRunRequest
 
@@ -86,6 +92,30 @@ func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, comma
 	}, nil
 }
 
+func (s *stubWorkflowMCPService) PauseRun(_ context.Context, runID string, request protocol.PauseWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	s.pauseRunID = runID
+	s.pauseRequest = request
+	return &protocol.WorkflowRun{
+		RunID:          runID,
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusPaused,
+	}, nil
+}
+
+func (s *stubWorkflowMCPService) CancelRun(_ context.Context, runID string, request protocol.CancelWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	s.cancelRunID = runID
+	s.cancelRequest = request
+	return &protocol.WorkflowRun{
+		RunID:          runID,
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusCancelled,
+	}, nil
+}
+
 func (s *stubWorkflowMCPService) ResumeRun(_ context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	s.resumeRunID = runID
 	s.resumeRequest = request
@@ -117,8 +147,8 @@ func (s *stubWorkflowMCPService) RetryNodeRun(_ context.Context, runID string, n
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 6 {
-		t.Fatalf("tools count = %d, want 6", len(tools))
+	if len(tools) != 8 {
+		t.Fatalf("tools count = %d, want 8", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -252,6 +282,22 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	}
 	if svc.getRunID != "run-1" {
 		t.Fatalf("get run id = %s", svc.getRunID)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "pause_workflow", map[string]any{"run_id": "run-1", "reason": "review checkpoint"})
+	if isError {
+		t.Fatalf("pause_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.pauseRunID != "run-1" || svc.pauseRequest.OwnerUserID != "user-1" || svc.pauseRequest.Reason != "review checkpoint" {
+		t.Fatalf("pause request 不正确: run=%s request=%+v", svc.pauseRunID, svc.pauseRequest)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "cancel_workflow", map[string]any{"run_id": "run-1", "reason": "wrong branch"})
+	if isError {
+		t.Fatalf("cancel_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.cancelRunID != "run-1" || svc.cancelRequest.OwnerUserID != "user-1" || svc.cancelRequest.Reason != "wrong branch" {
+		t.Fatalf("cancel request 不正确: run=%s request=%+v", svc.cancelRunID, svc.cancelRequest)
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "resume_workflow", map[string]any{"run_id": "run-1", "reason": "continue after checkpoint"})

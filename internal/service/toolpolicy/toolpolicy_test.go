@@ -172,6 +172,8 @@ func TestWithManagedRuntimeAllowedToolsIncludesGoalAndSelectedImagegen(t *testin
 		"Read",
 		"Agent",
 		"mcp__nexus_workflow__start_workflow",
+		"mcp__nexus_workflow__pause_workflow",
+		"mcp__nexus_workflow__cancel_workflow",
 		"nexus_imagegen",
 		"mcp__nexus_goal__get_goal",
 		"mcp__nexus_imagegen__generate_image",

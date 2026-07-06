@@ -139,7 +139,7 @@ func buildManagedWorkflowUsageSection() string {
 		"- 对可复用、多步骤、长时间运行、需要断点恢复、需要派发/协调多个子 agent 的任务，优先判断是否应该调用 Workflow 工具，而不是只靠文本计划继续推进。",
 		"- 如果用户明确输入或要求执行某个 Workflow slash command，调用 mcp__nexus_workflow__start_workflow；不要把 /command 当普通聊天文本发送。",
 		"- 不确定可用 workflow 名称时先调用 mcp__nexus_workflow__list_workflows；启动时把自然语言或结构化参数放入 args，Room runtime 会自动绑定当前 Room、conversation、session 和 active Goal。",
-		"- 需要查看长流程状态时调用 mcp__nexus_workflow__list_workflow_runs 或 mcp__nexus_workflow__get_workflow_run；暂停后继续用 mcp__nexus_workflow__resume_workflow；失败、取消或跳过的节点用 mcp__nexus_workflow__retry_workflow_node。",
+		"- 需要查看长流程状态时调用 mcp__nexus_workflow__list_workflow_runs 或 mcp__nexus_workflow__get_workflow_run；需要停住自动推进时用 mcp__nexus_workflow__pause_workflow，需要终止错误流程时用 mcp__nexus_workflow__cancel_workflow，暂停后继续用 mcp__nexus_workflow__resume_workflow；失败、取消或跳过的节点用 mcp__nexus_workflow__retry_workflow_node。",
 		"- 普通一次性回答、简单文件编辑和不需要复用编排的任务不要启动 Workflow。",
 	}, "\n")
 }

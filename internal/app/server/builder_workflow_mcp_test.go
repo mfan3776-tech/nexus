@@ -28,6 +28,14 @@ func (stubWorkflowMCPAppService) CreateRunFromCommand(context.Context, string, p
 	return &protocol.WorkflowRun{}, nil
 }
 
+func (stubWorkflowMCPAppService) PauseRun(context.Context, string, protocol.PauseWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
+func (stubWorkflowMCPAppService) CancelRun(context.Context, string, protocol.CancelWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
 func (stubWorkflowMCPAppService) ResumeRun(context.Context, string, protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	return &protocol.WorkflowRun{}, nil
 }

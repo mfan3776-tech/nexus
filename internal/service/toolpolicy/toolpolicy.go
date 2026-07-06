@@ -42,6 +42,12 @@ var managedWorkflowAllowedTools = []string{
 	"nexus_workflow",
 	"mcp__nexus_workflow__list_workflows",
 	"mcp__nexus_workflow__start_workflow",
+	"mcp__nexus_workflow__list_workflow_runs",
+	"mcp__nexus_workflow__get_workflow_run",
+	"mcp__nexus_workflow__pause_workflow",
+	"mcp__nexus_workflow__cancel_workflow",
+	"mcp__nexus_workflow__resume_workflow",
+	"mcp__nexus_workflow__retry_workflow_node",
 }
 
 var managedMainThreadAllowedTools = []string{

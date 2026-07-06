@@ -29,6 +29,8 @@ type Service interface {
 	ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, limit int) (protocol.WorkflowRunList, error)
 	GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error)
 	CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
+	PauseRun(ctx context.Context, runID string, request protocol.PauseWorkflowRunRequest) (*protocol.WorkflowRun, error)
+	CancelRun(ctx context.Context, runID string, request protocol.CancelWorkflowRunRequest) (*protocol.WorkflowRun, error)
 	ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error)
 	RetryNodeRun(ctx context.Context, runID string, nodeRunID string, request protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error)
 }
