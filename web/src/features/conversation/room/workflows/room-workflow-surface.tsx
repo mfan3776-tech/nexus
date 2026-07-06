@@ -437,6 +437,11 @@ function WorkflowDefinitionItem({
   isActive: boolean;
   onSelect: () => void;
 }) {
+  const { t } = useI18n();
+  const source = workflow_definition_source(definition, {
+    file: t("room.workflow_source_file"),
+    saved: t("room.workflow_source_saved"),
+  });
   return (
     <button
       className={cn(
@@ -450,7 +455,10 @@ function WorkflowDefinitionItem({
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="truncate text-[13px] font-semibold text-(--text-strong)">{definition.title}</span>
-        <WorkflowStatusPill status={definition.status} />
+        <span className="flex shrink-0 items-center gap-1">
+          <WorkflowSourcePill label={source.label} />
+          <WorkflowStatusPill status={definition.status} />
+        </span>
       </div>
       <p className="mt-1 line-clamp-2 text-[11.5px] leading-5 text-(--text-soft)">
         {definition.description || definition.name}
@@ -508,6 +516,10 @@ function WorkflowDetail({
   const { t } = useI18n();
   const nodes = definition.nodes ?? [];
   const phases = workflow_definition_phases(definition);
+  const source = workflow_definition_source(definition, {
+    file: t("room.workflow_source_file"),
+    saved: t("room.workflow_source_saved"),
+  });
   const is_file_workflow = definition.metadata?.source === "file";
   const can_run = definition.status === "active";
   const [is_editing, set_is_editing] = useState(false);
@@ -542,6 +554,22 @@ function WorkflowDetail({
           <p className="mt-1 max-w-[820px] text-[12.5px] leading-6 text-(--text-soft)">
             {definition.description || t("room.workflow_no_description")}
           </p>
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
+            <WorkflowSourcePill label={source.label} title={source.detail} />
+            {source.detail ? (
+              <span
+                className="max-w-[520px] truncate rounded-[5px] border border-(--divider-subtle-color) px-1.5 py-0.5 text-[10.5px] text-(--text-soft)"
+                title={source.detail}
+              >
+                {source.detail}
+              </span>
+            ) : null}
+            {definition.command_enabled && definition.command_name ? (
+              <code className="rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
+                /{definition.command_name}
+              </code>
+            ) : null}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {is_editing ? (
@@ -796,6 +824,40 @@ function workflow_definition_phases(definition: WorkflowDefinition): WorkflowPha
     return [{ title: "Phases", detail: raw.trim() }];
   }
   return [];
+}
+
+function workflow_definition_source(
+  definition: WorkflowDefinition,
+  labels: { file: string; saved: string },
+): { label: string; detail: string } {
+  const source = workflow_metadata_string(definition, "source");
+  const file_path = workflow_metadata_string(definition, "file_path");
+  if (source === "file") {
+    return {
+      label: labels.file,
+      detail: file_path,
+    };
+  }
+  return {
+    label: labels.saved,
+    detail: "",
+  };
+}
+
+function workflow_metadata_string(definition: WorkflowDefinition, key: string): string {
+  const value = definition.metadata?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function WorkflowSourcePill({ label, title }: { label: string; title?: string }) {
+  return (
+    <span
+      className="shrink-0 rounded-[5px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,#6a9bcc_8%,transparent)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-(--text-soft)"
+      title={title || label}
+    >
+      {label}
+    </span>
+  );
 }
 
 function WorkflowRunItem({

@@ -628,6 +628,8 @@ export const enMessages: Record<TranslationKey, string> = {
   "room.workflow_phase": "Phase",
   "room.workflow_no_runs": "No runs yet",
   "room.workflow_goal_linked": "Goal {goal}",
+  "room.workflow_source_file": "File",
+  "room.workflow_source_saved": "Saved",
   "room.no_files": "No files yet",
   "room.no_files_dm_hint": "Files created or edited by the Agent will appear here.",
   "room.no_files_room_hint": "Switch members above to view each workspace.",

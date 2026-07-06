@@ -626,6 +626,8 @@ export const zhMessages = {
   "room.workflow_phase": "阶段",
   "room.workflow_no_runs": "还没有运行记录",
   "room.workflow_goal_linked": "已绑定 Goal {goal}",
+  "room.workflow_source_file": "文件",
+  "room.workflow_source_saved": "已保存",
   "room.no_files": "暂无文件",
   "room.no_files_dm_hint": "Agent 创建或读写文件后会在这里显示。",
   "room.no_files_room_hint": "切换上方成员查看各自的工作区文件。",

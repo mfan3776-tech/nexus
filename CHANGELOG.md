@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Surfaced Workflow DAG node keys and retry attempts in Goal progress events and the Goal workflow activity rail.
+- Show Workflow definition source and synced file paths in the Room Workflow surface so Claude-compatible file workflows remain traceable after import.
 
 ### Fixed
 
