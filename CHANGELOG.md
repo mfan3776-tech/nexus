@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.
 - Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Preserved Workflow trigger and slash-command names in Workflow change events, Goal activity, and websocket broadcasts so model-started and user-started runs remain traceable.
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.

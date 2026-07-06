@@ -92,10 +92,36 @@ func (c *fakeRuntimeClient) Reconfigure(_ context.Context, options agentclient.O
 
 func (c *fakeRuntimeClient) SessionID() string { return "" }
 
-type fakeSDKMCPServer struct{}
+type fakeSDKMCPServer struct {
+	tools []map[string]any
+}
 
-func (fakeSDKMCPServer) HandleMessage(context.Context, map[string]any) (map[string]any, error) {
+func (s fakeSDKMCPServer) HandleMessage(_ context.Context, message map[string]any) (map[string]any, error) {
+	if message["method"] == "tools/list" && s.tools != nil {
+		return map[string]any{
+			"jsonrpc": "2.0",
+			"id":      message["id"],
+			"result": map[string]any{
+				"tools": append([]map[string]any(nil), s.tools...),
+			},
+		}, nil
+	}
 	return map[string]any{"ok": true}, nil
+}
+
+func fakeSDKMCPServerWithTools(names ...string) fakeSDKMCPServer {
+	tools := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		tools = append(tools, map[string]any{
+			"name":        name,
+			"description": name + " description",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		})
+	}
+	return fakeSDKMCPServer{tools: tools}
 }
 
 type fakeRuntimeFactory struct {
@@ -235,7 +261,7 @@ func TestManagedRuntimeMCPCheckResolvesLegacySDKServers(t *testing.T) {
 	}
 }
 
-func TestRuntimeRestartsWhenManagedRuntimeMCPServerSetChanges(t *testing.T) {
+func TestRuntimeRestartsWhenManagedRuntimeMCPServerChanges(t *testing.T) {
 	currentOptions := agentclient.Options{
 		MCP: agentclient.MCPOptions{
 			Servers: map[string]sdkmcp.ServerConfig{
@@ -252,7 +278,7 @@ func TestRuntimeRestartsWhenManagedRuntimeMCPServerSetChanges(t *testing.T) {
 		},
 	}
 
-	if !shouldRestartForManagedRuntimeMCPServerSetChange(currentOptions, nextOptions) {
+	if !shouldRestartForManagedRuntimeMCPServerChange(context.Background(), currentOptions, nextOptions) {
 		t.Fatal("新增托管 Goal MCP server 时应重建 SDK client")
 	}
 	workflowOptions := agentclient.Options{
@@ -264,14 +290,99 @@ func TestRuntimeRestartsWhenManagedRuntimeMCPServerSetChanges(t *testing.T) {
 			},
 		},
 	}
-	if !shouldRestartForManagedRuntimeMCPServerSetChange(nextOptions, workflowOptions) {
+	if !shouldRestartForManagedRuntimeMCPServerChange(context.Background(), nextOptions, workflowOptions) {
 		t.Fatal("新增托管 Workflow MCP server 时应重建 SDK client")
 	}
-	if shouldRestartForManagedRuntimeMCPServerSetChange(workflowOptions, workflowOptions) {
+	if shouldRestartForManagedRuntimeMCPServerChange(context.Background(), workflowOptions, workflowOptions) {
 		t.Fatal("托管 MCP server 集合未变化时不应重建 SDK client")
 	}
-	if !shouldReplaceRuntimeClientAfterReconfigureError(errManagedRuntimeMCPServerSetChanged) {
-		t.Fatal("托管 MCP server 集合变化错误应触发 client 替换")
+	if !shouldReplaceRuntimeClientAfterReconfigureError(errManagedRuntimeMCPServerChanged) {
+		t.Fatal("托管 MCP server 变化错误应触发 client 替换")
+	}
+}
+
+func TestRuntimeRestartsWhenManagedWorkflowMCPToolsChange(t *testing.T) {
+	currentOptions := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name:     "nexus_workflow",
+					Instance: fakeSDKMCPServerWithTools("start_workflow"),
+				},
+			},
+		},
+	}
+	nextOptions := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name:     "nexus_workflow",
+					Instance: fakeSDKMCPServerWithTools("start_workflow", "resume_workflow"),
+				},
+			},
+		},
+	}
+	if !shouldRestartForManagedRuntimeMCPServerChange(context.Background(), currentOptions, nextOptions) {
+		t.Fatal("托管 Workflow MCP 工具集变化时应重建 SDK client")
+	}
+
+	reorderedCurrent := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name:     "nexus_workflow",
+					Instance: fakeSDKMCPServerWithTools("retry_workflow_node", "resume_workflow", "start_workflow"),
+				},
+			},
+		},
+	}
+	reorderedNext := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name:     "nexus_workflow",
+					Instance: fakeSDKMCPServerWithTools("start_workflow", "retry_workflow_node", "resume_workflow"),
+				},
+			},
+		},
+	}
+	if shouldRestartForManagedRuntimeMCPServerChange(context.Background(), reorderedCurrent, reorderedNext) {
+		t.Fatal("托管 Workflow MCP 工具顺序变化不应触发 SDK client 重建")
+	}
+
+	schemaCurrent := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name: "nexus_workflow",
+					Instance: fakeSDKMCPServer{tools: []map[string]any{{
+						"name":        "start_workflow",
+						"description": "start workflow",
+						"inputSchema": map[string]any{"type": "object"},
+					}}},
+				},
+			},
+		},
+	}
+	schemaNext := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_workflow": sdkmcp.SDKServerConfig{
+					Name: "nexus_workflow",
+					Instance: fakeSDKMCPServer{tools: []map[string]any{{
+						"name":        "start_workflow",
+						"description": "start workflow",
+						"inputSchema": map[string]any{
+							"type":       "object",
+							"properties": map[string]any{"args": map[string]any{"type": "object"}},
+						},
+					}}},
+				},
+			},
+		},
+	}
+	if !shouldRestartForManagedRuntimeMCPServerChange(context.Background(), schemaCurrent, schemaNext) {
+		t.Fatal("托管 Workflow MCP 工具 schema 变化时应重建 SDK client")
 	}
 }
 
