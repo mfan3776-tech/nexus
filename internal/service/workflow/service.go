@@ -322,6 +322,15 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	return updatedRun, err
 }
 
+// CreateRunFromCommand 通过 workflow slash command 创建 run。
+func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	definition, err := s.definitionForCommand(ctx, request.OwnerUserID, request.RoomID, commandName)
+	if err != nil {
+		return nil, err
+	}
+	return s.CreateRun(ctx, definition.WorkflowID, request)
+}
+
 func (s *Service) buildInitialNodeRuns(nodes []protocol.WorkflowNode, run protocol.WorkflowRun, now time.Time) []protocol.WorkflowNodeRun {
 	if len(nodes) == 0 {
 		return nil
@@ -392,4 +401,28 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 		})
 	}
 	return protocol.WorkflowCommandList{Items: items}, nil
+}
+
+func (s *Service) definitionForCommand(ctx context.Context, ownerUserID string, roomID string, commandName string) (*protocol.WorkflowDefinition, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrDefinitionNotFound
+	}
+	commandName = normalizeCommandName(commandName)
+	if commandName == "" || reservedWorkflowCommandName(commandName) {
+		return nil, ErrDefinitionNotFound
+	}
+	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	definitions, err := s.repo.ListCommandDefinitions(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(roomID))
+	if err != nil {
+		return nil, err
+	}
+	for _, definition := range filterVisibleFileDefinitions(definitions, seenFiles) {
+		if normalizeCommandName(definition.CommandName) == commandName {
+			return &definition, nil
+		}
+	}
+	return nil, ErrDefinitionNotFound
 }

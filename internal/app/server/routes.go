@@ -248,6 +248,7 @@ func (s *Server) mountWorkflowRoutes() {
 	s.router.Get(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleGetDefinition)
 	s.router.Patch(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleUpdateDefinition)
 	s.router.Post(s.prefixPath("/workflows/{workflow_id}/runs"), s.handlers.workflow.HandleCreateRun)
+	s.router.Post(s.prefixPath("/workflow-commands/{command_name}/runs"), s.handlers.workflow.HandleCreateRunFromCommand)
 	s.router.Get(s.prefixPath("/workflow-runs"), s.handlers.workflow.HandleListRuns)
 	s.router.Get(s.prefixPath("/workflow-runs/{run_id}"), s.handlers.workflow.HandleGetRun)
 	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/resume"), s.handlers.workflow.HandleResumeRun)

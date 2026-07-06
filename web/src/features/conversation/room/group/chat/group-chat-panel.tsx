@@ -13,9 +13,10 @@ import { useDefaultChatDeliveryPolicy } from "@/hooks/settings/use-default-chat-
 import { createGoalApi } from "@/lib/api/goal-api";
 import {
   WORKFLOW_MUTATED_EVENT,
-  createWorkflowRunWithCurrentGoalApi,
+  createWorkflowCommandRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
 } from "@/lib/api/workflow-api";
+import { ApiRequestError } from "@/lib/api/http";
 import { buildRoomSharedSessionKey } from "@/lib/conversation/session-key";
 import { useAuth } from "@/shared/auth/auth-context";
 import {
@@ -394,40 +395,31 @@ export function GroupChatPanel({
       return;
     }
 
-    const commandList = await listWorkflowCommandsApi({ room_id: roomId });
-    if (
-      parsedCommand.commandName === "workflows" &&
-      commandList.items.some((item) =>
-        item.enabled &&
-        item.source === "system" &&
-        item.command_name.toLowerCase() === "workflows"
-      )
-    ) {
+    if (parsedCommand.commandName === "workflows") {
       onOpenWorkflows?.();
       return;
     }
-    const workflowCommand = commandList.items.find((item) =>
-      item.enabled &&
-      item.source === "workflow" &&
-      item.workflow_id &&
-      item.command_name.toLowerCase() === parsedCommand.commandName,
-    );
-    if (!workflowCommand?.workflow_id) {
-      await sendMessage(content, options);
-      return;
+    try {
+      await createWorkflowCommandRunWithCurrentGoalApi(parsedCommand.commandName, {
+        room_id: roomId,
+        conversation_id: conversationId,
+        session_key: sessionKey,
+        input: {
+          trigger: "slash_command",
+          command_name: parsedCommand.commandName,
+          args: parsedCommand.prompt,
+          prompt: parsedCommand.prompt,
+          raw: content.trim(),
+        },
+      });
+      onOpenWorkflows?.();
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 404) {
+        await sendMessage(content, options);
+        return;
+      }
+      throw error;
     }
-    await createWorkflowRunWithCurrentGoalApi(workflowCommand.workflow_id, {
-      room_id: roomId,
-      conversation_id: conversationId,
-      session_key: sessionKey,
-      input: {
-        trigger: "slash_command",
-        command_name: workflowCommand.command_name,
-        args: parsedCommand.prompt,
-        prompt: parsedCommand.prompt,
-        raw: content.trim(),
-      },
-    });
   }, [
     conversationId,
     onOpenWorkflows,

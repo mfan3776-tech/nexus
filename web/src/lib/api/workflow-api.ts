@@ -150,6 +150,47 @@ export async function createWorkflowRunWithCurrentGoalApi(
   });
 }
 
+export async function createWorkflowCommandRunApi(
+  command_name: string,
+  input: CreateWorkflowRunInput = {},
+): Promise<WorkflowRun> {
+  const result = await requestApi<WorkflowRun>(
+    `${AGENT_API_BASE_URL}/workflow-commands/${encodeURIComponent(command_name)}/runs`,
+    {
+      method: "POST",
+      body: {
+        room_id: input.room_id ?? null,
+        conversation_id: input.conversation_id ?? null,
+        session_key: input.session_key ?? null,
+        goal_id: input.goal_id ?? null,
+        goal_task_id: input.goal_task_id ?? null,
+        input: input.input,
+        decision: input.decision,
+      },
+    },
+  );
+  notifyWorkflowMutated({
+    workflow_id: result.workflow_id,
+    run_id: result.run_id,
+    room_id: result.room_id ?? input.room_id ?? null,
+    conversation_id: result.conversation_id ?? input.conversation_id ?? null,
+    goal_id: result.goal_id ?? input.goal_id ?? null,
+    goal_task_id: result.goal_task_id ?? input.goal_task_id ?? null,
+  });
+  return result;
+}
+
+export async function createWorkflowCommandRunWithCurrentGoalApi(
+  command_name: string,
+  input: CreateWorkflowRunInput = {},
+): Promise<WorkflowRun> {
+  const goal_id = input.goal_id ?? (await currentGoalIdForSession(input.session_key));
+  return createWorkflowCommandRunApi(command_name, {
+    ...input,
+    goal_id,
+  });
+}
+
 async function currentGoalIdForSession(session_key?: string | null): Promise<string | null> {
   if (!session_key) {
     return null;

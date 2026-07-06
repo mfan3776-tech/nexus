@@ -99,6 +99,25 @@ func (h *Handlers) HandleCreateRun(writer http.ResponseWriter, request *http.Req
 	h.api.WriteSuccess(writer, item)
 }
 
+// HandleCreateRunFromCommand 通过 workflow slash command 创建 run。
+func (h *Handlers) HandleCreateRunFromCommand(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.CreateWorkflowRunRequest
+	if !h.api.BindJSONAllowEmpty(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	item, err := h.workflows.CreateRunFromCommand(
+		request.Context(),
+		chi.URLParam(request, "command_name"),
+		input,
+	)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, item)
+}
+
 // HandleListRuns 返回 workflow run 列表。
 func (h *Handlers) HandleListRuns(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()

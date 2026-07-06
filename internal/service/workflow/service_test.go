@@ -1384,6 +1384,70 @@ func TestDefinitionForRunUsesSnapshotAfterDefinitionChanges(t *testing.T) {
 	}
 }
 
+func TestCreateRunFromCommandUsesVisibleWorkflowDefinition(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:    "slash:first",
+				Prompt: "run " + workflowString(run.Input["args"]),
+				Label:  "slash",
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "launch-flow",
+		Title:       "Launch flow",
+		CommandName: "Launch-Flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "slash", Title: "Slash", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRunFromCommand(ctx, "launch-flow", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		Input: map[string]any{
+			"trigger":      "slash_command",
+			"command_name": "launch-flow",
+			"args":         "ship parity",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.WorkflowID != definition.WorkflowID || len(room.requests) != 1 {
+		t.Fatalf("run = %+v room requests = %d", run, len(room.requests))
+	}
+	if !strings.Contains(room.requests[0].Content, "run ship parity") {
+		t.Fatalf("room request content = %s", room.requests[0].Content)
+	}
+	if _, err := service.CreateRunFromCommand(ctx, "workflows", protocol.CreateWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		RoomID:      "room-1",
+	}); !errors.Is(err, ErrDefinitionNotFound) {
+		t.Fatalf("reserved command run error = %v", err)
+	}
+}
+
 func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
