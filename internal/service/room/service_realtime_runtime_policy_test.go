@@ -446,6 +446,16 @@ func TestRealtimeServiceChatRequestCanOverridePermissionHandler(t *testing.T) {
 	if goalDecision.Behavior != sdkpermission.BehaviorAllow || len(handledTools) != 0 {
 		t.Fatalf("room Goal 权限应自动放行且不进入请求级 handler: decision=%+v tools=%+v", goalDecision, handledTools)
 	}
+	workflowDecision, err := options.Callbacks.PermissionHandler(context.Background(), sdkpermission.Request{
+		ToolName: "mcp__nexus_workflow__start_workflow",
+		Input:    map[string]any{"name": "deep-research"},
+	})
+	if err != nil {
+		t.Fatalf("执行 room Workflow 权限处理器失败: %v", err)
+	}
+	if workflowDecision.Behavior != sdkpermission.BehaviorAllow || len(handledTools) != 0 {
+		t.Fatalf("room Workflow 权限应自动放行且不进入请求级 handler: decision=%+v tools=%+v", workflowDecision, handledTools)
+	}
 	decision, err := options.Callbacks.PermissionHandler(context.Background(), sdkpermission.Request{ToolName: "Write"})
 	if err != nil {
 		t.Fatalf("执行 room 请求级权限处理器失败: %v", err)

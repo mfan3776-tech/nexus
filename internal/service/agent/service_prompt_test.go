@@ -249,6 +249,30 @@ func TestServiceBuildRuntimePromptDirectsGoalSkill(t *testing.T) {
 	assertPromptContains(t, prompt, "blocked")
 }
 
+func TestServiceBuildRuntimePromptDirectsWorkflowTools(t *testing.T) {
+	workspacePath := t.TempDir()
+	service := agentsvc.NewService(config.Config{
+		DefaultAgentID:   "nexus",
+		BaseSystemPrompt: "BASE CUSTOM PROMPT",
+	}, nil)
+
+	prompt, err := service.BuildRuntimePrompt(context.Background(), &protocol.Agent{
+		AgentID:       "agent-1",
+		Name:          "planner",
+		WorkspacePath: workspacePath,
+	})
+	if err != nil {
+		t.Fatalf("构建运行时提示词失败: %v", err)
+	}
+
+	assertPromptContains(t, prompt, "Workflow Tool 使用要求")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__list_workflows")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__start_workflow")
+	assertPromptContains(t, prompt, "Workflow slash command")
+	assertPromptContains(t, prompt, "active Goal")
+	assertPromptContains(t, prompt, "普通一次性回答")
+}
+
 func TestServiceBuildRuntimePromptUsesMainAgentPromptOverride(t *testing.T) {
 	workspacePath := t.TempDir()
 	writePromptFile(t, workspacePath, "AGENTS.md", "# AGENTS.md\n\n主智能体规则。")

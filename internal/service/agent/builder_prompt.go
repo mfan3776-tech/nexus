@@ -52,6 +52,7 @@ func (b *promptBuilder) Build(ctx context.Context, agentValue *protocol.Agent) (
 	for _, section := range buildAgentProfileSections(agentValue, scope) {
 		sections = appendPromptSection(sections, section)
 	}
+	sections = appendPromptSection(sections, buildManagedWorkflowUsageSection())
 	sections = appendPromptSection(sections, buildManagedSkillUsageSection(scope.workspacePath))
 
 	fileSections, err := loadWorkspacePromptSections(scope)
@@ -129,6 +130,17 @@ func buildManagedSkillUsageSection(workspacePath string) string {
 		return ""
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+func buildManagedWorkflowUsageSection() string {
+	return strings.Join([]string{
+		"## Workflow Tool 使用要求",
+		"- 当当前工具列表暴露 mcp__nexus_workflow__list_workflows 和 mcp__nexus_workflow__start_workflow 时，说明当前 Room runtime 支持模型主动启动可复用 Workflow。",
+		"- 对可复用、多步骤、长时间运行、需要断点恢复、需要派发/协调多个子 agent 的任务，优先判断是否应该调用 Workflow 工具，而不是只靠文本计划继续推进。",
+		"- 如果用户明确输入或要求执行某个 Workflow slash command，调用 mcp__nexus_workflow__start_workflow；不要把 /command 当普通聊天文本发送。",
+		"- 不确定可用 workflow 名称时先调用 mcp__nexus_workflow__list_workflows；启动时把自然语言或结构化参数放入 args，Room runtime 会自动绑定当前 Room、conversation、session 和 active Goal。",
+		"- 普通一次性回答、简单文件编辑和不需要复用编排的任务不要启动 Workflow。",
+	}, "\n")
 }
 
 func hasManagedSkill(workspacePath string, skillName string) bool {
@@ -306,4 +318,3 @@ func agentValueName(agentValue *protocol.Agent) string {
 	}
 	return strings.TrimSpace(agentValue.AgentID)
 }
-
