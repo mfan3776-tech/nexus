@@ -50,7 +50,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, sessionKey string, options ag
 func shouldReplaceRuntimeClientAfterReconfigureError(err error) bool {
 	return IsRuntimeTransportClosedError(err) ||
 		errors.Is(err, agentclient.ErrBypassPermissionsNotAllowed) ||
-		errors.Is(err, errManagedGoalMCPServerSetChanged) ||
+		errors.Is(err, errManagedRuntimeMCPServerSetChanged) ||
 		errors.Is(err, agentclient.ErrRestartRequired)
 }
 

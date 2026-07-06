@@ -210,7 +210,7 @@ func TestManagerStartRoundCancelsIdleMessageDrain(t *testing.T) {
 	}
 }
 
-func TestManagedGoalMCPCheckResolvesLegacySDKServers(t *testing.T) {
+func TestManagedRuntimeMCPCheckResolvesLegacySDKServers(t *testing.T) {
 	options := agentclient.Options{
 		MCP: agentclient.MCPOptions{
 			Servers: map[string]sdkmcp.ServerConfig{
@@ -223,7 +223,7 @@ func TestManagedGoalMCPCheckResolvesLegacySDKServers(t *testing.T) {
 		},
 	}
 
-	servers := resolvedMCPServersForManagedGoalCheck(options)
+	servers := resolvedMCPServersForManagedRuntimeCheck(options)
 	if len(servers) != 2 {
 		t.Fatalf("resolved servers = %+v, want 2", servers)
 	}
@@ -235,7 +235,7 @@ func TestManagedGoalMCPCheckResolvesLegacySDKServers(t *testing.T) {
 	}
 }
 
-func TestRuntimeRestartsWhenManagedGoalMCPServerSetChanges(t *testing.T) {
+func TestRuntimeRestartsWhenManagedRuntimeMCPServerSetChanges(t *testing.T) {
 	currentOptions := agentclient.Options{
 		MCP: agentclient.MCPOptions{
 			Servers: map[string]sdkmcp.ServerConfig{
@@ -252,14 +252,26 @@ func TestRuntimeRestartsWhenManagedGoalMCPServerSetChanges(t *testing.T) {
 		},
 	}
 
-	if !shouldRestartForManagedGoalMCPServerSetChange(currentOptions, nextOptions) {
+	if !shouldRestartForManagedRuntimeMCPServerSetChange(currentOptions, nextOptions) {
 		t.Fatal("新增托管 Goal MCP server 时应重建 SDK client")
 	}
-	if shouldRestartForManagedGoalMCPServerSetChange(nextOptions, nextOptions) {
-		t.Fatal("Goal MCP server 集合未变化时不应重建 SDK client")
+	workflowOptions := agentclient.Options{
+		MCP: agentclient.MCPOptions{
+			Servers: map[string]sdkmcp.ServerConfig{
+				"nexus_automation": sdkmcp.SDKServerConfig{Name: "nexus_automation", Instance: fakeSDKMCPServer{}},
+				"nexus_goal":       sdkmcp.SDKServerConfig{Name: "nexus_goal", Instance: fakeSDKMCPServer{}},
+				"nexus_workflow":   sdkmcp.SDKServerConfig{Name: "nexus_workflow", Instance: fakeSDKMCPServer{}},
+			},
+		},
 	}
-	if !shouldReplaceRuntimeClientAfterReconfigureError(errManagedGoalMCPServerSetChanged) {
-		t.Fatal("托管 Goal MCP server 集合变化错误应触发 client 替换")
+	if !shouldRestartForManagedRuntimeMCPServerSetChange(nextOptions, workflowOptions) {
+		t.Fatal("新增托管 Workflow MCP server 时应重建 SDK client")
+	}
+	if shouldRestartForManagedRuntimeMCPServerSetChange(workflowOptions, workflowOptions) {
+		t.Fatal("托管 MCP server 集合未变化时不应重建 SDK client")
+	}
+	if !shouldReplaceRuntimeClientAfterReconfigureError(errManagedRuntimeMCPServerSetChanged) {
+		t.Fatal("托管 MCP server 集合变化错误应触发 client 替换")
 	}
 }
 

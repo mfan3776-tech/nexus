@@ -8,28 +8,35 @@ import (
 	sdkmcp "github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 )
 
-const managedGoalMCPServerName = "nexus_goal"
+var managedRuntimeMCPServerNames = []string{
+	"nexus_goal",
+	"nexus_workflow",
+}
 
-var errManagedGoalMCPServerSetChanged = errors.New("runtime client restart required: managed goal mcp server set changed")
+var errManagedRuntimeMCPServerSetChanged = errors.New("runtime client restart required: managed mcp server set changed")
 
-func shouldRestartForManagedGoalMCPServerSetChange(
+func shouldRestartForManagedRuntimeMCPServerSetChange(
 	currentOptions agentclient.Options,
 	nextOptions agentclient.Options,
 ) bool {
-	return hasMCPServer(currentOptions, managedGoalMCPServerName) !=
-		hasMCPServer(nextOptions, managedGoalMCPServerName)
+	for _, name := range managedRuntimeMCPServerNames {
+		if hasMCPServer(currentOptions, name) != hasMCPServer(nextOptions, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasMCPServer(options agentclient.Options, name string) bool {
 	if strings.TrimSpace(name) == "" {
 		return false
 	}
-	servers := resolvedMCPServersForManagedGoalCheck(options)
+	servers := resolvedMCPServersForManagedRuntimeCheck(options)
 	_, ok := servers[name]
 	return ok
 }
 
-func resolvedMCPServersForManagedGoalCheck(options agentclient.Options) map[string]sdkmcp.ServerConfig {
+func resolvedMCPServersForManagedRuntimeCheck(options agentclient.Options) map[string]sdkmcp.ServerConfig {
 	if len(options.MCP.Servers) == 0 && len(options.MCP.SDKServers) == 0 {
 		return nil
 	}

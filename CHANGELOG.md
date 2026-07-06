@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
 - Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.
 - Kept file Workflow slash-command conflict reasons visible when a synced Claude-compatible workflow cannot publish its requested command.

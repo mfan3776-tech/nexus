@@ -185,8 +185,8 @@ func (c *sdkClientAdapter) Reconfigure(ctx context.Context, options agentclient.
 	session := c.session
 	c.mu.Unlock()
 	if session != nil {
-		if shouldRestartForManagedGoalMCPServerSetChange(currentOptions, options) {
-			return errManagedGoalMCPServerSetChanged
+		if shouldRestartForManagedRuntimeMCPServerSetChange(currentOptions, options) {
+			return errManagedRuntimeMCPServerSetChanged
 		}
 		if err := session.Reconfigure(ctx, options); err != nil {
 			if IsRuntimeTransportClosedError(err) && c.markDisconnected(session, err) {
