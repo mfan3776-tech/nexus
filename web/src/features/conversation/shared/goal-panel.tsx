@@ -129,10 +129,20 @@ function workflowGoalEventLabel(event: GoalEvent): string {
     case "script_failed":
     case "room_dispatch_failed":
       return "Workflow 失败";
+    case "run_resumed":
+      return "Workflow 已恢复";
+    case "run_paused":
+      return "Workflow 已暂停";
+    case "run_cancelled":
+      return "Workflow 已取消";
     case "node_dispatch_started":
       return "节点已派发";
+    case "node_retry_queued":
+      return "节点重试已排队";
     case "node_retry_dispatched":
       return "节点重试已派发";
+    case "node_retry_dispatch_failed":
+      return "节点重试失败";
     case "node_task_succeeded":
       return "节点完成";
     case "node_task_failed":
