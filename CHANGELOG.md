@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show Claude Workflow `whenToUse` text in slash-command suggestions when synced workflows provide it.
 - Show Workflow script checkpoints, logs, agent calls, and completion values in Room run event details so long-running runs are easier to audit after resume or retry.
 - Show Workflow script phases separately from checkpoints in Room run event details.
+- Show Workflow resume, pause, cancel, retry, and target-agent event context in the Room Workflow timeline.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
 - Guided Room agents to use the model-visible Workflow MCP tools for reusable, long-running, checkpointed, or subagent-coordinating workflows instead of sending slash commands as plain chat.
 

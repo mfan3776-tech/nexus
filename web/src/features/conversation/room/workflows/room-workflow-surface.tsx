@@ -1250,6 +1250,26 @@ function workflow_event_details(event: WorkflowEvent): string[] {
     return [];
   }
   const details: string[] = [];
+  const source = string_record_value(payload, "source");
+  if (source) {
+    details.push(`Source ${source}`);
+  }
+  const reason = string_record_value(payload, "reason");
+  if (reason) {
+    details.push(`Reason ${reason}`);
+  }
+  const node_key = string_record_value(payload, "node_key");
+  if (node_key) {
+    details.push(`Node ${node_key}`);
+  }
+  const attempt = workflow_event_number_value(payload.attempt);
+  if (attempt) {
+    details.push(`Attempt ${attempt}`);
+  }
+  const target_agent_ids = workflow_event_strings(payload.target_agent_ids);
+  if (target_agent_ids.length > 0) {
+    details.push(workflow_event_list_detail("Targets", target_agent_ids, target_agent_ids.length));
+  }
   const agent_calls = workflow_event_records(payload.agent_calls);
   if (agent_calls.length > 0) {
     details.push(workflow_event_list_detail(
@@ -1299,6 +1319,10 @@ function workflow_event_strings(value: unknown): string[] {
       .map((item) => typeof item === "string" ? item.trim() : "")
       .filter(Boolean)
     : [];
+}
+
+function workflow_event_number_value(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
 }
 
 function workflow_event_phase_labels(value: unknown, checkpoints: Record<string, unknown>[]): string[] {
@@ -1464,6 +1488,12 @@ function workflow_event_label(event_type: string): string {
       return "Failed";
     case "node_retry_queued":
       return "Retry";
+    case "run_resumed":
+      return "Resume";
+    case "run_paused":
+      return "Pause";
+    case "run_cancelled":
+      return "Cancel";
     default:
       return event_type.replaceAll("_", " ");
   }
