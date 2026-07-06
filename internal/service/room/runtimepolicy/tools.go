@@ -45,7 +45,8 @@ func DisallowedTools(values []string, privateMessagesEnabled bool) []string {
 func PermissionHandler(next sdkpermission.Handler, privateMessagesEnabled bool) sdkpermission.Handler {
 	return func(ctx context.Context, request sdkpermission.Request) (sdkpermission.Decision, error) {
 		if isPublicMessageTool(request.ToolName) ||
-			(isPrivateMessageTool(request.ToolName) && privateMessagesEnabled) {
+			(isPrivateMessageTool(request.ToolName) && privateMessagesEnabled) ||
+			toolpolicy.MatchesItem(request.ToolName, "nexus_workflow") {
 			return sdkpermission.Allow(request.Input, nil), nil
 		}
 		if isPrivateMessageTool(request.ToolName) {

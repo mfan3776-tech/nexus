@@ -48,6 +48,10 @@ func TestPermissionHandlerKeepsPrivateMessagesOptIn(t *testing.T) {
 	if err != nil || publicDecision.Behavior != sdkpermission.BehaviorAllow || called != 0 {
 		t.Fatalf("Room 公开通讯工具应默认放行: decision=%+v called=%d err=%v", publicDecision, called, err)
 	}
+	workflowDecision, err := defaultHandler(context.Background(), sdkpermission.Request{ToolName: "mcp__nexus_workflow__start_workflow"})
+	if err != nil || workflowDecision.Behavior != sdkpermission.BehaviorAllow || called != 0 {
+		t.Fatalf("Room Workflow 工具应默认放行: decision=%+v called=%d err=%v", workflowDecision, called, err)
+	}
 	privateDecision, err := defaultHandler(context.Background(), sdkpermission.Request{ToolName: SendDirectedMessageTool})
 	if err != nil || privateDecision.Behavior != sdkpermission.BehaviorDeny || called != 0 {
 		t.Fatalf("Room 私信工具默认应直接拒绝: decision=%+v called=%d err=%v", privateDecision, called, err)

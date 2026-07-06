@@ -1,0 +1,30 @@
+// Package contract 定义 nexus_workflow MCP 子包之间共享的契约。
+package contract
+
+import (
+	"context"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+// ServerName 是 Workflow 内建 MCP server 的注册名。
+const ServerName = "nexus_workflow"
+
+// ServerContext 承载当前 Room runtime 的 workflow 启动上下文。
+type ServerContext struct {
+	OwnerUserID        string
+	CurrentSessionKey  string
+	RoomID             string
+	ConversationID     string
+	SourceContextType  string
+	SourceContextLabel string
+	CurrentGoalID      string
+	CurrentGoalTaskID  string
+	GoalBudget         map[string]int64
+}
+
+// Service 是 nexus_workflow MCP server 依赖的 workflow 服务子集。
+type Service interface {
+	ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error)
+	CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
+}

@@ -1,0 +1,217 @@
+package workflowmcp
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
+	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+type stubWorkflowMCPService struct {
+	commands protocol.WorkflowCommandList
+
+	listOwnerUserID string
+	listRoomID      string
+	listAuthUserID  string
+
+	createCommandName string
+	createRequest     protocol.CreateWorkflowRunRequest
+	createAuthUserID  string
+}
+
+func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error) {
+	s.listOwnerUserID = ownerUserID
+	s.listRoomID = roomID
+	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
+	return s.commands, nil
+}
+
+func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	s.createCommandName = commandName
+	s.createRequest = request
+	s.createAuthUserID, _ = authctx.CurrentUserID(ctx)
+	return &protocol.WorkflowRun{
+		RunID:          "run-1",
+		WorkflowID:     "wf-1",
+		RoomID:         request.RoomID,
+		ConversationID: request.ConversationID,
+		SessionKey:     request.SessionKey,
+		GoalID:         request.GoalID,
+		Status:         protocol.WorkflowRunStatusRunning,
+	}, nil
+}
+
+func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
+	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
+	if len(tools) != 2 {
+		t.Fatalf("tools count = %d, want 2", len(tools))
+	}
+	for _, tool := range tools {
+		name, _ := tool["name"].(string)
+		meta, ok := tool["_meta"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s missing _meta", name)
+		}
+		if hint, _ := meta["anthropic/searchHint"].(string); strings.TrimSpace(hint) == "" {
+			t.Fatalf("%s missing searchHint", name)
+		}
+		if alwaysLoad, _ := meta["anthropic/alwaysLoad"].(bool); !alwaysLoad {
+			t.Fatalf("%s should always load", name)
+		}
+		if _, ok := tool["inputSchema"].(map[string]any); !ok {
+			t.Fatalf("%s missing inputSchema", name)
+		}
+	}
+}
+
+func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
+	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+		{CommandName: "workflows", Title: "Workflows", Source: "system", Enabled: true},
+		{CommandName: "draft-flow", Title: "Draft", Source: "workflow", WorkflowID: "wf-draft", Enabled: false},
+		{CommandName: "launch-flow", Title: "Launch", Description: "Run launch", Source: "workflow", WorkflowID: "wf-1", Enabled: true},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflows", nil)
+	if isError {
+		t.Fatalf("list_workflows 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.listOwnerUserID != "user-1" || svc.listRoomID != "room-1" || svc.listAuthUserID != "user-1" {
+		t.Fatalf("scope 未注入: owner=%s room=%s auth=%s", svc.listOwnerUserID, svc.listRoomID, svc.listAuthUserID)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["name"] != "launch-flow" {
+		t.Fatalf("workflow command 过滤不正确: %+v", payload["items"])
+	}
+}
+
+func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
+	svc := &stubWorkflowMCPService{}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"name": "/launch-flow",
+		"args": map[string]any{
+			"topic": "workflow design",
+		},
+		"prompt":         "research workflow design",
+		"correlation_id": "corr-1",
+	})
+	if isError {
+		t.Fatalf("start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.createCommandName != "launch-flow" {
+		t.Fatalf("command name = %q, want launch-flow", svc.createCommandName)
+	}
+	request := svc.createRequest
+	if request.OwnerUserID != "user-1" ||
+		request.RoomID != "room-1" ||
+		request.ConversationID != "conversation-1" ||
+		request.SessionKey != protocol.BuildRoomSharedSessionKey("conversation-1") ||
+		request.GoalID != "goal-1" {
+		t.Fatalf("workflow run scope 未绑定: %+v", request)
+	}
+	if svc.createAuthUserID != "user-1" {
+		t.Fatalf("auth user 未注入: %s", svc.createAuthUserID)
+	}
+	if request.Input["trigger"] != "workflow_tool" ||
+		request.Input["command_name"] != "launch-flow" ||
+		request.Input["prompt"] != "research workflow design" ||
+		request.Input["correlation_id"] != "corr-1" {
+		t.Fatalf("workflow input 基础字段不正确: %+v", request.Input)
+	}
+	args := request.Input["args"].(map[string]any)
+	if args["topic"] != "workflow design" {
+		t.Fatalf("structured args 未保留: %+v", request.Input["args"])
+	}
+	budget := request.Input["goal_budget"].(map[string]int64)
+	if budget["total"] != 1000 || budget["used"] != 250 || budget["remaining"] != 750 {
+		t.Fatalf("goal budget 未注入: %+v", budget)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	run := payload["run"].(map[string]any)
+	if run["run_id"] != "run-1" || run["goal_id"] != "goal-1" {
+		t.Fatalf("run 输出不正确: %+v", run)
+	}
+}
+
+func workflowScope() contract.ServerContext {
+	return contract.ServerContext{
+		OwnerUserID:       "user-1",
+		CurrentSessionKey: protocol.BuildRoomSharedSessionKey("conversation-1"),
+		RoomID:            "room-1",
+		ConversationID:    "conversation-1",
+		SourceContextType: "room",
+		CurrentGoalID:     "goal-1",
+		GoalBudget: map[string]int64{
+			"total":     1000,
+			"used":      250,
+			"remaining": 750,
+		},
+	}
+}
+
+func callWorkflowTool(
+	t *testing.T,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	name string,
+	args map[string]any,
+) (map[string]any, bool) {
+	t.Helper()
+	server := NewServer(svc, sctx)
+	resp, err := server.HandleMessage(context.Background(), map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": name, "arguments": args},
+	})
+	if err != nil {
+		t.Fatalf("HandleMessage error: %v", err)
+	}
+	result, ok := resp["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing result, got %+v", resp)
+	}
+	isError, _ := result["isError"].(bool)
+	return result, isError
+}
+
+func listWorkflowTools(t *testing.T, svc contract.Service, sctx contract.ServerContext) []map[string]any {
+	t.Helper()
+	server := NewServer(svc, sctx)
+	resp, err := server.HandleMessage(context.Background(), map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+	})
+	if err != nil {
+		t.Fatalf("HandleMessage error: %v", err)
+	}
+	result, ok := resp["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing result, got %+v", resp)
+	}
+	tools, ok := result["tools"].([]map[string]any)
+	if !ok {
+		t.Fatalf("tools not []map, got %T", result["tools"])
+	}
+	return tools
+}
+
+func extractWorkflowText(t *testing.T, result map[string]any) string {
+	t.Helper()
+	content, ok := result["content"].([]map[string]any)
+	if !ok || len(content) == 0 {
+		t.Fatalf("content 格式不正确: %+v", result)
+	}
+	text, _ := content[0]["text"].(string)
+	return text
+}

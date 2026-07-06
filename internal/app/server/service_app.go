@@ -152,17 +152,19 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	automationService.SetProviderResolver(providerService)
 	automationService.SetLogger(logger.With("component", "automation"))
 
-	// 把内置自动化、连接器、图片生成和 Room 通讯 MCP server 注入 DM/Room runtime。
+	// 把内置自动化、连接器、图片生成、Workflow 和 Room 通讯 MCP server 注入 DM/Room runtime。
 	automationBuilder := newAutomationMCPBuilder(automationService, core.Agent, cfg.DefaultTimezone)
 	connectorBuilder := newConnectorMCPBuilder(connectorService, core.Agent)
 	goalBuilder := newGoalMCPBuilder(cfg, goalService)
 	imagegenBuilder := newImagegenMCPBuilder(imagegenService, core.Agent)
+	workflowBuilder := newWorkflowMCPBuilder(workflowService, goalService, core.Agent)
 	roomBuilder := newRoomMCPBuilder(roomRealtime, core.Agent, core.Room.GetRoom)
 	mcpBuilder := combinedMCPBuilder(
 		automationBuilder,
 		connectorBuilder,
 		goalBuilder,
 		contextOnlyMCPBuilder(imagegenBuilder),
+		workflowBuilder,
 		contextOnlyMCPBuilder(roomBuilder),
 	)
 	dmService.SetMCPServerBuilder(mcpBuilder)

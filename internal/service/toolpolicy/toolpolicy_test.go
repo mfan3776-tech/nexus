@@ -47,6 +47,14 @@ func TestContainsMatchesAliases(t *testing.T) {
 				"nexus_imagegen.generate_image",
 			},
 		},
+		{
+			approved: []string{"nexus_workflow"},
+			tools: []string{
+				"mcp__nexus_workflow__start_workflow",
+				"nexus_workflow__list_workflows",
+				"nexus_workflow.start_workflow",
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -163,6 +171,7 @@ func TestWithManagedRuntimeAllowedToolsIncludesGoalAndSelectedImagegen(t *testin
 	for _, toolName := range []string{
 		"Read",
 		"Agent",
+		"mcp__nexus_workflow__start_workflow",
 		"nexus_imagegen",
 		"mcp__nexus_goal__get_goal",
 		"mcp__nexus_imagegen__generate_image",

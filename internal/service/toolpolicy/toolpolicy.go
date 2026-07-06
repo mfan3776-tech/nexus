@@ -38,6 +38,12 @@ var managedImagegenAllowedTools = []string{
 	"edit_image",
 }
 
+var managedWorkflowAllowedTools = []string{
+	"nexus_workflow",
+	"mcp__nexus_workflow__list_workflows",
+	"mcp__nexus_workflow__start_workflow",
+}
+
 var managedMainThreadAllowedTools = []string{
 	"Agent",
 }
@@ -118,6 +124,11 @@ func MatchesItem(toolName string, approved string) bool {
 		return strings.HasPrefix(toolName, "mcp__nexus_imagegen__") ||
 			strings.HasPrefix(toolName, "nexus_imagegen__") ||
 			strings.HasPrefix(toolName, "nexus_imagegen.")
+	}
+	if approved == "nexus_workflow" {
+		return strings.HasPrefix(toolName, "mcp__nexus_workflow__") ||
+			strings.HasPrefix(toolName, "nexus_workflow__") ||
+			strings.HasPrefix(toolName, "nexus_workflow.")
 	}
 	return false
 }
@@ -204,6 +215,7 @@ func WithManagedRuntimeAllowedTools(tools []string, imagegenDefaultEnabled bool)
 		return result
 	}
 	result = appendDistinctTools(result, managedMainThreadAllowedTools...)
+	result = appendDistinctTools(result, managedWorkflowAllowedTools...)
 	if !imagegenDefaultEnabled {
 		return withoutManagedImagegenAllowedTools(result)
 	}
