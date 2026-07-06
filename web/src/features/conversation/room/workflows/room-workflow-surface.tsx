@@ -1215,15 +1215,115 @@ function WorkflowRunEventList({ events }: { events: WorkflowEvent[] }) {
   }
   return (
     <div className="mt-2 space-y-1">
-      {events.map((event) => (
-        <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-(--text-soft)" key={event.event_id}>
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] opacity-65" />
-          <span className="shrink-0 font-semibold text-(--text-default)">{workflow_event_label(event.event_type)}</span>
-          {event.message ? <span className="min-w-0 truncate">{event.message}</span> : null}
-        </div>
-      ))}
+      {events.map((event) => {
+        const details = workflow_event_details(event);
+        return (
+          <div className="min-w-0 text-[10.5px] text-(--text-soft)" key={event.event_id}>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] opacity-65" />
+              <span className="shrink-0 font-semibold text-(--text-default)">{workflow_event_label(event.event_type)}</span>
+              {event.message ? <span className="min-w-0 truncate">{event.message}</span> : null}
+            </div>
+            {details.length > 0 ? (
+              <div className="ml-3 mt-1 flex min-w-0 flex-wrap gap-1">
+                {details.map((detail) => (
+                  <span
+                    className="max-w-full truncate rounded-[5px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-1.5 py-0.5"
+                    key={detail}
+                    title={detail}
+                  >
+                    {detail}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
+}
+
+function workflow_event_details(event: WorkflowEvent): string[] {
+  const payload = event.payload;
+  if (!payload) {
+    return [];
+  }
+  const details: string[] = [];
+  const agent_calls = workflow_event_records(payload.agent_calls);
+  if (agent_calls.length > 0) {
+    details.push(workflow_event_list_detail(
+      "Calls",
+      agent_calls.map(workflow_event_agent_call_label).filter(Boolean),
+      agent_calls.length,
+    ));
+  }
+  const checkpoints = workflow_event_records(payload.checkpoints);
+  if (checkpoints.length > 0) {
+    details.push(workflow_event_list_detail(
+      "Checkpoints",
+      checkpoints.map((item) => string_record_value(item, "name")).filter(Boolean),
+      checkpoints.length,
+    ));
+  }
+  const logs = workflow_event_records(payload.logs);
+  if (logs.length > 0) {
+    details.push(workflow_event_list_detail(
+      "Logs",
+      logs.map(workflow_event_log_label).filter(Boolean),
+      logs.length,
+    ));
+  }
+  const value = workflow_event_value_label(payload.value);
+  if (value) {
+    details.push(`Value ${value}`);
+  }
+  return details.filter(Boolean);
+}
+
+function workflow_event_records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === "object" && !Array.isArray(item)),
+    )
+    : [];
+}
+
+function workflow_event_list_detail(label: string, values: string[], total: number): string {
+  const visible = values.slice(0, 3);
+  if (visible.length === 0) {
+    return `${label} ${total}`;
+  }
+  const suffix = total > visible.length ? ` +${total - visible.length}` : "";
+  return `${label} ${visible.join(", ")}${suffix}`;
+}
+
+function workflow_event_agent_call_label(item: Record<string, unknown>): string {
+  const label = string_record_value(item, "label") || string_record_value(item, "checkpoint") || string_record_value(item, "key");
+  const phase = string_record_value(item, "phase");
+  return phase && label ? `${label} (${phase})` : label;
+}
+
+function workflow_event_log_label(item: Record<string, unknown>): string {
+  const message = string_record_value(item, "message");
+  if (!message) {
+    return "";
+  }
+  const level = string_record_value(item, "level");
+  return level ? `${level}: ${message}` : message;
+}
+
+function workflow_event_value_label(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+  const record = value as Record<string, unknown>;
+  const status = string_record_value(record, "status");
+  const summary = string_record_value(record, "summary");
+  if (status && summary) {
+    return `${status}: ${summary}`;
+  }
+  return summary || status;
 }
 
 function latest_retryable_node_runs(node_runs: WorkflowNodeRun[]): WorkflowNodeRun[] {
