@@ -21,7 +21,7 @@ func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, run
 	if run == nil || !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status) {
 		return run, nil
 	}
-	definition, err := s.GetDefinition(ctx, run.OwnerUserID, run.WorkflowID)
+	definition, err := s.definitionForRun(ctx, *run)
 	if err != nil {
 		return s.recordRunDispatchFailure(ctx, *run, err)
 	}

@@ -78,6 +78,97 @@ func TestUpdateDefinitionSavesReusableWorkflow(t *testing.T) {
 	}
 }
 
+func TestDefinitionRejectsDuplicateNameAndCommand(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	created, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "duplicate-flow",
+		Title:       "Duplicate flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        created.Name,
+		Title:       "Duplicate name",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("duplicate name create error = %v", err)
+	}
+
+	_, err = service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "duplicate-command-flow",
+		Title:       "Duplicate command",
+		CommandName: created.CommandName,
+		Script:      "return { status: 'succeeded' }",
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("duplicate command create error = %v", err)
+	}
+}
+
+func TestDisablingWorkflowCommandReleasesCommandName(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	first, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "first-flow",
+		Title:       "First flow",
+		CommandName: "shared-command",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "second-flow",
+		Title:       "Second flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sharedCommand := "shared-command"
+	_, err = service.UpdateDefinition(ctx, second.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		CommandName: &sharedCommand,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("duplicate command update error = %v", err)
+	}
+
+	commandEnabled := false
+	updatedFirst, err := service.UpdateDefinition(ctx, first.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID:    "owner-1",
+		CommandEnabled: &commandEnabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedFirst.CommandEnabled || updatedFirst.CommandName != "" {
+		t.Fatalf("disabled workflow command still reserved: %+v", updatedFirst)
+	}
+
+	updatedSecond, err := service.UpdateDefinition(ctx, second.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		CommandName: &sharedCommand,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedSecond.CommandName != sharedCommand || !updatedSecond.CommandEnabled {
+		t.Fatalf("updated second command = %+v", updatedSecond)
+	}
+}
+
 func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -1014,7 +1105,9 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 	service.SetRoomRunner(room)
 	notifier := &fakeWorkflowChangeNotifier{}
 	service.SetChangeNotifier(notifier)
-	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+	seenScripts := []string{}
+	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		seenScripts = append(seenScripts, definition.Script)
 		results := workflowCompletedAgentResults(run)
 		first, firstDone := results["v2:first"]
 		if !firstDone {
@@ -1060,6 +1153,7 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 		RoomID:      "room-1",
 		Name:        "resume-flow",
 		Title:       "Resume flow",
+		Script:      "return 'original workflow script';",
 		Nodes: []protocol.CreateWorkflowNodeRequest{
 			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
 		},
@@ -1082,6 +1176,16 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 	firstRequest := room.requests[0]
 	if firstRequest.InputOptions.Metadata["workflow_call_key"] != "v2:first" {
 		t.Fatalf("first metadata = %+v", firstRequest.InputOptions.Metadata)
+	}
+	if _, ok := workflowMap(run.Decision[workflowRunDefinitionSnapshotKey]); !ok {
+		t.Fatalf("run decision missing workflow definition snapshot: %+v", run.Decision)
+	}
+	changedScript := "return 'changed workflow script';"
+	if _, err := service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Script:      &changedScript,
+	}); err != nil {
+		t.Fatal(err)
 	}
 	firstRequest.EventObserver(ctx, protocol.EventMessage{
 		EventType:  protocol.EventTypeMessage,
@@ -1131,6 +1235,11 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after completion = %d, want 2", len(room.requests))
 	}
+	for _, script := range seenScripts {
+		if script != "return 'original workflow script';" {
+			t.Fatalf("workflow resumed with edited script; scripts = %+v", seenScripts)
+		}
+	}
 	actions := notifier.actionCounts()
 	for _, action := range []string{
 		"definition_created",
@@ -1150,6 +1259,42 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 		if event.RunID != "" && event.GoalID != "goal-resume" {
 			t.Fatalf("workflow change lost goal binding = %+v", event)
 		}
+	}
+}
+
+func TestDefinitionForRunUsesSnapshotAfterDefinitionChanges(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "snapshot-flow",
+		Title:       "Snapshot flow",
+		Script:      "return 'original snapshot script';",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changedScript := "return 'changed snapshot script';"
+	if _, err := service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Script:      &changedScript,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := service.definitionForRun(ctx, *run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Script != "return 'original snapshot script';" {
+		t.Fatalf("definition snapshot script = %q", snapshot.Script)
 	}
 }
 
@@ -1476,6 +1621,208 @@ return { status: "succeeded" }
 	_, err = service.GetDefinition(ctx, "owner-1", workflowID)
 	if !errors.Is(err, ErrDefinitionNotFound) {
 		t.Fatalf("removed file workflow get error = %v", err)
+	}
+}
+
+func TestListCommandsSkipsInactiveAndSystemCommandCollisions(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	draft, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "draft-flow",
+		Title:       "Draft flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftStatus := protocol.WorkflowDefinitionStatusDraft
+	if _, err := service.UpdateDefinition(ctx, draft.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Status:      &draftStatus,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	systemCount := 0
+	for _, item := range commands.Items {
+		if item.CommandName == "workflows" && item.Source == "system" {
+			systemCount++
+		}
+		if item.WorkflowID == draft.WorkflowID {
+			t.Fatalf("inactive command leaked: %+v in %+v", item, commands.Items)
+		}
+	}
+	if systemCount != 1 {
+		t.Fatalf("system workflow command count = %d in %+v", systemCount, commands.Items)
+	}
+}
+
+func TestDefinitionRejectsReservedWorkflowCommand(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	_, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "workflows",
+		Title:       "System collision",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("reserved command create error = %v", err)
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "safe-flow",
+		Title:       "Safe flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved := "workflows"
+	_, err = service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		CommandName: &reserved,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("reserved command update error = %v", err)
+	}
+}
+
+func TestFileWorkflowCommandConflictKeepsDefinitionButDisablesCommand(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	commandEnabled := true
+	if _, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID:    "owner-1",
+		Name:           "manual-research",
+		Title:          "Manual research",
+		CommandName:    "deep-research",
+		CommandEnabled: &commandEnabled,
+		Script:         "return { status: 'succeeded' }",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := `export const meta = {
+  name: 'deep-research',
+  description: 'File research',
+}
+return { status: "succeeded" }
+`
+	if err := os.WriteFile(dir+"/deep-research.js", []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{dir})
+
+	definitions, err := service.ListDefinitions(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFileDefinition := false
+	for _, item := range definitions.Items {
+		if workflowString(item.Metadata["source"]) == "file" && item.Name == "deep-research" {
+			foundFileDefinition = true
+			if item.CommandEnabled || item.CommandName != "" {
+				t.Fatalf("conflicting file workflow command = %+v", item)
+			}
+		}
+	}
+	if !foundFileDefinition {
+		t.Fatalf("file workflow definition missing after command conflict: %+v", definitions.Items)
+	}
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandOwners := 0
+	for _, item := range commands.Items {
+		if item.CommandName == "deep-research" {
+			commandOwners++
+			if item.Source != "workflow" {
+				t.Fatalf("deep-research command = %+v", item)
+			}
+		}
+	}
+	if commandOwners != 1 {
+		t.Fatalf("deep-research command owners = %d in %+v", commandOwners, commands.Items)
+	}
+}
+
+func TestFileWorkflowReservedCommandKeepsDefinitionButDisablesCommand(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	dir := t.TempDir()
+	script := `export const meta = {
+  name: 'workflows',
+  description: 'Reserved command file workflow',
+}
+return { status: "succeeded" }
+`
+	if err := os.WriteFile(dir+"/workflows.js", []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{dir})
+
+	definitions, err := service.ListDefinitions(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFileDefinition := false
+	for _, item := range definitions.Items {
+		if workflowString(item.Metadata["source"]) == "file" && item.Name == "workflows" {
+			foundFileDefinition = true
+			if item.CommandEnabled || item.CommandName != "" {
+				t.Fatalf("reserved file workflow command = %+v", item)
+			}
+		}
+	}
+	if !foundFileDefinition {
+		t.Fatalf("reserved file workflow definition missing: %+v", definitions.Items)
+	}
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range commands.Items {
+		if item.CommandName == "workflows" && item.Source != "system" {
+			t.Fatalf("reserved workflow command leaked: %+v in %+v", item, commands.Items)
+		}
+	}
+}
+
+func TestCreateRunRejectsInactiveDefinition(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "draft-run",
+		Title:       "Draft run",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftStatus := protocol.WorkflowDefinitionStatusDraft
+	if _, err := service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Status:      &draftStatus,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+	})
+	if run != nil || !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("inactive workflow run = %+v err=%v", run, err)
 	}
 }
 

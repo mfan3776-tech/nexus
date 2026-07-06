@@ -463,6 +463,7 @@ function WorkflowDetail({
   const nodes = definition.nodes ?? [];
   const phases = workflow_definition_phases(definition);
   const is_file_workflow = definition.metadata?.source === "file";
+  const can_run = definition.status === "active";
   const [is_editing, set_is_editing] = useState(false);
   const [draft, set_draft] = useState(() => workflow_definition_draft(definition));
   useEffect(() => {
@@ -540,9 +541,9 @@ function WorkflowDetail({
               ) : null}
               <WorkspaceSurfaceToolbarAction
                 aria_label={t("room.workflow_run")}
-                disabled={is_running}
+                disabled={is_running || !can_run}
                 onClick={on_run}
-                title={t("room.workflow_run")}
+                title={can_run ? t("room.workflow_run") : definition.status}
                 tone="primary"
               >
                 {is_running ? (

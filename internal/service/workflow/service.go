@@ -48,6 +48,27 @@ func (s *Service) SetChangeNotifier(notifier workflowChangeNotifier) {
 	s.notifier = notifier
 }
 
+func (s *Service) validateDefinitionIdentity(ctx context.Context, ownerUserID string, workflowID string, name string, commandName string, commandEnabled bool) error {
+	exists, err := s.repo.DefinitionNameExists(ctx, ownerUserID, name, workflowID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return newInvalidInputError("workflow name 已存在")
+	}
+	if !commandEnabled {
+		return nil
+	}
+	exists, err = s.repo.DefinitionCommandExists(ctx, ownerUserID, commandName, workflowID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return newInvalidInputError("workflow command_name 已存在")
+	}
+	return nil
+}
+
 // ListDefinitions 返回当前 owner 可见的 workflow 定义。
 func (s *Service) ListDefinitions(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowDefinitionList, error) {
 	if s == nil || s.repo == nil {
@@ -108,8 +129,18 @@ func (s *Service) CreateDefinition(ctx context.Context, request protocol.CreateW
 	if commandEnabled && commandName == "" {
 		commandName = name
 	}
-	if commandEnabled && !validCommandName(commandName) {
-		return nil, newInvalidInputError("workflow command_name 不正确")
+	if !commandEnabled {
+		commandName = ""
+	} else {
+		if !validCommandName(commandName) {
+			return nil, newInvalidInputError("workflow command_name 不正确")
+		}
+		if reservedWorkflowCommandName(commandName) {
+			return nil, newInvalidInputError("workflow command_name 已被系统保留")
+		}
+	}
+	if err := s.validateDefinitionIdentity(ctx, ownerUserID, "", name, commandName, commandEnabled); err != nil {
+		return nil, err
 	}
 	script := strings.TrimSpace(request.Script)
 	if script == "" {
@@ -169,8 +200,15 @@ func (s *Service) UpdateDefinition(ctx context.Context, workflowID string, reque
 	if next.CommandEnabled && next.CommandName == "" {
 		next.CommandName = next.Name
 	}
-	if next.CommandEnabled && !validCommandName(next.CommandName) {
-		return nil, newInvalidInputError("workflow command_name 不正确")
+	if !next.CommandEnabled {
+		next.CommandName = ""
+	} else {
+		if !validCommandName(next.CommandName) {
+			return nil, newInvalidInputError("workflow command_name 不正确")
+		}
+		if reservedWorkflowCommandName(next.CommandName) {
+			return nil, newInvalidInputError("workflow command_name 已被系统保留")
+		}
 	}
 	if request.Status != nil {
 		next.Status = *request.Status
@@ -188,6 +226,9 @@ func (s *Service) UpdateDefinition(ctx context.Context, workflowID string, reque
 	}
 	if request.Metadata != nil {
 		next.Metadata = cloneMap(request.Metadata)
+	}
+	if err := s.validateDefinitionIdentity(ctx, next.OwnerUserID, next.WorkflowID, next.Name, next.CommandName, next.CommandEnabled); err != nil {
+		return nil, err
 	}
 	next.UpdatedAt = s.nowFn()
 	updated, err := s.repo.UpdateDefinition(ctx, next)
@@ -235,6 +276,9 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	if err != nil {
 		return nil, err
 	}
+	if definition.Status != protocol.WorkflowDefinitionStatusActive {
+		return nil, newInvalidInputError("workflow 未启用")
+	}
 	now := s.nowFn()
 	run := protocol.WorkflowRun{
 		RunID:          s.idFactory("wfr"),
@@ -247,7 +291,7 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 		GoalTaskID:     strings.TrimSpace(request.GoalTaskID),
 		Status:         protocol.WorkflowRunStatusQueued,
 		Input:          cloneMap(request.Input),
-		Decision:       cloneMap(request.Decision),
+		Decision:       workflowRunDecisionWithDefinitionSnapshot(request.Decision, *definition),
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -328,9 +372,18 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 			Enabled:     true,
 		},
 	}
+	seenCommands := map[string]struct{}{"workflows": {}}
 	for _, definition := range definitions {
+		commandName := normalizeCommandName(definition.CommandName)
+		if commandName == "" {
+			continue
+		}
+		if _, exists := seenCommands[commandName]; exists {
+			continue
+		}
+		seenCommands[commandName] = struct{}{}
 		items = append(items, protocol.WorkflowCommand{
-			CommandName: definition.CommandName,
+			CommandName: commandName,
 			Title:       definition.Title,
 			Description: definition.Description,
 			Source:      "workflow",

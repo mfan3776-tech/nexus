@@ -113,6 +113,16 @@ func (r *Repository) UpsertFileDefinition(ctx context.Context, item protocol.Wor
 		_ = tx.Rollback()
 		return nil, nil
 	}
+	if item.CommandEnabled && strings.TrimSpace(item.CommandName) != "" {
+		available, err := r.fileCommandAvailable(ctx, tx, item, existingID)
+		if err != nil {
+			return nil, err
+		}
+		if !available {
+			item.CommandName = ""
+			item.CommandEnabled = false
+		}
+	}
 	if existingID == "" {
 		if err := r.insertDefinitionOnly(ctx, tx, item); err != nil {
 			return nil, err
@@ -194,6 +204,23 @@ func (r *Repository) fileDefinitionUpsertTarget(ctx context.Context, tx *sql.Tx,
 	return "", false, err
 }
 
+func (r *Repository) fileCommandAvailable(ctx context.Context, tx *sql.Tx, item protocol.WorkflowDefinition, targetID string) (bool, error) {
+	var existingID string
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT workflow_id FROM workflow_definitions WHERE owner_user_id = `+r.bind(1)+` AND command_name = `+r.bind(2),
+		item.OwnerUserID,
+		item.CommandName,
+	).Scan(&existingID)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return existingID == item.WorkflowID || existingID == targetID, nil
+}
+
 func (r *Repository) insertDefinitionOnly(ctx context.Context, tx *sql.Tx, item protocol.WorkflowDefinition) error {
 	query := fmt.Sprintf(`INSERT INTO workflow_definitions (
     workflow_id,
@@ -270,6 +297,38 @@ WHERE owner_user_id = ` + r.bind(8) + ` AND workflow_id = ` + r.bind(9)
 	return r.GetDefinition(ctx, item.OwnerUserID, item.WorkflowID)
 }
 
+func (r *Repository) DefinitionNameExists(ctx context.Context, ownerUserID string, name string, excludeWorkflowID string) (bool, error) {
+	return r.definitionFieldExists(ctx, "name", ownerUserID, name, excludeWorkflowID)
+}
+
+func (r *Repository) DefinitionCommandExists(ctx context.Context, ownerUserID string, commandName string, excludeWorkflowID string) (bool, error) {
+	return r.definitionFieldExists(ctx, "command_name", ownerUserID, commandName, excludeWorkflowID)
+}
+
+func (r *Repository) definitionFieldExists(ctx context.Context, field string, ownerUserID string, value string, excludeWorkflowID string) (bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false, nil
+	}
+	switch field {
+	case "name", "command_name":
+	default:
+		return false, nil
+	}
+	var existingID string
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT workflow_id FROM workflow_definitions WHERE owner_user_id = `+r.bind(1)+` AND `+field+` = `+r.bind(2)+` AND workflow_id <> `+r.bind(3)+` LIMIT 1`,
+		strings.TrimSpace(ownerUserID),
+		value,
+		strings.TrimSpace(excludeWorkflowID),
+	).Scan(&existingID)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // ListDefinitions 返回 owner 下的 workflow 定义。
 func (r *Repository) ListDefinitions(ctx context.Context, ownerUserID string, roomID string) ([]protocol.WorkflowDefinition, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
@@ -309,13 +368,13 @@ func (r *Repository) ListDefinitions(ctx context.Context, ownerUserID string, ro
 func (r *Repository) ListCommandDefinitions(ctx context.Context, ownerUserID string, roomID string) ([]protocol.WorkflowDefinition, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	roomID = strings.TrimSpace(roomID)
-	where := "owner_user_id = " + r.bind(1) + " AND command_enabled = " + r.boolLiteral(true) + " AND command_name IS NOT NULL AND status <> 'archived'"
+	where := "owner_user_id = " + r.bind(1) + " AND command_enabled = " + r.boolLiteral(true) + " AND command_name IS NOT NULL AND status = 'active'"
 	args := []any{ownerUserID}
 	if roomID != "" {
 		where += " AND (room_id = " + r.bind(2) + " OR scope IN ('user', 'project'))"
 		args = append(args, roomID)
 	}
-	rows, err := r.db.QueryContext(ctx, definitionSelectQuery(where+" ORDER BY command_name ASC"), args...)
+	rows, err := r.db.QueryContext(ctx, definitionSelectQuery(where+" ORDER BY command_name ASC, updated_at DESC, workflow_id ASC"), args...)
 	if err != nil {
 		return nil, err
 	}

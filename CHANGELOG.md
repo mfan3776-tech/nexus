@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a Background Tasks follow-up composer that queues messages to running subagents and refreshes the subagent transcript.
 
 ### Fixed
+- Returned Workflow validation errors for duplicate definition names or command names and released command names when a Workflow command is disabled.
+- Disabled the Workflow panel run action for draft or archived definitions so the UI matches the active-only backend run contract.
+- Snapshotted workflow definitions into each run so long-running resume and retry paths keep using the script and DAG that launched the run even after the reusable definition is edited.
+- Reserved the system `/workflows` command so database-backed workflows cannot save it and file-backed workflows with that name sync without publishing a conflicting command.
+- Kept Claude workflow file sync working when a file workflow command collides with an existing database workflow command by preserving the file definition and disabling only the conflicting file command.
+- Kept Workflow slash commands and new runs limited to active definitions, with system `/workflows` taking precedence over colliding workflow commands.
 - Aligned the default workflow template discovery agent label with its DAG node key so generated runs retain the discovery node run id for resume and retry.
 - Hid file-backed workflow definitions and slash commands after their source Claude workflow JS file is removed.
 - Fixed imported Skill updates when the cached `.nexus-skill.json` manifest is missing but the database still has the import metadata.

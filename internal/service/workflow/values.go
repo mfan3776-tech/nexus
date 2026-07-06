@@ -11,6 +11,10 @@ import (
 
 var commandNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,63}$`)
 
+var reservedWorkflowCommandNames = map[string]struct{}{
+	"workflows": {},
+}
+
 func normalizeDefinitionName(name string, title string) (string, string, error) {
 	normalizedName := normalizeSlug(name)
 	normalizedTitle := strings.TrimSpace(title)
@@ -70,6 +74,11 @@ func normalizeSlug(value string) string {
 
 func validCommandName(value string) bool {
 	return commandNamePattern.MatchString(strings.TrimSpace(value))
+}
+
+func reservedWorkflowCommandName(value string) bool {
+	_, exists := reservedWorkflowCommandNames[normalizeCommandName(value)]
+	return exists
 }
 
 func (s *Service) buildNodes(

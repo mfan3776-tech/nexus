@@ -98,6 +98,11 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 	if phases := workflowFilePhases(string(body)); phases != nil {
 		metadata["phases"] = phases
 	}
+	commandEnabled := !reservedWorkflowCommandName(name)
+	commandName := name
+	if !commandEnabled {
+		commandName = ""
+	}
 	return protocol.WorkflowDefinition{
 		WorkflowID:     workflowFileID(path),
 		OwnerUserID:    strings.TrimSpace(ownerUserID),
@@ -105,8 +110,8 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 		Name:           name,
 		Title:          title,
 		Description:    description,
-		CommandName:    name,
-		CommandEnabled: true,
+		CommandName:    commandName,
+		CommandEnabled: commandEnabled,
 		Status:         protocol.WorkflowDefinitionStatusActive,
 		Script:         string(body),
 		Metadata:       metadata,

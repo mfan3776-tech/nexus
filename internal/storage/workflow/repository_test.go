@@ -68,6 +68,16 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 		t.Fatalf("depends_on = %+v, want discover", created.Nodes[1].DependsOn)
 	}
 
+	draftDefinition := definition
+	draftDefinition.WorkflowID = "wf-draft"
+	draftDefinition.Name = "draft-flow"
+	draftDefinition.CommandName = "draft-flow"
+	draftDefinition.Status = protocol.WorkflowDefinitionStatusDraft
+	draftDefinition.Nodes = nil
+	if _, err := repository.CreateDefinition(ctx, draftDefinition); err != nil {
+		t.Fatal(err)
+	}
+
 	commands, err := repository.ListCommandDefinitions(ctx, "owner-1", "room-1")
 	if err != nil {
 		t.Fatal(err)

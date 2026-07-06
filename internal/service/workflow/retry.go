@@ -29,7 +29,7 @@ func (s *Service) RetryNodeRun(ctx context.Context, runID string, nodeRunID stri
 	if err != nil {
 		return nil, err
 	}
-	definition, err := s.GetDefinition(ctx, ownerUserID, run.WorkflowID)
+	definition, err := s.definitionForRun(ctx, *run)
 	if err != nil {
 		return nil, err
 	}
