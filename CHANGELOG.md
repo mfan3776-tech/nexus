@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.
 - Rejected failed or cancelled completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
 - Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
+- Kept the Goal Workflow activity rail pinned to the latest Workflow events even when event sources return different ordering.
 - Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.
 
 ## [0.1.25] - 2026-07-05

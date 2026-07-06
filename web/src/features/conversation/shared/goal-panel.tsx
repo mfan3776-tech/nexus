@@ -93,7 +93,15 @@ function resumePromptKey(goal: Goal): string {
 }
 
 function workflowGoalEvents(events: GoalEvent[]): GoalEvent[] {
-  return events.filter((event) => event.event_type === "workflow_changed").slice(0, 3);
+  return [...events]
+    .filter((event) => event.event_type === "workflow_changed")
+    .sort((left, right) => goalEventTimestamp(right) - goalEventTimestamp(left))
+    .slice(0, 3);
+}
+
+function goalEventTimestamp(event: GoalEvent): number {
+  const timestamp = Date.parse(event.created_at);
+  return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
 function goalEventPayloadString(event: GoalEvent, key: string): string {
