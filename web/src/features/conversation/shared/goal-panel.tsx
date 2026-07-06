@@ -13,16 +13,22 @@ import {
 import {
   clearGoalApi,
   getCurrentGoalApi,
+  listGoalEventsApi,
   pauseGoalApi,
   resumeGoalApi,
   updateGoalApi,
 } from "@/lib/api/goal-api";
 import { ApiRequestError } from "@/lib/api/http";
+import { formatRelativeTime } from "@/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/dialog/confirm-dialog";
-import type { Goal, GoalStatus } from "@/types/conversation/goal";
+import type { Goal, GoalEvent, GoalStatus } from "@/types/conversation/goal";
 import type { GoalContinuationHold } from "./goal-continuation-hold";
 import { GoalDraftForm } from "./goal-panel-draft-form";
 import { GoalStatusStrip } from "./goal-panel-status-strip";
+import {
+  GOAL_PANEL_COMPACT_CLASS_NAME,
+  GOAL_PANEL_STRIP_CLASS_NAME,
+} from "./goal-panel-styles";
 
 type GoalDraftSavePhase = "idle" | "updating";
 
@@ -86,6 +92,86 @@ function resumePromptKey(goal: Goal): string {
   return `${goal.id}:${goal.status}:${goal.updated_at}`;
 }
 
+function workflowGoalEvents(events: GoalEvent[]): GoalEvent[] {
+  return events.filter((event) => event.event_type === "workflow_changed").slice(0, 3);
+}
+
+function goalEventPayloadString(event: GoalEvent, key: string): string {
+  const value = event.payload?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function shortGoalEventID(value: string): string {
+  return value.length > 8 ? value.slice(0, 8) : value;
+}
+
+function workflowGoalEventLabel(event: GoalEvent): string {
+  switch (goalEventPayloadString(event, "action")) {
+    case "run_created":
+      return "Workflow 已启动";
+    case "script_yielded":
+      return "Workflow 等待节点";
+    case "script_completed":
+      return "Workflow 已完成";
+    case "script_failed":
+    case "room_dispatch_failed":
+      return "Workflow 失败";
+    case "node_dispatch_started":
+      return "节点已派发";
+    case "node_retry_dispatched":
+      return "节点重试已派发";
+    case "node_task_succeeded":
+      return "节点完成";
+    case "node_task_failed":
+      return "节点失败";
+    case "node_task_running":
+      return "节点运行中";
+    default:
+      return "Workflow 更新";
+  }
+}
+
+function WorkflowGoalEventRail({
+  compact,
+  events,
+}: {
+  compact: boolean;
+  events: GoalEvent[];
+}) {
+  if (events.length === 0) {
+    return null;
+  }
+  return (
+    <div className={`${GOAL_PANEL_STRIP_CLASS_NAME} ${compact ? GOAL_PANEL_COMPACT_CLASS_NAME : ""}`}>
+      <div className="border-b border-(--surface-canvas-border) pb-1">
+        <div className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
+          {events.map((event) => {
+            const runID = goalEventPayloadString(event, "run_id");
+            const timestamp = Date.parse(event.created_at);
+            return (
+              <div
+                className="flex min-w-[158px] max-w-[220px] shrink-0 flex-col rounded-[7px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,var(--primary)_4%,transparent)] px-2 py-1"
+                key={event.id}
+                title={runID ? `Workflow run ${runID}` : "Workflow"}
+              >
+                <div className="truncate text-[10.5px] font-semibold text-(--text-strong)">
+                  {workflowGoalEventLabel(event)}
+                </div>
+                <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-[10px] text-(--text-soft)">
+                  <span className="truncate">{runID ? `run ${shortGoalEventID(runID)}` : "workflow"}</span>
+                  <span className="shrink-0">
+                    {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function GoalPanel({
   sessionKey: sessionKey,
   compact = false,
@@ -103,6 +189,7 @@ export function GoalPanel({
   const [isEditing, setIsEditing] = useState(false);
   const [draftSavePhase, setDraftSavePhase] =
     useState<GoalDraftSavePhase>("idle");
+  const [goalEvents, setGoalEvents] = useState<GoalEvent[]>([]);
   const [objective, setObjective] = useState("");
   const [budget, setBudget] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -133,6 +220,7 @@ export function GoalPanel({
   const refreshGoal = useCallback(async () => {
     if (!sessionKey) {
       setGoal(null);
+      setGoalEvents([]);
       setIsEditing(false);
       return;
     }
@@ -141,12 +229,15 @@ export function GoalPanel({
       const current = await getCurrentGoalApi(sessionKey);
       if (!current) {
         setGoal(null);
+        setGoalEvents([]);
         setResumePromptGoal(null);
         setIsAvailable(true);
         setError(null);
         return;
       }
+      const events = await listGoalEventsApi(current.id, 50).catch(() => []);
       setGoal(current);
+      setGoalEvents(events);
       maybePromptResumeGoal(current);
       setIsAvailable(true);
       setError(null);
@@ -154,12 +245,14 @@ export function GoalPanel({
       if (isGoalUnavailable(err)) {
         setIsAvailable(false);
         setGoal(null);
+        setGoalEvents([]);
         setIsEditing(false);
         setResumePromptGoal(null);
         return;
       }
       if (isGoalMissing(err)) {
         setGoal(null);
+        setGoalEvents([]);
         setResumePromptGoal(null);
         setError(null);
         return;
@@ -193,6 +286,7 @@ export function GoalPanel({
         token_budget: tokenBudget,
       });
       setGoal(updated);
+      setGoalEvents(await listGoalEventsApi(updated.id, 50).catch(() => []));
       setObjective("");
       setBudget("");
       setIsEditing(false);
@@ -211,6 +305,7 @@ export function GoalPanel({
     try {
       const updated = await action(goal.id);
       setGoal(updated);
+      setGoalEvents(await listGoalEventsApi(updated.id, 50).catch(() => []));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Goal 操作失败");
@@ -226,6 +321,7 @@ export function GoalPanel({
       const result = await clearGoalApi(goal.id);
       if (result.cleared) {
         setGoal(null);
+        setGoalEvents([]);
         setIsEditing(false);
       }
       setError(null);
@@ -266,6 +362,10 @@ export function GoalPanel({
     () => (goal ? canResumeGoal(goal) : false),
     [goal],
   );
+  const workflowEvents = useMemo(
+    () => workflowGoalEvents(goalEvents),
+    [goalEvents],
+  );
 
   if (!isAvailable || !sessionKey) {
     return null;
@@ -294,6 +394,7 @@ export function GoalPanel({
         onRefresh={() => void refreshGoal()}
         onResume={() => void mutateGoal(resumeGoalApi)}
       />
+      <WorkflowGoalEventRail compact={compact} events={workflowEvents} />
       {isEditing ? (
         <GoalDraftForm
           budget={budget}

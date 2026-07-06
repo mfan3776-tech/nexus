@@ -4,6 +4,7 @@ import type {
   ClearGoalResult,
   CreateGoalInput,
   Goal,
+  GoalEvent,
   UpdateGoalInput,
 } from "@/types/conversation/goal";
 
@@ -71,6 +72,16 @@ export async function clearGoalApi(goalId: string): Promise<ClearGoalResult> {
     `${AGENT_API_BASE_URL}/goals/${encodeURIComponent(goalId)}/clear`,
     {
       method: "POST",
+    },
+  );
+}
+
+export async function listGoalEventsApi(goalId: string, limit = 50): Promise<GoalEvent[]> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  return requestApi<GoalEvent[]>(
+    `${AGENT_API_BASE_URL}/goals/${encodeURIComponent(goalId)}/events?${query.toString()}`,
+    {
+      method: "GET",
     },
   );
 }

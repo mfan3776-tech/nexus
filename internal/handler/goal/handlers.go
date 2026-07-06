@@ -3,6 +3,8 @@ package goal
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	handlershared "github.com/nexus-research-lab/nexus/internal/handler/shared"
@@ -95,12 +97,24 @@ func (h *Handlers) HandleClearGoal(writer http.ResponseWriter, request *http.Req
 
 // HandleGoalEvents 返回 Goal 审计事件。
 func (h *Handlers) HandleGoalEvents(writer http.ResponseWriter, request *http.Request) {
-	events, err := h.goals.Events(request.Context(), chi.URLParam(request, "goal_id"), 50)
+	events, err := h.goals.Events(request.Context(), chi.URLParam(request, "goal_id"), queryInt(request.URL.Query().Get("limit")))
 	if err != nil {
 		h.writeGoalError(writer, err)
 		return
 	}
 	h.api.WriteSuccess(writer, events)
+}
+
+func queryInt(value string) int {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0
+	}
+	return parsed
 }
 
 func (h *Handlers) writeGoalError(writer http.ResponseWriter, err error) {
