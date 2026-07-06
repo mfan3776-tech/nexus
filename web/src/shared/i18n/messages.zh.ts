@@ -618,6 +618,7 @@ export const zhMessages = {
   "room.workflow_no_nodes": "还没有节点",
   "room.workflow_node_attempts": "节点 {done}/{total} · 失败 {failed}",
   "room.workflow_run_detail": "运行详情",
+  "room.workflow_artifacts": "产物",
   "room.workflow_event_timeline": "事件时间线",
   "room.workflow_attempt_number": "第 {attempt} 次",
   "room.workflow_task_id": "任务",

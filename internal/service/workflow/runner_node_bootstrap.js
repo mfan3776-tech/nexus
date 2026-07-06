@@ -124,6 +124,7 @@ async function main() {
   const agent_calls = [];
   const agent_call_keys = new Set();
   const checkpoints = [];
+  const artifacts = [];
   const logs = [];
   const completed_agent_results = request.completed_agent_results || {};
 
@@ -232,6 +233,30 @@ async function main() {
     return data;
   }
 
+  function artifact(kind, title, content, options = {}) {
+    let payload = {};
+    if (kind && typeof kind === "object" && !Array.isArray(kind)) {
+      payload = kind;
+    } else {
+      payload = {
+        kind,
+        title,
+        content,
+        ...options,
+      };
+    }
+    const item = {
+      kind: String(payload.kind || "text"),
+      title: String(payload.title || "Workflow artifact"),
+      uri: payload.uri === undefined ? "" : String(payload.uri),
+      content: payload.content === undefined ? "" : String(payload.content),
+      node_key: payload.nodeKey === undefined ? String(payload.node_key || "") : String(payload.nodeKey),
+      node_run_id: payload.nodeRunId === undefined ? String(payload.node_run_id || "") : String(payload.nodeRunId),
+    };
+    artifacts.push(item);
+    return item;
+  }
+
   function log(message) {
     console_api.log(message);
   }
@@ -254,6 +279,7 @@ async function main() {
     parallel,
     pipeline,
     checkpoint,
+    artifact,
     log,
     phase,
     budget: {
@@ -295,6 +321,7 @@ async function main() {
       value: safe_json(value),
       agent_calls: safe_json(agent_calls),
       checkpoints: safe_json(checkpoints),
+      artifacts: safe_json(artifacts),
       logs: safe_json(logs),
     }),
   );

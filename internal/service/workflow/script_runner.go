@@ -30,6 +30,7 @@ type workflowScriptResult struct {
 	Pending     bool                       `json:"pending,omitempty"`
 	AgentCalls  []workflowScriptAgentCall  `json:"agent_calls,omitempty"`
 	Checkpoints []workflowScriptCheckpoint `json:"checkpoints,omitempty"`
+	Artifacts   []workflowScriptArtifact   `json:"artifacts,omitempty"`
 	Logs        []workflowScriptLog        `json:"logs,omitempty"`
 }
 
@@ -48,6 +49,15 @@ type workflowScriptAgentCall struct {
 type workflowScriptCheckpoint struct {
 	Name string `json:"name"`
 	Data any    `json:"data,omitempty"`
+}
+
+type workflowScriptArtifact struct {
+	Kind      string `json:"kind,omitempty"`
+	Title     string `json:"title,omitempty"`
+	URI       string `json:"uri,omitempty"`
+	Content   string `json:"content,omitempty"`
+	NodeKey   string `json:"node_key,omitempty"`
+	NodeRunID string `json:"node_run_id,omitempty"`
 }
 
 type workflowScriptLog struct {
@@ -97,6 +107,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		Pending     bool                       `json:"pending"`
 		AgentCalls  []workflowScriptAgentCall  `json:"agent_calls"`
 		Checkpoints []workflowScriptCheckpoint `json:"checkpoints"`
+		Artifacts   []workflowScriptArtifact   `json:"artifacts"`
 		Logs        []workflowScriptLog        `json:"logs"`
 	}
 	if responseBody != "" {
@@ -121,6 +132,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		Pending:     response.Pending,
 		AgentCalls:  normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		Checkpoints: response.Checkpoints,
+		Artifacts:   normalizeWorkflowScriptArtifacts(response.Artifacts),
 		Logs:        response.Logs,
 	}, nil
 }
@@ -163,6 +175,28 @@ func normalizeWorkflowScriptAgentCalls(calls []workflowScriptAgentCall) []workfl
 			continue
 		}
 		result = append(result, call)
+	}
+	return result
+}
+
+func normalizeWorkflowScriptArtifacts(artifacts []workflowScriptArtifact) []workflowScriptArtifact {
+	result := make([]workflowScriptArtifact, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		artifact.Kind = strings.TrimSpace(artifact.Kind)
+		if artifact.Kind == "" {
+			artifact.Kind = "text"
+		}
+		artifact.Title = strings.TrimSpace(artifact.Title)
+		if artifact.Title == "" {
+			artifact.Title = "Workflow artifact"
+		}
+		artifact.URI = strings.TrimSpace(artifact.URI)
+		artifact.NodeKey = strings.TrimSpace(artifact.NodeKey)
+		artifact.NodeRunID = strings.TrimSpace(artifact.NodeRunID)
+		if artifact.URI == "" && strings.TrimSpace(artifact.Content) == "" {
+			continue
+		}
+		result = append(result, artifact)
 	}
 	return result
 }

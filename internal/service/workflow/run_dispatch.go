@@ -2,9 +2,11 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -150,6 +152,10 @@ func (s *Service) recordRunDispatched(ctx context.Context, definition protocol.W
 
 func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {
 	now := s.nowFn()
+	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)
+	if err != nil {
+		return nil, err
+	}
 	runStatus, summary, errorMessage := workflowRunStatusFromScriptValue(result.Value)
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
@@ -160,6 +166,8 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 			"value":            result.Value,
 			"checkpoint_count": len(result.Checkpoints),
 			"checkpoints":      result.Checkpoints,
+			"artifact_count":   len(artifacts),
+			"artifacts":        workflowArtifactSummaries(artifacts),
 			"log_count":        len(result.Logs),
 			"logs":             result.Logs,
 		},
@@ -174,6 +182,10 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 
 func (s *Service) recordRunScriptYielded(ctx context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {
 	now := s.nowFn()
+	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)
+	if err != nil {
+		return nil, err
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
@@ -185,6 +197,8 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 			"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
 			"checkpoint_count": len(result.Checkpoints),
 			"checkpoints":      result.Checkpoints,
+			"artifact_count":   len(artifacts),
+			"artifacts":        workflowArtifactSummaries(artifacts),
 			"log_count":        len(result.Logs),
 			"logs":             result.Logs,
 		},
@@ -774,6 +788,73 @@ func workflowAgentCallSummaries(calls []workflowScriptAgentCall) []map[string]an
 			"phase":      call.Phase,
 			"agent_type": call.AgentType,
 			"node_key":   workflowScriptMetadata(call, "node_key"),
+		})
+	}
+	return result
+}
+
+func (s *Service) persistWorkflowScriptArtifacts(ctx context.Context, run protocol.WorkflowRun, result workflowScriptResult, createdAt time.Time) ([]protocol.WorkflowArtifact, error) {
+	if len(result.Artifacts) == 0 {
+		return nil, nil
+	}
+	artifacts := make([]protocol.WorkflowArtifact, 0, len(result.Artifacts))
+	for _, item := range result.Artifacts {
+		artifact := protocol.WorkflowArtifact{
+			ArtifactID: workflowArtifactID(run.RunID, item),
+			RunID:      run.RunID,
+			NodeID:     workflowArtifactNodeID(run.NodeRuns, item),
+			Kind:       item.Kind,
+			Title:      item.Title,
+			URI:        item.URI,
+			Content:    item.Content,
+			CreatedAt:  createdAt,
+		}
+		artifacts = append(artifacts, artifact)
+	}
+	return artifacts, s.repo.CreateArtifacts(ctx, artifacts)
+}
+
+func workflowArtifactID(runID string, item workflowScriptArtifact) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		strings.TrimSpace(runID),
+		item.NodeRunID,
+		item.NodeKey,
+		item.Kind,
+		item.Title,
+		item.URI,
+		item.Content,
+	}, "\x00")))
+	return "wfa-" + fmt.Sprintf("%x", sum[:])[:40]
+}
+
+func workflowArtifactNodeID(nodeRuns []protocol.WorkflowNodeRun, item workflowScriptArtifact) string {
+	if item.NodeRunID != "" {
+		if nodeRun, ok := findWorkflowNodeRunByID(nodeRuns, item.NodeRunID); ok {
+			return strings.TrimSpace(nodeRun.NodeID)
+		}
+	}
+	if item.NodeKey != "" {
+		for _, nodeRun := range nodeRuns {
+			if strings.TrimSpace(nodeRun.NodeKey) == item.NodeKey {
+				return strings.TrimSpace(nodeRun.NodeID)
+			}
+		}
+	}
+	return ""
+}
+
+func workflowArtifactSummaries(artifacts []protocol.WorkflowArtifact) []map[string]any {
+	if len(artifacts) == 0 {
+		return nil
+	}
+	result := make([]map[string]any, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		result = append(result, map[string]any{
+			"artifact_id": artifact.ArtifactID,
+			"node_id":     artifact.NodeID,
+			"kind":        artifact.Kind,
+			"title":       artifact.Title,
+			"uri":         artifact.URI,
 		})
 	}
 	return result

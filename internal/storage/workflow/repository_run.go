@@ -349,6 +349,31 @@ func (r *Repository) ListArtifacts(ctx context.Context, runID string) ([]protoco
 	return items, nil
 }
 
+// CreateArtifacts 保存 workflow run 产物；artifact_id 稳定时重复恢复不会重复插入。
+func (r *Repository) CreateArtifacts(ctx context.Context, artifacts []protocol.WorkflowArtifact) error {
+	if len(artifacts) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, artifact := range artifacts {
+		if err = r.insertArtifact(ctx, tx, artifact); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (r *Repository) insertNodeRun(ctx context.Context, tx *sql.Tx, nodeRun protocol.WorkflowNodeRun) error {
 	query := fmt.Sprintf(`INSERT INTO workflow_node_runs (
     node_run_id,
@@ -389,6 +414,32 @@ func (r *Repository) insertNodeRun(ctx context.Context, tx *sql.Tx, nodeRun prot
 		nullableTime(nodeRun.FinishedAt),
 		nodeRun.CreatedAt.UTC(),
 		nodeRun.UpdatedAt.UTC(),
+	)
+	return err
+}
+
+func (r *Repository) insertArtifact(ctx context.Context, tx *sql.Tx, artifact protocol.WorkflowArtifact) error {
+	query := fmt.Sprintf(`%s (
+    artifact_id,
+    run_id,
+    node_id,
+    kind,
+    title,
+    uri,
+    content,
+    created_at
+) VALUES (%s)%s`, r.dialect.InsertIgnoreInto("workflow_artifacts"), r.bindList(8), r.dialect.InsertIgnoreSuffix())
+	_, err := tx.ExecContext(
+		ctx,
+		query,
+		artifact.ArtifactID,
+		artifact.RunID,
+		nullString(artifact.NodeID),
+		artifact.Kind,
+		artifact.Title,
+		nullString(artifact.URI),
+		nullString(artifact.Content),
+		artifact.CreatedAt.UTC(),
 	)
 	return err
 }

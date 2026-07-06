@@ -8,6 +8,7 @@ import {
   CircleDot,
   Code2,
   Command,
+  FileText,
   GitBranch,
   LoaderCircle,
   Pencil,
@@ -44,6 +45,7 @@ import type {
   WorkflowEvent,
   WorkflowCommand,
   WorkflowDefinition,
+  WorkflowArtifact,
   WorkflowNode,
   WorkflowNodeRun,
   WorkflowRun,
@@ -909,6 +911,7 @@ function WorkflowRunItem({
   const label = workflow_run_status_label(run.status);
   const timestamp = Date.parse(run.created_at);
   const node_runs = run.node_runs ?? [];
+  const artifacts = run.artifacts ?? [];
   const recent_events = (run.events ?? []).slice(-3).reverse();
   const completed_node_count = node_runs.filter((node_run) =>
     ["succeeded", "failed", "skipped", "cancelled"].includes(node_run.status),
@@ -992,6 +995,7 @@ function WorkflowRunItem({
               {t("room.workflow_run_detail")}
             </summary>
             <WorkflowNodeRunDetailList nodeRuns={node_runs} />
+            {artifacts.length > 0 ? <WorkflowArtifactList artifacts={artifacts} /> : null}
             {(run.events ?? []).length > 3 ? (
               <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
                 <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
@@ -1060,6 +1064,40 @@ function WorkflowNodeRunDetailList({ nodeRuns }: { nodeRuns: WorkflowNodeRun[] }
           ) : null}
         </div>
       ))}
+    </div>
+  );
+}
+
+function WorkflowArtifactList({ artifacts }: { artifacts: WorkflowArtifact[] }) {
+  const { t } = useI18n();
+  return (
+    <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
+      <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+        {t("room.workflow_artifacts")}
+      </div>
+      <div className="space-y-1.5">
+        {artifacts.map((artifact) => (
+          <div
+            className="rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5"
+            key={artifact.artifact_id}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <FileText className="h-3 w-3 shrink-0 text-(--icon-muted)" />
+              <span className="truncate text-[11.5px] font-semibold text-(--text-strong)">
+                {artifact.title}
+              </span>
+              <span className="shrink-0 rounded-[5px] border border-(--divider-subtle-color) px-1.5 py-0.5 text-[9.5px] uppercase text-(--text-soft)">
+                {artifact.kind}
+              </span>
+            </div>
+            {workflow_artifact_preview(artifact) ? (
+              <p className="mt-1 line-clamp-2 break-words text-[10.5px] leading-4 text-(--text-default)">
+                {workflow_artifact_preview(artifact)}
+              </p>
+            ) : null}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1147,6 +1185,10 @@ function workflow_node_run_output_text(node_run: WorkflowNodeRun): string {
     }
   }
   return "";
+}
+
+function workflow_artifact_preview(artifact: WorkflowArtifact): string {
+  return (artifact.uri || artifact.content || "").trim();
 }
 
 function string_record_value(record: Record<string, unknown> | undefined, key: string): string {

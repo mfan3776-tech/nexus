@@ -113,6 +113,78 @@ func TestDefinitionRejectsDuplicateNameAndCommand(t *testing.T) {
 	}
 }
 
+func TestCreateRunPersistsScriptArtifacts(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 9, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, _ protocol.WorkflowRun) (workflowScriptResult, error) {
+		return workflowScriptResult{
+			Value: map[string]any{"status": "succeeded", "summary": "done"},
+			Artifacts: []workflowScriptArtifact{
+				{Kind: "markdown", Title: "Summary", Content: "workflow facts", NodeKey: "discover"},
+			},
+		}, nil
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "artifact-flow",
+		Title:       "Artifact flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusSucceeded || len(run.Artifacts) != 1 {
+		t.Fatalf("run artifacts = %+v", run)
+	}
+	artifact := run.Artifacts[0]
+	if artifact.Kind != "markdown" ||
+		artifact.Title != "Summary" ||
+		artifact.Content != "workflow facts" ||
+		artifact.NodeID != run.NodeRuns[0].NodeID {
+		t.Fatalf("artifact = %+v, node = %+v", artifact, run.NodeRuns[0])
+	}
+
+	if _, err := service.persistWorkflowScriptArtifacts(ctx, *run, workflowScriptResult{
+		Artifacts: []workflowScriptArtifact{
+			{Kind: "markdown", Title: "Summary", Content: "workflow facts", NodeKey: "discover"},
+		},
+	}, service.nowFn()); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded == nil || len(loaded.Artifacts) != 1 {
+		t.Fatalf("loaded run artifacts = %+v", loaded)
+	}
+}
+
 func TestDisablingWorkflowCommandReleasesCommandName(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -1793,7 +1865,10 @@ const work = await parallel([
   () => agent("verify " + first.summary, { label: "verify", agentType: "worker", phase: "Work", metadata: { node_key: "verify" } }),
 ], { concurrency: 2 });
 await checkpoint("done", { calls: work.length });
-return { status: "succeeded", summary: work.map(item => item.summary).join("|") };`,
+const summary = work.map(item => item.summary).join("|");
+artifact("markdown", "Synthesis", summary, { nodeKey: "write" });
+artifact({ kind: "uri", title: "Run log", uri: "file://workflow-log.md" });
+return { status: "succeeded", summary };`,
 	}
 	run := protocol.WorkflowRun{
 		RunID: "run-js",
@@ -1875,6 +1950,14 @@ return { status: "succeeded", summary: work.map(item => item.summary).join("|") 
 	}
 	if len(result.Checkpoints) != 2 || result.Checkpoints[1].Name != "done" {
 		t.Fatalf("completed checkpoints = %+v", result.Checkpoints)
+	}
+	if len(result.Artifacts) != 2 ||
+		result.Artifacts[0].Kind != "markdown" ||
+		result.Artifacts[0].Title != "Synthesis" ||
+		result.Artifacts[0].Content != "draft|checked" ||
+		result.Artifacts[0].NodeKey != "write" ||
+		result.Artifacts[1].URI != "file://workflow-log.md" {
+		t.Fatalf("completed artifacts = %+v", result.Artifacts)
 	}
 }
 

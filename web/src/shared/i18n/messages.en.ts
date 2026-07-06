@@ -620,6 +620,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "room.workflow_no_nodes": "No nodes yet",
   "room.workflow_node_attempts": "Nodes {done}/{total} · Failed {failed}",
   "room.workflow_run_detail": "Run detail",
+  "room.workflow_artifacts": "Artifacts",
   "room.workflow_event_timeline": "Event timeline",
   "room.workflow_attempt_number": "Attempt {attempt}",
   "room.workflow_task_id": "Task",
