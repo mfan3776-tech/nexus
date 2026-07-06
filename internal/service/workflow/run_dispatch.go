@@ -425,6 +425,7 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 		return nil, err
 	}
 	runStatus, summary, errorMessage := workflowRunStatusFromScriptValue(result.Value)
+	phases := workflowScriptPhaseNames(result.Checkpoints)
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
@@ -434,6 +435,8 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 			"value":            result.Value,
 			"checkpoint_count": len(result.Checkpoints),
 			"checkpoints":      result.Checkpoints,
+			"phase_count":      len(phases),
+			"phases":           phases,
 			"artifact_count":   len(artifacts),
 			"artifacts":        workflowArtifactSummaries(artifacts),
 			"log_count":        len(result.Logs),
@@ -454,6 +457,7 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 	if err != nil {
 		return nil, err
 	}
+	phases := workflowScriptPhaseNames(result.Checkpoints)
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
@@ -465,6 +469,8 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 			"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
 			"checkpoint_count": len(result.Checkpoints),
 			"checkpoints":      result.Checkpoints,
+			"phase_count":      len(phases),
+			"phases":           phases,
 			"artifact_count":   len(artifacts),
 			"artifacts":        workflowArtifactSummaries(artifacts),
 			"log_count":        len(result.Logs),
@@ -477,6 +483,19 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		s.notifyWorkflowRunChanged(ctx, "script_yielded", *updatedRun)
 	}
 	return updatedRun, err
+}
+
+func workflowScriptPhaseNames(checkpoints []workflowScriptCheckpoint) []string {
+	names := make([]string, 0, len(checkpoints))
+	for _, checkpoint := range checkpoints {
+		name := strings.TrimSpace(checkpoint.Name)
+		data, _ := workflowMap(checkpoint.Data)
+		if name == "" || workflowString(data["type"]) != "phase" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.WorkflowRun, cause error) (*protocol.WorkflowRun, error) {

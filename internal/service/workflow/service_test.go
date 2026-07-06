@@ -2341,6 +2341,9 @@ return { status: "succeeded", summary };`,
 	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Scope" {
 		t.Fatalf("checkpoints = %+v", result.Checkpoints)
 	}
+	if phases := workflowScriptPhaseNames(result.Checkpoints); len(phases) != 1 || phases[0] != "Scope" {
+		t.Fatalf("phases = %+v", phases)
+	}
 	if len(result.Logs) != 1 || result.Logs[0].Message != "starting" {
 		t.Fatalf("logs = %+v", result.Logs)
 	}

@@ -1259,6 +1259,10 @@ function workflow_event_details(event: WorkflowEvent): string[] {
     ));
   }
   const checkpoints = workflow_event_records(payload.checkpoints);
+  const phases = workflow_event_phase_labels(payload.phases, checkpoints);
+  if (phases.length > 0) {
+    details.push(workflow_event_list_detail("Phases", phases, phases.length));
+  }
   if (checkpoints.length > 0) {
     details.push(workflow_event_list_detail(
       "Checkpoints",
@@ -1287,6 +1291,29 @@ function workflow_event_records(value: unknown): Record<string, unknown>[] {
       Boolean(item && typeof item === "object" && !Array.isArray(item)),
     )
     : [];
+}
+
+function workflow_event_strings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+      .map((item) => typeof item === "string" ? item.trim() : "")
+      .filter(Boolean)
+    : [];
+}
+
+function workflow_event_phase_labels(value: unknown, checkpoints: Record<string, unknown>[]): string[] {
+  const phases = workflow_event_strings(value);
+  if (phases.length > 0) {
+    return phases;
+  }
+  return checkpoints
+    .filter((item) => {
+      const data = item.data;
+      return Boolean(data && typeof data === "object" && !Array.isArray(data) &&
+        string_record_value(data as Record<string, unknown>, "type") === "phase");
+    })
+    .map((item) => string_record_value(item, "name"))
+    .filter(Boolean);
 }
 
 function workflow_event_list_detail(label: string, values: string[], total: number): string {
