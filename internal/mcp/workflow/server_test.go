@@ -9,18 +9,32 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
 	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 type stubWorkflowMCPService struct {
 	commands protocol.WorkflowCommandList
+	runs     protocol.WorkflowRunList
+	run      *protocol.WorkflowRun
 
 	listOwnerUserID string
 	listRoomID      string
 	listAuthUserID  string
+	listRunFilter   workflowstore.RunFilter
 
 	createCommandName string
 	createRequest     protocol.CreateWorkflowRunRequest
 	createAuthUserID  string
+
+	getOwnerUserID string
+	getRunID       string
+
+	resumeRunID   string
+	resumeRequest protocol.ResumeWorkflowRunRequest
+
+	retryRunID     string
+	retryNodeRunID string
+	retryRequest   protocol.RetryWorkflowNodeRunRequest
 }
 
 func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error) {
@@ -28,6 +42,30 @@ func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID s
 	s.listRoomID = roomID
 	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
 	return s.commands, nil
+}
+
+func (s *stubWorkflowMCPService) ListRuns(_ context.Context, ownerUserID string, filter workflowstore.RunFilter) (protocol.WorkflowRunList, error) {
+	s.getOwnerUserID = ownerUserID
+	s.listRunFilter = filter
+	return s.runs, nil
+}
+
+func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
+	s.getOwnerUserID = ownerUserID
+	s.getRunID = runID
+	if s.run != nil {
+		return s.run, nil
+	}
+	return &protocol.WorkflowRun{
+		RunID:          runID,
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusPaused,
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
+		},
+	}, nil
 }
 
 func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
@@ -45,10 +83,39 @@ func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, comma
 	}, nil
 }
 
+func (s *stubWorkflowMCPService) ResumeRun(_ context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	s.resumeRunID = runID
+	s.resumeRequest = request
+	return &protocol.WorkflowRun{
+		RunID:          runID,
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+	}, nil
+}
+
+func (s *stubWorkflowMCPService) RetryNodeRun(_ context.Context, runID string, nodeRunID string, request protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error) {
+	s.retryRunID = runID
+	s.retryNodeRunID = nodeRunID
+	s.retryRequest = request
+	return &protocol.WorkflowRun{
+		RunID:          runID,
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
+			{NodeRunID: "node-retry", NodeKey: "verify", Attempt: 2, Status: protocol.WorkflowNodeRunStatusPending},
+		},
+	}, nil
+}
+
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 2 {
-		t.Fatalf("tools count = %d, want 2", len(tools))
+	if len(tools) != 6 {
+		t.Fatalf("tools count = %d, want 6", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -139,6 +206,88 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["run_id"] != "run-1" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+}
+
+func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
+	svc := &stubWorkflowMCPService{runs: protocol.WorkflowRunList{Items: []protocol.WorkflowRun{
+		{
+			RunID:          "run-1",
+			WorkflowID:     "wf-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			Status:         protocol.WorkflowRunStatusFailed,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
+			},
+		},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"limit": 70})
+	if isError {
+		t.Fatalf("list_workflow_runs 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.getOwnerUserID != "user-1" ||
+		svc.listRunFilter.RoomID != "room-1" ||
+		svc.listRunFilter.ConversationID != "conversation-1" ||
+		svc.listRunFilter.Limit != 50 {
+		t.Fatalf("run list scope/filter 不正确: owner=%s filter=%+v", svc.getOwnerUserID, svc.listRunFilter)
+	}
+	var listPayload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &listPayload); err != nil {
+		t.Fatalf("list output 不是 JSON: %v", err)
+	}
+	items := listPayload["items"].([]any)
+	retryable := items[0].(map[string]any)["retryable_node_runs"].([]any)
+	if len(retryable) != 1 || retryable[0].(map[string]any)["node_run_id"] != "node-failed" {
+		t.Fatalf("retryable nodes 未输出: %+v", listPayload)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-1"})
+	if isError {
+		t.Fatalf("get_workflow_run 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.getRunID != "run-1" {
+		t.Fatalf("get run id = %s", svc.getRunID)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "resume_workflow", map[string]any{"run_id": "run-1", "reason": "continue after checkpoint"})
+	if isError {
+		t.Fatalf("resume_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.resumeRunID != "run-1" || svc.resumeRequest.OwnerUserID != "user-1" || svc.resumeRequest.Reason != "continue after checkpoint" {
+		t.Fatalf("resume request 不正确: run=%s request=%+v", svc.resumeRunID, svc.resumeRequest)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "retry_workflow_node", map[string]any{
+		"run_id":      "run-1",
+		"node_run_id": "node-failed",
+		"reason":      "agent crashed",
+		"input":       map[string]any{"fresh": true},
+	})
+	if isError {
+		t.Fatalf("retry_workflow_node 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.retryRunID != "run-1" ||
+		svc.retryNodeRunID != "node-failed" ||
+		svc.retryRequest.OwnerUserID != "user-1" ||
+		svc.retryRequest.Reason != "agent crashed" ||
+		svc.retryRequest.Input["fresh"] != true {
+		t.Fatalf("retry request 不正确: run=%s node=%s request=%+v", svc.retryRunID, svc.retryNodeRunID, svc.retryRequest)
+	}
+}
+
+func TestWorkflowRunToolsRejectOtherRoomRuns(t *testing.T) {
+	svc := &stubWorkflowMCPService{run: &protocol.WorkflowRun{
+		RunID:          "run-outside",
+		WorkflowID:     "wf-1",
+		RoomID:         "room-other",
+		ConversationID: "conversation-other",
+		Status:         protocol.WorkflowRunStatusPaused,
+	}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-outside"})
+	if !isError || !strings.Contains(extractWorkflowText(t, result), "outside the current Room conversation") {
+		t.Fatalf("outside run 应拒绝: result=%+v isError=%v", result, isError)
 	}
 }
 

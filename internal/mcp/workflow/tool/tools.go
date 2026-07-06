@@ -11,6 +11,7 @@ import (
 	sdktool "github.com/nexus-research-lab/nexus/internal/mcp/sdktool"
 	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 var errWorkflowServiceMissing = errors.New("nexus_workflow service is not configured")
@@ -88,6 +89,145 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	}
 }
 
+func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "list_workflow_runs",
+		Description: "List recent workflow runs in this Room conversation. Use this to find paused, failed, or running workflow runs before get_workflow_run, resume_workflow, or retry_workflow_node.",
+		SearchHint:  "workflow runs status paused failed running resume retry room conversation list",
+		AlwaysLoad:  true,
+		InputSchema: listWorkflowRunsSchema(),
+		Annotations: &sdktool.ToolAnnotations{
+			ReadOnlyHint: true,
+			ReadOnly:     true,
+		},
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			if svc == nil {
+				return errorResult(errWorkflowServiceMissing), nil
+			}
+			ownerUserID, roomID, conversationID, err := requireWorkflowScope(sctx)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			items, err := svc.ListRuns(scopedToolContext(ctx, sctx), ownerUserID, workflowstore.RunFilter{
+				RoomID:         roomID,
+				ConversationID: conversationID,
+				Limit:          workflowRunLimit(args),
+			})
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain": "workflow",
+				"action": "list_workflow_runs",
+				"items":  workflowRunSummaries(items.Items),
+			}), nil
+		},
+	}
+}
+
+func getWorkflowRun(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "get_workflow_run",
+		Description: "Get one workflow run in this Room conversation, including node attempt ids needed for retry_workflow_node.",
+		SearchHint:  "workflow run details node_run_id status error retry resume get",
+		AlwaysLoad:  true,
+		InputSchema: objectSchema(map[string]any{
+			"run_id": stringSchema("Workflow run id."),
+		}, "run_id"),
+		Annotations: &sdktool.ToolAnnotations{
+			ReadOnlyHint: true,
+			ReadOnly:     true,
+		},
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			run, err := scopedWorkflowRun(ctx, svc, sctx, stringValue(args["run_id"]))
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain": "workflow",
+				"action": "get_workflow_run",
+				"run":    workflowRunDetail(run),
+			}), nil
+		},
+	}
+}
+
+func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "resume_workflow",
+		Description: "Resume a paused or resumable workflow run in this Room conversation.",
+		SearchHint:  "workflow resume paused resumable continue checkpoint long running",
+		AlwaysLoad:  true,
+		InputSchema: objectSchema(map[string]any{
+			"run_id": stringSchema("Workflow run id."),
+			"reason": stringSchema("Optional reason for the resume event."),
+		}, "run_id"),
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			ownerUserID, _, _, err := requireWorkflowScope(sctx)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			runID := stringValue(args["run_id"])
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+				return errorResult(err), nil
+			}
+			run, err := svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
+				OwnerUserID: ownerUserID,
+				Reason:      stringValue(args["reason"]),
+			})
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain": "workflow",
+				"action": "resume_workflow",
+				"run":    workflowRunDetail(run),
+			}), nil
+		},
+	}
+}
+
+func retryWorkflowNode(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "retry_workflow_node",
+		Description: "Retry the latest failed, cancelled, or skipped workflow node attempt in this Room conversation. Use node_run_id from get_workflow_run.",
+		SearchHint:  "workflow retry node failed cancelled skipped node_run_id attempt",
+		AlwaysLoad:  true,
+		InputSchema: objectSchema(map[string]any{
+			"run_id":      stringSchema("Workflow run id."),
+			"node_run_id": stringSchema("The failed, cancelled, or skipped node attempt id to retry. It must be the latest attempt for that node."),
+			"reason":      stringSchema("Optional reason for the retry event."),
+			"input": map[string]any{
+				"type":        "object",
+				"description": "Optional retry input override.",
+			},
+		}, "run_id", "node_run_id"),
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			ownerUserID, _, _, err := requireWorkflowScope(sctx)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			runID := stringValue(args["run_id"])
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+				return errorResult(err), nil
+			}
+			run, err := svc.RetryNodeRun(scopedToolContext(ctx, sctx), runID, stringValue(args["node_run_id"]), protocol.RetryWorkflowNodeRunRequest{
+				OwnerUserID: ownerUserID,
+				Reason:      stringValue(args["reason"]),
+				Input:       objectArg(args, "input"),
+			})
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain": "workflow",
+				"action": "retry_workflow_node",
+				"run":    workflowRunDetail(run),
+			}), nil
+		},
+	}
+}
+
 func workflowRunInput(commandName string, args map[string]any, sctx contract.ServerContext) map[string]any {
 	input := map[string]any{
 		"trigger":      "workflow_tool",
@@ -120,6 +260,24 @@ func workflowRawCall(commandName string, args map[string]any) string {
 	return "Workflow(" + string(payload) + ")"
 }
 
+func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.ServerContext, runID string) (*protocol.WorkflowRun, error) {
+	if svc == nil {
+		return nil, errWorkflowServiceMissing
+	}
+	ownerUserID, roomID, conversationID, err := requireWorkflowScope(sctx)
+	if err != nil {
+		return nil, err
+	}
+	run, err := svc.GetRun(scopedToolContext(ctx, sctx), ownerUserID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(run.RoomID) != roomID || strings.TrimSpace(run.ConversationID) != conversationID {
+		return nil, errors.New("workflow run is outside the current Room conversation")
+	}
+	return run, nil
+}
+
 func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
@@ -134,6 +292,45 @@ func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 		})
 	}
 	return result
+}
+
+func workflowRunSummaries(items []protocol.WorkflowRun) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, workflowRunSummary(item))
+	}
+	return result
+}
+
+func workflowRunSummary(run protocol.WorkflowRun) map[string]any {
+	return map[string]any{
+		"run_id":              run.RunID,
+		"workflow_id":         run.WorkflowID,
+		"status":              run.Status,
+		"trigger":             workflowStringValue(run.Input["trigger"]),
+		"command_name":        workflowStringValue(run.Input["command_name"]),
+		"goal_id":             run.GoalID,
+		"latest_phase":        latestRunPhaseValue(run),
+		"retryable_node_runs": retryableNodeRunOutputs(run),
+		"active_node_run_ids": activeNodeRunIDs(run),
+		"created_at":          run.CreatedAt,
+		"updated_at":          run.UpdatedAt,
+	}
+}
+
+func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
+	if run == nil {
+		return map[string]any{}
+	}
+	item := workflowRunSummary(*run)
+	item["room_id"] = run.RoomID
+	item["conversation_id"] = run.ConversationID
+	item["session_key"] = run.SessionKey
+	item["goal_task_id"] = run.GoalTaskID
+	item["summary"] = run.Summary
+	item["error"] = run.Error
+	item["node_runs"] = workflowNodeRunOutputs(run.NodeRuns)
+	return item
 }
 
 func workflowRunOutput(run *protocol.WorkflowRun) map[string]any {
@@ -152,6 +349,84 @@ func workflowRunOutput(run *protocol.WorkflowRun) map[string]any {
 		"created_at":      run.CreatedAt,
 		"updated_at":      run.UpdatedAt,
 	}
+}
+
+func workflowNodeRunOutputs(items []protocol.WorkflowNodeRun) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, workflowNodeRunOutput(item))
+	}
+	return result
+}
+
+func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
+	return map[string]any{
+		"node_run_id":   item.NodeRunID,
+		"node_id":       item.NodeID,
+		"node_key":      item.NodeKey,
+		"attempt":       item.Attempt,
+		"status":        item.Status,
+		"executor_type": item.ExecutorType,
+		"executor_ref":  item.ExecutorRef,
+		"task_id":       item.TaskID,
+		"retryable":     isRetryableNodeStatus(item.Status),
+		"error":         item.Error,
+		"started_at":    item.StartedAt,
+		"finished_at":   item.FinishedAt,
+	}
+}
+
+func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
+	result := []map[string]any{}
+	for _, item := range run.NodeRuns {
+		if isLatestNodeAttempt(run.NodeRuns, item) && isRetryableNodeStatus(item.Status) {
+			result = append(result, workflowNodeRunOutput(item))
+		}
+	}
+	return result
+}
+
+func activeNodeRunIDs(run protocol.WorkflowRun) []string {
+	result := []string{}
+	for _, item := range run.NodeRuns {
+		if item.Status == protocol.WorkflowNodeRunStatusRunning {
+			result = append(result, item.NodeRunID)
+		}
+	}
+	return result
+}
+
+func isLatestNodeAttempt(items []protocol.WorkflowNodeRun, candidate protocol.WorkflowNodeRun) bool {
+	for _, item := range items {
+		if item.NodeKey == candidate.NodeKey && item.Attempt > candidate.Attempt {
+			return false
+		}
+	}
+	return true
+}
+
+func isRetryableNodeStatus(status protocol.WorkflowNodeRunStatus) bool {
+	switch status {
+	case protocol.WorkflowNodeRunStatusFailed,
+		protocol.WorkflowNodeRunStatusCancelled,
+		protocol.WorkflowNodeRunStatusSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+func latestRunPhaseValue(run protocol.WorkflowRun) string {
+	for index := len(run.Events) - 1; index >= 0; index-- {
+		payload := run.Events[index].Payload
+		if value := workflowStringValue(payload["latest_phase"]); value != "" {
+			return value
+		}
+		if value := workflowStringValue(payload["workflow_phase"]); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func requireWorkflowScope(sctx contract.ServerContext) (string, string, string, error) {
@@ -200,6 +475,41 @@ func firstStringArg(args map[string]any, keys ...string) string {
 	return ""
 }
 
+func objectArg(args map[string]any, key string) map[string]any {
+	if value, ok := args[key].(map[string]any); ok {
+		return value
+	}
+	return nil
+}
+
+func workflowRunLimit(args map[string]any) int {
+	limit := intArg(args, "limit")
+	if limit <= 0 {
+		return 10
+	}
+	if limit > 50 {
+		return 50
+	}
+	return limit
+}
+
+func intArg(args map[string]any, key string) int {
+	switch v := args[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case string:
+		var result int
+		if _, err := fmt.Sscanf(strings.TrimSpace(v), "%d", &result); err == nil {
+			return result
+		}
+	}
+	return 0
+}
+
 func stringValue(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -211,6 +521,10 @@ func stringValue(value any) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+func workflowStringValue(value any) string {
+	return strings.TrimLeft(stringValue(value), "/")
 }
 
 func jsonResult(payload any) sdktool.ToolResult {
@@ -271,4 +585,20 @@ func startWorkflowSchema() map[string]any {
 			"description": "Optional caller-provided id for UI/log correlation.",
 		},
 	}, "name")
+}
+
+func listWorkflowRunsSchema() map[string]any {
+	return objectSchema(map[string]any{
+		"limit": map[string]any{
+			"type":        "integer",
+			"description": "Maximum runs to return. Defaults to 10, capped at 50.",
+		},
+	})
+}
+
+func stringSchema(description string) map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": description,
+	}
 }

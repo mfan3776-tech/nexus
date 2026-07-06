@@ -8,6 +8,7 @@ import (
 
 	workflowmcpcontract "github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 type stubWorkflowMCPAppService struct{}
@@ -16,7 +17,23 @@ func (stubWorkflowMCPAppService) ListCommands(context.Context, string, string) (
 	return protocol.WorkflowCommandList{}, nil
 }
 
+func (stubWorkflowMCPAppService) ListRuns(context.Context, string, workflowstore.RunFilter) (protocol.WorkflowRunList, error) {
+	return protocol.WorkflowRunList{}, nil
+}
+
+func (stubWorkflowMCPAppService) GetRun(context.Context, string, string) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
 func (stubWorkflowMCPAppService) CreateRunFromCommand(context.Context, string, protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
+func (stubWorkflowMCPAppService) ResumeRun(context.Context, string, protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
+func (stubWorkflowMCPAppService) RetryNodeRun(context.Context, string, string, protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error) {
 	return &protocol.WorkflowRun{}, nil
 }
 

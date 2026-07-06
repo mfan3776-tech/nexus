@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 // ServerName 是 Workflow 内建 MCP server 的注册名。
@@ -26,5 +27,9 @@ type ServerContext struct {
 // Service 是 nexus_workflow MCP server 依赖的 workflow 服务子集。
 type Service interface {
 	ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error)
+	ListRuns(ctx context.Context, ownerUserID string, filter workflowstore.RunFilter) (protocol.WorkflowRunList, error)
+	GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error)
 	CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
+	ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error)
+	RetryNodeRun(ctx context.Context, runID string, nodeRunID string, request protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error)
 }
