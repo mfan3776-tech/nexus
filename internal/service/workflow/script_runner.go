@@ -342,6 +342,9 @@ func workflowNodeRunResultValue(nodeRun protocol.WorkflowNodeRun) any {
 	if patch, ok := workflowNodeRunPatchValue(nodeRun); ok {
 		return patch
 	}
+	if structured, ok := workflowNodeRunStructuredContentValue(nodeRun); ok {
+		return structured
+	}
 	if len(nodeRun.Output) > 0 {
 		return cloneMap(nodeRun.Output)
 	}
@@ -353,6 +356,47 @@ func workflowNodeRunPatchValue(nodeRun protocol.WorkflowNodeRun) (map[string]any
 		return cloneMap(patch), true
 	}
 	return nil, false
+}
+
+func workflowNodeRunStructuredContentValue(nodeRun protocol.WorkflowNodeRun) (any, bool) {
+	content := strings.TrimSpace(workflowString(nodeRun.Output["content"]))
+	if content == "" {
+		return nil, false
+	}
+	for _, candidate := range []string{content, workflowJSONFenceContent(content)} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		var decoded any
+		if err := json.Unmarshal([]byte(candidate), &decoded); err != nil {
+			continue
+		}
+		switch decoded.(type) {
+		case map[string]any, []any:
+			return decoded, true
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func workflowJSONFenceContent(content string) string {
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if len(lines) < 3 || !strings.HasPrefix(strings.TrimSpace(lines[0]), "```") {
+		return ""
+	}
+	fenceInfo := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[0]), "```"))
+	if fenceInfo != "" && !strings.EqualFold(fenceInfo, "json") {
+		return ""
+	}
+	for index := len(lines) - 1; index > 0; index-- {
+		if strings.TrimSpace(lines[index]) == "```" {
+			return strings.Join(lines[1:index], "\n")
+		}
+	}
+	return ""
 }
 
 type workflowScriptOutputBuffer struct {

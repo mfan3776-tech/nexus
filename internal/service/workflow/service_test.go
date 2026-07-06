@@ -920,6 +920,29 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 	}
 }
 
+func TestWorkflowCompletedAgentResultsParsesStructuredContent(t *testing.T) {
+	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-content",
+				NodeKey:   "discover",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusSucceeded,
+				Input:     map[string]any{"call_key": "v2:discover"},
+				Output: map[string]any{
+					"content": "```json\n{\"summary\":\"facts\",\"confidence\":\"high\"}\n```",
+				},
+			},
+		},
+	})
+	value, ok := results["v2:discover"].(map[string]any)
+	if !ok ||
+		workflowString(value["summary"]) != "facts" ||
+		workflowString(value["confidence"]) != "high" {
+		t.Fatalf("completed agent results = %+v", results)
+	}
+}
+
 func TestWorkflowRunResumesAfterRetriedNodeCompletionWithoutReturnedCallMetadata(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -2377,7 +2400,7 @@ return { status: "succeeded", summary };`,
 			NodeKey:   "discovery",
 			Status:    protocol.WorkflowNodeRunStatusSucceeded,
 			Input:     map[string]any{"call_key": firstKey},
-			Output:    map[string]any{"patch": map[string]any{"summary": "facts"}},
+			Output:    map[string]any{"content": `{"summary":"facts"}`},
 		},
 	}
 	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
