@@ -440,6 +440,8 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 		"executor_type": item.ExecutorType,
 		"executor_ref":  item.ExecutorRef,
 		"task_id":       item.TaskID,
+		"input":         item.Input,
+		"output":        item.Output,
 		"retryable":     isRetryableNodeStatus(item.Status),
 		"error":         item.Error,
 		"started_at":    item.StartedAt,

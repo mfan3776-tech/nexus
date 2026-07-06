@@ -72,7 +72,22 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 		ConversationID: "conversation-1",
 		Status:         protocol.WorkflowRunStatusPaused,
 		NodeRuns: []protocol.WorkflowNodeRun{
-			{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
+			{
+				NodeRunID: "node-failed",
+				NodeKey:   "verify",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusFailed,
+				Input: map[string]any{
+					"prompt":              "verify claim",
+					"schema":              map[string]any{"type": "object"},
+					"workflow_call_key":   "call-verify",
+					"workflow_checkpoint": "Verify",
+				},
+				Output: map[string]any{
+					"patch": map[string]any{"status": "failed", "error": "boom"},
+				},
+				Error: "boom",
+			},
 		},
 		Events: []protocol.WorkflowEvent{
 			{
@@ -315,6 +330,17 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	events := getRun["events"].([]any)
 	if len(events) != 1 || events[0].(map[string]any)["event_type"] != "script_waiting" {
 		t.Fatalf("run events 未输出: %+v", getRun["events"])
+	}
+	nodeRuns := getRun["node_runs"].([]any)
+	nodeRun := nodeRuns[0].(map[string]any)
+	nodeInput := nodeRun["input"].(map[string]any)
+	if nodeInput["workflow_call_key"] != "call-verify" || nodeInput["prompt"] != "verify claim" {
+		t.Fatalf("node run input 未输出: %+v", nodeInput)
+	}
+	nodeOutput := nodeRun["output"].(map[string]any)
+	patch := nodeOutput["patch"].(map[string]any)
+	if patch["status"] != "failed" || patch["error"] != "boom" {
+		t.Fatalf("node run output 未输出: %+v", nodeOutput)
 	}
 	artifacts := getRun["artifacts"].([]any)
 	if len(artifacts) != 1 || artifacts[0].(map[string]any)["content"] != "verified summary" {
