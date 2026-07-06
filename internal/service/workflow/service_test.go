@@ -1654,6 +1654,32 @@ func TestCreateRunFromCommandUsesVisibleWorkflowDefinition(t *testing.T) {
 	if !strings.Contains(room.requests[0].Content, "run ship parity") {
 		t.Fatalf("room request content = %s", room.requests[0].Content)
 	}
+	structuredRun, err := service.CreateRunFromCommand(ctx, "launch-flow", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		Input: map[string]any{
+			"trigger":      "slash_command",
+			"command_name": "launch-flow",
+			"args":         `{"system":"legacy","systems":["billing"]}`,
+			"prompt":       `{"system":"legacy","systems":["billing"]}`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, ok := structuredRun.Input["args"].(map[string]any)
+	if !ok || args["system"] != "legacy" {
+		t.Fatalf("structured command args = %+v", structuredRun.Input["args"])
+	}
+	systems, ok := args["systems"].([]any)
+	if !ok || len(systems) != 1 || systems[0] != "billing" {
+		t.Fatalf("structured command systems = %+v", args["systems"])
+	}
+	if structuredRun.Input["prompt"] != `{"system":"legacy","systems":["billing"]}` {
+		t.Fatalf("structured command prompt = %+v", structuredRun.Input["prompt"])
+	}
 	if _, err := service.CreateRunFromCommand(ctx, "workflows", protocol.CreateWorkflowRunRequest{
 		OwnerUserID: "owner-1",
 		RoomID:      "room-1",

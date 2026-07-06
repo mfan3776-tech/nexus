@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -337,7 +338,38 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 	if err != nil {
 		return nil, err
 	}
+	request.Input = normalizeWorkflowCommandRunInput(request.Input)
 	return s.CreateRun(ctx, definition.WorkflowID, request)
+}
+
+func normalizeWorkflowCommandRunInput(input map[string]any) map[string]any {
+	next := cloneMap(input)
+	rawArgs, ok := next["args"].(string)
+	if !ok {
+		return next
+	}
+	decoded, ok := decodeWorkflowCommandJSONArgs(rawArgs)
+	if ok {
+		next["args"] = decoded
+	}
+	return next
+}
+
+func decodeWorkflowCommandJSONArgs(raw string) (any, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return nil, false
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, false
+	}
+	switch decoded.(type) {
+	case map[string]any, []any:
+		return decoded, true
+	default:
+		return nil, false
+	}
 }
 
 func (s *Service) buildInitialNodeRuns(nodes []protocol.WorkflowNode, run protocol.WorkflowRun, now time.Time) []protocol.WorkflowNodeRun {
