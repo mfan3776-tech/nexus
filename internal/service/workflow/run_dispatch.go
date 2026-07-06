@@ -89,7 +89,8 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		return s.recordRunDispatchFailure(ctx, run, err)
 	}
 	current := run
-	if options.ResumeEvent != nil && workflowAgentCallsMayDispatch(current.NodeRuns, scriptResult.AgentCalls, options.RedispatchActiveCalls) {
+	mayDispatch := workflowAgentCallsMayDispatch(current.NodeRuns, scriptResult.AgentCalls, options.RedispatchActiveCalls)
+	if options.ResumeEvent != nil && mayDispatch {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
 		if err != nil {
 			return nil, err
@@ -99,7 +100,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		}
 		options.ResumeEvent = nil
 	}
-	if scriptResult.Pending || len(scriptResult.Checkpoints) > 0 || len(scriptResult.Logs) > 0 {
+	if mayDispatch && (scriptResult.Pending || len(scriptResult.Checkpoints) > 0 || len(scriptResult.Logs) > 0) {
 		updatedRun, err := s.recordRunScriptYielded(ctx, definition, current, scriptResult)
 		if err != nil {
 			return nil, err

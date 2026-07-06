@@ -2106,6 +2106,13 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 		},
 		Timestamp: time.Date(2026, 7, 4, 12, 1, 0, 0, time.UTC).UnixMilli(),
 	})
+	activeRun, err := service.GetRun(ctx, "owner-stale", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunEventCount(activeRun.Events, "script_yielded") != 1 {
+		t.Fatalf("script_yielded before surface recovery = %+v", activeRun.Events)
+	}
 
 	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
 		OwnerUserID:    "owner-stale",
@@ -2117,6 +2124,13 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 	}
 	if len(room.requests) != 1 {
 		t.Fatalf("room requests after surface recovery = %d, want 1", len(room.requests))
+	}
+	afterSurfaceRecovery, err := service.GetRun(ctx, "owner-stale", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunEventCount(afterSurfaceRecovery.Events, "script_yielded") != 1 {
+		t.Fatalf("script_yielded after surface recovery = %+v", afterSurfaceRecovery.Events)
 	}
 
 	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
