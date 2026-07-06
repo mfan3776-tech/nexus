@@ -2436,6 +2436,44 @@ return { status: "succeeded", summary };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-budget",
+		Name:       "budget-flow",
+		Title:      "Budget flow",
+		Script: `return {
+  status: "succeeded",
+  total: budget.total,
+  used: budget.used,
+  remaining: budget.remaining(),
+};`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-budget",
+		Input: map[string]any{
+			"goal_budget": map[string]any{
+				"total": int64(100),
+				"used":  int64(45),
+			},
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending || !ok ||
+		workflowScriptBudgetInt(value["total"]) != 100 ||
+		workflowScriptBudgetInt(value["used"]) != 45 ||
+		workflowScriptBudgetInt(value["remaining"]) != 55 {
+		t.Fatalf("budget result = %+v", result)
+	}
+}
+
 func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

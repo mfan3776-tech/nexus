@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,6 +82,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		"run":                     run,
 		"node_runs":               run.NodeRuns,
 		"completed_agent_results": workflowCompletedAgentResultsForScript(run),
+		"budget":                  workflowScriptBudget(run.Input),
 		"timeout_ms":              workflowScriptSandboxMillis,
 	}
 	encoded, err := json.Marshal(payload)
@@ -148,6 +150,44 @@ func workflowScriptArgs(input map[string]any) any {
 		return strings.TrimSpace(prompt)
 	}
 	return ""
+}
+
+func workflowScriptBudget(input map[string]any) map[string]any {
+	budget, _ := workflowMap(input["goal_budget"])
+	total := workflowScriptBudgetInt(budget["total"])
+	used := workflowScriptBudgetInt(budget["used"])
+	remaining := workflowScriptBudgetInt(budget["remaining"])
+	if total > 0 && remaining == 0 {
+		remaining = total - used
+		if remaining < 0 {
+			remaining = 0
+		}
+	}
+	return map[string]any{
+		"total":     total,
+		"used":      used,
+		"remaining": remaining,
+	}
+}
+
+func workflowScriptBudgetInt(value any) int64 {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	case float64:
+		return int64(typed)
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil {
+			return parsed
+		}
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
 }
 
 func normalizeWorkflowScriptAgentCalls(calls []workflowScriptAgentCall) []workflowScriptAgentCall {

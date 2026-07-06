@@ -39,6 +39,25 @@ function safe_json(value) {
   }
 }
 
+function normalize_budget(value) {
+  const budget = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const total = positive_number(budget.total);
+  const used = positive_number(budget.used);
+  let remaining = positive_number(budget.remaining);
+  if (total > 0 && remaining === 0) {
+    remaining = Math.max(0, total - used);
+  }
+  if (total === 0) {
+    remaining = Number.MAX_SAFE_INTEGER;
+  }
+  return { total, used, remaining };
+}
+
+function positive_number(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
 function stable_value(value) {
   if (Array.isArray(value)) {
     return value.map(stable_value);
@@ -161,6 +180,7 @@ async function main() {
   const artifacts = [];
   const logs = [];
   const completed_agent_results = request.completed_agent_results || {};
+  const workflow_budget = normalize_budget(request.budget);
 
   const console_api = {};
   for (const level of ["log", "info", "warn", "error"]) {
@@ -329,8 +349,9 @@ async function main() {
     log,
     phase,
     budget: {
-      total: 0,
-      remaining: () => Number.MAX_SAFE_INTEGER,
+      total: workflow_budget.total,
+      used: workflow_budget.used,
+      remaining: () => workflow_budget.remaining,
     },
     URL,
     console: console_api,

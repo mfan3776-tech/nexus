@@ -1,6 +1,7 @@
 import { getAgentApiBaseUrl } from "@/config/options";
 import { getCurrentGoalApi } from "@/lib/api/goal-api";
 import { requestApi } from "@/lib/api/http";
+import type { Goal, GoalUsage } from "@/types/conversation/goal";
 import type {
   CreateWorkflowDefinitionInput,
   CreateWorkflowRunInput,
@@ -146,11 +147,7 @@ export async function createWorkflowRunWithCurrentGoalApi(
   workflow_id: string,
   input: CreateWorkflowRunInput = {},
 ): Promise<WorkflowRun> {
-  const goal_id = input.goal_id ?? (await currentGoalIdForSession(input.session_key));
-  return createWorkflowRunApi(workflow_id, {
-    ...input,
-    goal_id,
-  });
+  return createWorkflowRunApi(workflow_id, await withCurrentGoalBinding(input));
 }
 
 export async function createWorkflowCommandRunApi(
@@ -187,23 +184,77 @@ export async function createWorkflowCommandRunWithCurrentGoalApi(
   command_name: string,
   input: CreateWorkflowRunInput = {},
 ): Promise<WorkflowRun> {
-  const goal_id = input.goal_id ?? (await currentGoalIdForSession(input.session_key));
-  return createWorkflowCommandRunApi(command_name, {
-    ...input,
-    goal_id,
-  });
+  return createWorkflowCommandRunApi(command_name, await withCurrentGoalBinding(input));
 }
 
-async function currentGoalIdForSession(session_key?: string | null): Promise<string | null> {
+async function withCurrentGoalBinding(input: CreateWorkflowRunInput): Promise<CreateWorkflowRunInput> {
+  const goal = await currentGoalForSession(input.session_key);
+  const goal_id = input.goal_id ?? goal?.id ?? null;
+  const goal_budget = goal?.id === goal_id ? workflowGoalBudgetSnapshot(goal) : null;
+  if (!goal_budget) {
+    return {
+      ...input,
+      goal_id,
+    };
+  }
+  return {
+    ...input,
+    goal_id,
+    input: {
+      ...(input.input ?? {}),
+      goal_budget,
+    },
+  };
+}
+
+async function currentGoalForSession(session_key?: string | null): Promise<Goal | null> {
   if (!session_key) {
     return null;
   }
   try {
-    const goal = await getCurrentGoalApi(session_key);
-    return goal?.id ?? null;
+    return await getCurrentGoalApi(session_key);
   } catch {
     return null;
   }
+}
+
+function workflowGoalBudgetSnapshot(goal: Goal | null): Record<string, number> | null {
+  const total = positiveGoalNumber(goal?.token_budget);
+  if (total <= 0) {
+    return null;
+  }
+  const used = goalUsageBudgetTokens(goal?.usage);
+  return {
+    total,
+    used,
+    remaining: Math.max(0, total - used),
+  };
+}
+
+function goalUsageBudgetTokens(usage?: GoalUsage): number {
+  if (!usage) {
+    return 0;
+  }
+  const hasTokenBreakdown =
+    positiveGoalNumber(usage.input_tokens) > 0 ||
+    positiveGoalNumber(usage.output_tokens) > 0 ||
+    positiveGoalNumber(usage.cache_creation_input_tokens) > 0 ||
+    positiveGoalNumber(usage.cache_read_input_tokens) > 0 ||
+    positiveGoalNumber(usage.reasoning_tokens) > 0;
+  if (!hasTokenBreakdown) {
+    return positiveGoalNumber(usage.total_tokens);
+  }
+  const input = positiveGoalNumber(usage.input_tokens);
+  const cachedInput = positiveGoalNumber(usage.cache_read_input_tokens);
+  const output = positiveGoalNumber(usage.output_tokens);
+  return Math.max(0, input - cachedInput) + output;
+}
+
+function positiveGoalNumber(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
 }
 
 export async function resumeWorkflowRunApi(
