@@ -124,6 +124,25 @@ function pending_agent_result() {
   return result;
 }
 
+function completed_agent_result(value) {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    value.__nexus_workflow_agent_result === true
+  );
+}
+
+function completed_agent_error(result) {
+  const status = String(result.status || "failed");
+  const message = String(result.error || ("workflow agent " + status));
+  const error = new Error(message);
+  error.workflowAgentStatus = status;
+  error.workflowAgentValue = result.value;
+  error.workflowNodeRunId = String(result.node_run_id || "");
+  return error;
+}
+
 async function main() {
   const request = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
   const agent_calls = [];
@@ -159,7 +178,14 @@ async function main() {
     };
     call.key = workflow_agent_call_key(call);
     if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
-      return Promise.resolve(completed_agent_results[call.key]);
+      const completed = completed_agent_results[call.key];
+      if (completed_agent_result(completed)) {
+        if (completed.status === "failed" || completed.status === "cancelled") {
+          return Promise.reject(completed_agent_error(completed));
+        }
+        return Promise.resolve(completed.value ?? null);
+      }
+      return Promise.resolve(completed);
     }
     if (!agent_call_keys.has(call.key)) {
       agent_calls.push(call);

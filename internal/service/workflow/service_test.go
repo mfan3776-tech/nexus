@@ -2468,6 +2468,57 @@ return { status: "succeeded", summary: result.status };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeRejectsFailedAgentForUserCatch(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-failed-catch",
+		Name:       "failed-catch-flow",
+		Title:      "Failed catch flow",
+		Script: `const result = await agent("fetch source", { label: "fetch" })
+  .then(value => ({ status: "resolved", value }))
+  .catch(error => ({
+    status: "recovered",
+    nodeStatus: error.workflowAgentStatus,
+    summary: error.workflowAgentValue?.summary || error.message,
+  }));
+return result;`,
+	}
+	run := protocol.WorkflowRun{RunID: "run-failed-catch"}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 {
+		t.Fatalf("pending failed catch result = %+v", result)
+	}
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-fetch",
+			NodeKey:   "fetch",
+			Status:    protocol.WorkflowNodeRunStatusFailed,
+			Error:     "fetch failed",
+			Input:     map[string]any{"call_key": result.AgentCalls[0].Key},
+			Output: map[string]any{
+				"patch": map[string]any{"summary": "source unavailable"},
+			},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending || !ok ||
+		value["status"] != "recovered" ||
+		value["nodeStatus"] != "failed" ||
+		value["summary"] != "source unavailable" {
+		t.Fatalf("recovered failed catch result = %+v", result)
+	}
+}
+
 func TestListCommandsSyncsClaudeWorkflowFiles(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

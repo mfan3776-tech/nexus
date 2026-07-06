@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept file Workflow slash-command conflict reasons visible when a synced Claude-compatible workflow cannot publish its requested command.
 - Preserved Workflow retry policies across retry attempts so automatic retries can continue until the script-declared max attempt count is reached.
 - Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.
+- Rejected failed or cancelled completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
 - Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.
 
 ## [0.1.25] - 2026-07-05

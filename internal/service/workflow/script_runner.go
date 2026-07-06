@@ -80,7 +80,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		"workflow":                definition,
 		"run":                     run,
 		"node_runs":               run.NodeRuns,
-		"completed_agent_results": workflowCompletedAgentResults(run),
+		"completed_agent_results": workflowCompletedAgentResultsForScript(run),
 		"timeout_ms":              workflowScriptSandboxMillis,
 	}
 	encoded, err := json.Marshal(payload)
@@ -208,6 +208,41 @@ type workflowAgentResultState struct {
 }
 
 func workflowCompletedAgentResults(run protocol.WorkflowRun) map[string]any {
+	states := workflowCompletedAgentResultStates(run)
+	results := map[string]any{}
+	for callKey, state := range states {
+		if state.ready {
+			results[callKey] = state.value
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
+func workflowCompletedAgentResultsForScript(run protocol.WorkflowRun) map[string]any {
+	states := workflowCompletedAgentResultStates(run)
+	results := map[string]any{}
+	for callKey, state := range states {
+		if !state.ready {
+			continue
+		}
+		results[callKey] = map[string]any{
+			"__nexus_workflow_agent_result": true,
+			"status":                        string(state.nodeRun.Status),
+			"value":                         state.value,
+			"error":                         strings.TrimSpace(state.nodeRun.Error),
+			"node_run_id":                   strings.TrimSpace(state.nodeRun.NodeRunID),
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
+func workflowCompletedAgentResultStates(run protocol.WorkflowRun) map[string]workflowAgentResultState {
 	states := map[string]workflowAgentResultState{}
 	for _, nodeRun := range run.NodeRuns {
 		callKey := workflowNodeRunCallKey(nodeRun)
@@ -235,17 +270,7 @@ func workflowCompletedAgentResults(run protocol.WorkflowRun) map[string]any {
 		}
 		states[callKey] = next
 	}
-
-	results := map[string]any{}
-	for callKey, state := range states {
-		if state.ready {
-			results[callKey] = state.value
-		}
-	}
-	if len(results) == 0 {
-		return nil
-	}
-	return results
+	return states
 }
 
 func workflowNodeRunCallKey(nodeRun protocol.WorkflowNodeRun) string {
