@@ -1,0 +1,408 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+)
+
+// RetryNodeRun 创建下一次节点尝试，并派发到 Room runtime 执行。
+func (s *Service) RetryNodeRun(ctx context.Context, runID string, nodeRunID string, request protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrRunNotFound
+	}
+	ownerUserID := strings.TrimSpace(request.OwnerUserID)
+	run, err := s.GetRun(ctx, ownerUserID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if !s.shouldDispatchRoomRun(run) {
+		return nil, newInvalidInputError("workflow node retry 需要可用的 Room 会话")
+	}
+	latest, err := retryableNodeRun(*run, nodeRunID)
+	if err != nil {
+		return nil, err
+	}
+	definition, err := s.GetDefinition(ctx, ownerUserID, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.nowFn()
+	retry := protocol.WorkflowNodeRun{
+		NodeRunID:    s.idFactory("wfnr"),
+		RunID:        run.RunID,
+		NodeID:       latest.NodeID,
+		NodeKey:      latest.NodeKey,
+		Attempt:      latest.Attempt + 1,
+		Status:       protocol.WorkflowNodeRunStatusPending,
+		ExecutorType: latest.ExecutorType,
+		ExecutorRef:  latest.ExecutorRef,
+		SessionKey:   run.SessionKey,
+		Input:        retryNodeInput(latest, request),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	preserveRetryWorkflowMetadata(latest, &retry)
+	queuedEvent := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    retry.NodeID,
+		EventType: "node_retry_queued",
+		Message:   "Workflow node retry queued.",
+		Payload: map[string]any{
+			"node_run_id":          retry.NodeRunID,
+			"retry_of_node_run_id": latest.NodeRunID,
+			"node_key":             retry.NodeKey,
+			"attempt":              retry.Attempt,
+			"reason":               strings.TrimSpace(request.Reason),
+		},
+		CreatedAt: now,
+	}
+	createdRun, err := s.repo.CreateNodeRunRetry(ctx, ownerUserID, retry, queuedEvent)
+	if err != nil {
+		return nil, err
+	}
+	updatedRun, err := s.dispatchRetriedNodeRun(ctx, *definition, *createdRun, latest, retry)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "node_retry_dispatched", *updatedRun)
+	}
+	return updatedRun, err
+}
+
+func (s *Service) autoRetryWorkflowNodeRun(ctx context.Context, ownerUserID string, runID string, nodeRun protocol.WorkflowNodeRun) bool {
+	if !workflowNodeRunStatusRetryable(nodeRun.Status) || !workflowNodeRunAutoRetryAllowed(nodeRun) {
+		return false
+	}
+	_, err := s.RetryNodeRun(ctx, runID, nodeRun.NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: ownerUserID,
+		Reason:      "Automatic retry from workflow retry policy.",
+	})
+	return err == nil
+}
+
+func retryableNodeRun(run protocol.WorkflowRun, nodeRunID string) (protocol.WorkflowNodeRun, error) {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	var selected protocol.WorkflowNodeRun
+	for _, item := range run.NodeRuns {
+		if strings.TrimSpace(item.NodeRunID) == nodeRunID {
+			selected = item
+			break
+		}
+	}
+	if strings.TrimSpace(selected.NodeRunID) == "" {
+		return protocol.WorkflowNodeRun{}, ErrRunNotFound
+	}
+	latest := selected
+	for _, item := range run.NodeRuns {
+		if item.NodeKey == selected.NodeKey && item.Attempt > latest.Attempt {
+			latest = item
+		}
+	}
+	if latest.NodeRunID != selected.NodeRunID {
+		return protocol.WorkflowNodeRun{}, newInvalidInputError("只能重试该节点最新一次执行尝试")
+	}
+	if !workflowNodeRunStatusRetryable(selected.Status) {
+		return protocol.WorkflowNodeRun{}, newInvalidInputError("只有失败、取消或跳过的节点尝试可以重试")
+	}
+	return selected, nil
+}
+
+func workflowNodeRunStatusRetryable(status protocol.WorkflowNodeRunStatus) bool {
+	switch status {
+	case protocol.WorkflowNodeRunStatusFailed,
+		protocol.WorkflowNodeRunStatusCancelled,
+		protocol.WorkflowNodeRunStatusSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+func workflowNodeRunAutoRetryAllowed(nodeRun protocol.WorkflowNodeRun) bool {
+	retry, ok := workflowMap(nodeRun.Input["retry"])
+	if !ok {
+		return false
+	}
+	return workflowRetryMaxAttempts(retry) > nodeRun.Attempt
+}
+
+func workflowRetryMaxAttempts(retry map[string]any) int {
+	for _, key := range []string{"maxAttempts", "max_attempts", "attempts"} {
+		if value := workflowRetryInt(retry[key]); value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func workflowRetryInt(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil {
+			return int(parsed)
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func retryNodeInput(previous protocol.WorkflowNodeRun, request protocol.RetryWorkflowNodeRunRequest) map[string]any {
+	input := cloneMap(previous.Input)
+	if input == nil {
+		input = map[string]any{}
+	}
+	input["retry"] = map[string]any{
+		"retry_of_node_run_id": previous.NodeRunID,
+		"previous_attempt":     previous.Attempt,
+		"reason":               strings.TrimSpace(request.Reason),
+		"input":                cloneMap(request.Input),
+	}
+	return input
+}
+
+func (s *Service) dispatchRetriedNodeRun(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	previous protocol.WorkflowNodeRun,
+	retry protocol.WorkflowNodeRun,
+) (*protocol.WorkflowRun, error) {
+	targetAgentIDs, err := s.resolveRoomRunTargets(ctx, run.ConversationID)
+	if err != nil {
+		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
+	}
+	metadata := retryNodeMetadata(definition, run, previous, retry)
+	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
+		SessionKey:           run.SessionKey,
+		RoomID:               run.RoomID,
+		ConversationID:       run.ConversationID,
+		Content:              renderRoomNodeRetryInstruction(definition, run, previous, retry),
+		TargetAgentIDs:       targetAgentIDs,
+		RoundID:              s.idFactory("workflow_round"),
+		ReqID:                retry.NodeRunID,
+		BroadcastUserMessage: true,
+		Internal:             true,
+		EventObserver:        s.observeRoomWorkflowEvent(run, retry.NodeRunID),
+		InputOptions: sdkprotocol.OutboundMessageOptions{
+			Synthetic: true,
+			Purpose:   "workflow_node_retry",
+			Metadata:  metadata,
+		},
+	}); err != nil {
+		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
+	}
+	now := s.nowFn()
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    retry.NodeID,
+		EventType: "node_retry_dispatched",
+		Message:   "Workflow node retry dispatched to the Room runtime.",
+		Payload: map[string]any{
+			"node_run_id":          retry.NodeRunID,
+			"retry_of_node_run_id": previous.NodeRunID,
+			"node_key":             retry.NodeKey,
+			"attempt":              retry.Attempt,
+			"target_agent_ids":     targetAgentIDs,
+		},
+		CreatedAt: now,
+	}
+	return s.repo.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		retry.NodeRunID,
+		protocol.WorkflowNodeRunStatusRunning,
+		"",
+		&now,
+		nil,
+		protocol.WorkflowRunStatusRunning,
+		nil,
+		event,
+	)
+}
+
+func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protocol.WorkflowRun, retry protocol.WorkflowNodeRun, cause error) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	message := "Workflow node retry could not be dispatched to the Room runtime."
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    retry.NodeID,
+		EventType: "node_retry_dispatch_failed",
+		Message:   message,
+		Payload: map[string]any{
+			"node_run_id": retry.NodeRunID,
+			"node_key":    retry.NodeKey,
+			"attempt":     retry.Attempt,
+		},
+		CreatedAt: now,
+	}
+	failedRun, err := s.repo.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		retry.NodeRunID,
+		protocol.WorkflowNodeRunStatusFailed,
+		message,
+		nil,
+		&now,
+		protocol.WorkflowRunStatusFailed,
+		&now,
+		event,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if failedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, "node_retry_dispatch_failed", *failedRun, retry)
+	}
+	return failedRun, cause
+}
+
+func renderRoomNodeRetryInstruction(definition protocol.WorkflowDefinition, run protocol.WorkflowRun, previous protocol.WorkflowNodeRun, retry protocol.WorkflowNodeRun) string {
+	var builder strings.Builder
+	builder.WriteString("Retry this workflow node in the current Room.\n\n")
+	builder.WriteString("Workflow: ")
+	builder.WriteString(definition.Title)
+	builder.WriteString("\nWorkflow ID: ")
+	builder.WriteString(definition.WorkflowID)
+	builder.WriteString("\nRun ID: ")
+	builder.WriteString(run.RunID)
+	builder.WriteString("\nNode: ")
+	builder.WriteString(retry.NodeKey)
+	if nodeTitle := workflowNodeTitle(definition.Nodes, retry.NodeKey); nodeTitle != "" {
+		builder.WriteString(" - ")
+		builder.WriteString(nodeTitle)
+	}
+	builder.WriteString("\nAttempt: ")
+	builder.WriteString(fmt.Sprintf("%d", retry.Attempt))
+	builder.WriteString("\nRetry of node run: ")
+	builder.WriteString(previous.NodeRunID)
+	builder.WriteString("\n\nTask metadata for this retry:\n```json\n")
+	metadata := retryNodeMetadata(definition, run, previous, retry)
+	if encoded, err := json.MarshalIndent(metadata, "", "  "); err == nil {
+		builder.Write(encoded)
+	}
+	builder.WriteString("\n```\n")
+	builder.WriteString("When launching the retry subagent or task, pass these metadata fields. If the task tool has no metadata field, include this JSON in the subagent prompt.\n")
+	if previous.TaskID != "" {
+		builder.WriteString("\nPrevious task ID: ")
+		builder.WriteString(previous.TaskID)
+	}
+	if previous.Error != "" {
+		builder.WriteString("\nPrevious error: ")
+		builder.WriteString(previous.Error)
+	}
+	builder.WriteString("\n\nRetry input:\n```json\n")
+	if encoded, err := json.MarshalIndent(retry.Input, "", "  "); err == nil {
+		builder.Write(encoded)
+	}
+	builder.WriteString("\n```\n\n")
+	builder.WriteString("Execute only this node attempt. Preserve evidence, report the node result back to the Room, and do not rerun unrelated workflow nodes unless explicitly needed to recover this retry.")
+	return builder.String()
+}
+
+func retryNodeMetadata(definition protocol.WorkflowDefinition, run protocol.WorkflowRun, previous protocol.WorkflowNodeRun, retry protocol.WorkflowNodeRun) map[string]string {
+	metadata := map[string]string{
+		"workflow_id":          definition.WorkflowID,
+		"run_id":               run.RunID,
+		"node_key":             retry.NodeKey,
+		"node_run_id":          retry.NodeRunID,
+		"retry_of_node_run_id": previous.NodeRunID,
+	}
+	for _, key := range []string{"goal_id", "goal_task_id", "workflow_call_key", "workflow_call_label", "workflow_checkpoint", "workflow_phase", "workflow_agent_type"} {
+		if value := retryWorkflowString(retry, key); value != "" {
+			metadata[key] = value
+		}
+	}
+	if strings.TrimSpace(run.GoalID) != "" {
+		metadata["goal_id"] = strings.TrimSpace(run.GoalID)
+	}
+	if strings.TrimSpace(run.GoalTaskID) != "" {
+		metadata["goal_task_id"] = strings.TrimSpace(run.GoalTaskID)
+	}
+	if value := retryWorkflowString(retry, "call_key"); value != "" && metadata["workflow_call_key"] == "" {
+		metadata["workflow_call_key"] = value
+	}
+	if value := retryWorkflowString(retry, "label"); value != "" && metadata["workflow_call_label"] == "" {
+		metadata["workflow_call_label"] = value
+	}
+	if value := retryWorkflowString(retry, "checkpoint"); value != "" && metadata["workflow_checkpoint"] == "" {
+		metadata["workflow_checkpoint"] = value
+	}
+	if value := retryWorkflowString(retry, "phase"); value != "" && metadata["workflow_phase"] == "" {
+		metadata["workflow_phase"] = value
+	}
+	if value := retryWorkflowString(retry, "agent_type"); value != "" && metadata["workflow_agent_type"] == "" {
+		metadata["workflow_agent_type"] = value
+	}
+	return metadata
+}
+
+func preserveRetryWorkflowMetadata(previous protocol.WorkflowNodeRun, retry *protocol.WorkflowNodeRun) {
+	if retry == nil {
+		return
+	}
+	if retry.Input == nil {
+		retry.Input = map[string]any{}
+	}
+	for _, key := range []string{"call_key", "label", "checkpoint", "phase", "agent_type", "workflow_call_key", "workflow_call_label", "workflow_checkpoint", "workflow_phase", "workflow_agent_type", "goal_id", "goal_task_id"} {
+		if retryWorkflowString(*retry, key) != "" {
+			continue
+		}
+		if value := retryWorkflowStringFromMap(previous.Output, key); value != "" {
+			retry.Input[key] = value
+		}
+	}
+}
+
+func retryWorkflowString(nodeRun protocol.WorkflowNodeRun, key string) string {
+	if value := retryWorkflowStringFromMap(nodeRun.Input, key); value != "" {
+		return value
+	}
+	if metadata, ok := workflowMap(nodeRun.Input["metadata"]); ok {
+		if value := retryWorkflowStringFromMap(metadata, key); value != "" {
+			return value
+		}
+	}
+	if value := retryWorkflowStringFromMap(nodeRun.Output, key); value != "" {
+		return value
+	}
+	return ""
+}
+
+func retryWorkflowStringFromMap(values map[string]any, key string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(workflowString(values[key]))
+}
+
+func workflowNodeTitle(nodes []protocol.WorkflowNode, nodeKey string) string {
+	for _, node := range nodes {
+		if node.NodeKey == nodeKey {
+			return strings.TrimSpace(node.Title)
+		}
+	}
+	return ""
+}

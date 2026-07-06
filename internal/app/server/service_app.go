@@ -25,8 +25,10 @@ import (
 	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
 	skillsvc "github.com/nexus-research-lab/nexus/internal/service/skills"
 	usagesvc "github.com/nexus-research-lab/nexus/internal/service/usage"
+	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 	workspacepkg "github.com/nexus-research-lab/nexus/internal/service/workspace"
 	goalstore "github.com/nexus-research-lab/nexus/internal/storage/goal"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 // AppServices 表示完整应用运行所需的核心依赖容器。
@@ -53,6 +55,7 @@ type AppServices struct {
 	Imagegen       *imagegensvc.Service
 	Goal           *goalsvc.Service
 	Loops          *loopsvc.Service
+	Workflow       *workflowsvc.Service
 }
 
 // NewAppServices 创建完整应用依赖容器。
@@ -78,6 +81,8 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	preferencesService := preferencessvc.NewService(cfg)
 	imagegenService := imagegensvc.NewService(providerService)
 	loopService := loopsvc.NewService()
+	workflowService := workflowsvc.NewService(workflowstore.NewRepository(cfg, db))
+	workflowService.SetWorkflowFileDirs(workflowsvc.DefaultWorkflowFileDirs(cfg.WorkspacePath, cfg.WorkflowFileDirs))
 	imagegenService.SetPreferences(preferencesService)
 	workspaceService := workspacepkg.NewService(cfg, core.Agent)
 	skillService := skillsvc.NewServiceWithDB(cfg, db, core.Agent, workspaceService)
@@ -122,6 +127,7 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	roomRealtime.SetUsageRecorder(usageService)
 	roomRealtime.SetGoalContextProvider(goalService)
 	roomRealtime.SetTitleGenerator(titleService)
+	workflowService.SetRoomRunner(roomRealtime)
 	goalService.SetRuntimeInterrupter(newGoalInterruptDispatcher(dmService, roomRealtime))
 	automationService := automationsvc.NewService(
 		cfg,
@@ -178,6 +184,7 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 		Imagegen:       imagegenService,
 		Goal:           goalService,
 		Loops:          loopService,
+		Workflow:       workflowService,
 	}
 }
 

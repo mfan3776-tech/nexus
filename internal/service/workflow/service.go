@@ -1,0 +1,342 @@
+package workflow
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
+)
+
+// Service 提供 workflow 定义、命令入口和运行记录能力。
+type Service struct {
+	repo             *workflowstore.Repository
+	room             roomRunner
+	notifier         workflowChangeNotifier
+	nowFn            func() time.Time
+	idFactory        func(string) string
+	scriptExecutor   workflowScriptExecutor
+	workflowFileDirs []string
+	resumeMu         sync.Mutex
+}
+
+// NewService 创建 workflow 服务。
+func NewService(repo *workflowstore.Repository) *Service {
+	return &Service{
+		repo:           repo,
+		nowFn:          func() time.Time { return time.Now().UTC() },
+		idFactory:      newID,
+		scriptExecutor: executeWorkflowScriptWithNode,
+	}
+}
+
+// SetRoomRunner 注入 Room runtime，用于把 workflow run 派发到 Room 主执行链。
+func (s *Service) SetRoomRunner(room roomRunner) {
+	if s == nil {
+		return
+	}
+	s.room = room
+}
+
+// SetChangeNotifier 注入 workflow 变更广播器。
+func (s *Service) SetChangeNotifier(notifier workflowChangeNotifier) {
+	if s == nil {
+		return
+	}
+	s.notifier = notifier
+}
+
+// ListDefinitions 返回当前 owner 可见的 workflow 定义。
+func (s *Service) ListDefinitions(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowDefinitionList, error) {
+	if s == nil || s.repo == nil {
+		return protocol.WorkflowDefinitionList{}, nil
+	}
+	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	if err != nil {
+		return protocol.WorkflowDefinitionList{}, err
+	}
+	items, err := s.repo.ListDefinitions(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(roomID))
+	if err != nil {
+		return protocol.WorkflowDefinitionList{}, err
+	}
+	items = filterVisibleFileDefinitions(items, seenFiles)
+	return protocol.WorkflowDefinitionList{Items: items}, nil
+}
+
+// GetDefinition 返回一个 workflow 定义。
+func (s *Service) GetDefinition(ctx context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrDefinitionNotFound
+	}
+	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := s.repo.GetDefinition(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(workflowID))
+	if err != nil {
+		return nil, err
+	}
+	if item == nil {
+		return nil, ErrDefinitionNotFound
+	}
+	if workflowString(item.Metadata["source"]) == "file" {
+		if _, exists := seenFiles[workflowString(item.Metadata["file_path"])]; seenFiles != nil && !exists {
+			return nil, ErrDefinitionNotFound
+		}
+	}
+	return item, nil
+}
+
+// CreateDefinition 保存一个可复用 workflow。
+func (s *Service) CreateDefinition(ctx context.Context, request protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrDefinitionNotFound
+	}
+	ownerUserID := strings.TrimSpace(request.OwnerUserID)
+	name, title, err := normalizeDefinitionName(request.Name, request.Title)
+	if err != nil {
+		return nil, err
+	}
+	scope := normalizeScope(request.Scope, request.RoomID)
+	commandEnabled := true
+	if request.CommandEnabled != nil {
+		commandEnabled = *request.CommandEnabled
+	}
+	commandName := normalizeCommandName(request.CommandName)
+	if commandEnabled && commandName == "" {
+		commandName = name
+	}
+	if commandEnabled && !validCommandName(commandName) {
+		return nil, newInvalidInputError("workflow command_name 不正确")
+	}
+	script := strings.TrimSpace(request.Script)
+	if script == "" {
+		script = DefaultScript(name, request.Description)
+	}
+
+	now := s.nowFn()
+	item := protocol.WorkflowDefinition{
+		WorkflowID:     s.idFactory("wf"),
+		OwnerUserID:    ownerUserID,
+		Scope:          scope,
+		RoomID:         strings.TrimSpace(request.RoomID),
+		Name:           name,
+		Title:          title,
+		Description:    strings.TrimSpace(request.Description),
+		CommandName:    commandName,
+		CommandEnabled: commandEnabled,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         script,
+		Metadata:       cloneMap(request.Metadata),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	item.Nodes = s.buildNodes(item.WorkflowID, request.Nodes, now)
+	created, err := s.repo.CreateDefinition(ctx, item)
+	if created != nil {
+		s.notifyWorkflowDefinitionChanged(ctx, "definition_created", *created)
+	}
+	return created, err
+}
+
+// UpdateDefinition 更新可复用 workflow 的数据库定义。
+func (s *Service) UpdateDefinition(ctx context.Context, workflowID string, request protocol.UpdateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error) {
+	existing, err := s.GetDefinition(ctx, request.OwnerUserID, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	if workflowString(existing.Metadata["source"]) == "file" {
+		return nil, newInvalidInputError("file workflow 请修改源文件")
+	}
+	next := *existing
+	if request.Title != nil {
+		next.Title = strings.TrimSpace(*request.Title)
+		if next.Title == "" {
+			next.Title = next.Name
+		}
+	}
+	if request.Description != nil {
+		next.Description = strings.TrimSpace(*request.Description)
+	}
+	if request.CommandEnabled != nil {
+		next.CommandEnabled = *request.CommandEnabled
+	}
+	if request.CommandName != nil {
+		next.CommandName = normalizeCommandName(*request.CommandName)
+	}
+	if next.CommandEnabled && next.CommandName == "" {
+		next.CommandName = next.Name
+	}
+	if next.CommandEnabled && !validCommandName(next.CommandName) {
+		return nil, newInvalidInputError("workflow command_name 不正确")
+	}
+	if request.Status != nil {
+		next.Status = *request.Status
+	}
+	switch next.Status {
+	case protocol.WorkflowDefinitionStatusDraft, protocol.WorkflowDefinitionStatusActive, protocol.WorkflowDefinitionStatusArchived:
+	default:
+		return nil, newInvalidInputError("workflow status 不正确")
+	}
+	if request.Script != nil {
+		next.Script = strings.TrimSpace(*request.Script)
+		if next.Script == "" {
+			return nil, newInvalidInputError("workflow script 不能为空")
+		}
+	}
+	if request.Metadata != nil {
+		next.Metadata = cloneMap(request.Metadata)
+	}
+	next.UpdatedAt = s.nowFn()
+	updated, err := s.repo.UpdateDefinition(ctx, next)
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, ErrDefinitionNotFound
+	}
+	s.notifyWorkflowDefinitionChanged(ctx, "definition_updated", *updated)
+	return updated, nil
+}
+
+// ListRuns 返回 workflow run 列表。
+func (s *Service) ListRuns(ctx context.Context, ownerUserID string, filter workflowstore.RunFilter) (protocol.WorkflowRunList, error) {
+	if s == nil || s.repo == nil {
+		return protocol.WorkflowRunList{}, nil
+	}
+	filter.OwnerUserID = strings.TrimSpace(ownerUserID)
+	items, err := s.repo.ListRuns(ctx, filter)
+	if err != nil {
+		return protocol.WorkflowRunList{}, err
+	}
+	return protocol.WorkflowRunList{Items: items}, nil
+}
+
+// GetRun 返回单个 workflow run。
+func (s *Service) GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrRunNotFound
+	}
+	item, err := s.repo.GetRun(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(runID))
+	if err != nil {
+		return nil, err
+	}
+	if item == nil {
+		return nil, ErrRunNotFound
+	}
+	return item, nil
+}
+
+// CreateRun 创建 workflow run，并由 JS workflow runtime 产出节点派发计划。
+func (s *Service) CreateRun(ctx context.Context, workflowID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	definition, err := s.GetDefinition(ctx, request.OwnerUserID, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowFn()
+	run := protocol.WorkflowRun{
+		RunID:          s.idFactory("wfr"),
+		WorkflowID:     definition.WorkflowID,
+		OwnerUserID:    strings.TrimSpace(request.OwnerUserID),
+		RoomID:         strings.TrimSpace(request.RoomID),
+		ConversationID: strings.TrimSpace(request.ConversationID),
+		SessionKey:     strings.TrimSpace(request.SessionKey),
+		GoalID:         strings.TrimSpace(request.GoalID),
+		GoalTaskID:     strings.TrimSpace(request.GoalTaskID),
+		Status:         protocol.WorkflowRunStatusQueued,
+		Input:          cloneMap(request.Input),
+		Decision:       cloneMap(request.Decision),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if run.SessionKey == "" && run.ConversationID != "" {
+		run.SessionKey = protocol.BuildRoomSharedSessionKey(run.ConversationID)
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "run_created",
+		Message:   "Workflow run queued for orchestration.",
+		Payload: map[string]any{
+			"workflow_id": definition.WorkflowID,
+			"name":        definition.Name,
+			"title":       definition.Title,
+		},
+		CreatedAt: now,
+	}
+	nodeRuns := s.buildInitialNodeRuns(definition.Nodes, run, now)
+	createdRun, err := s.repo.CreateRun(ctx, run, event, nodeRuns)
+	if err != nil {
+		return nil, err
+	}
+	updatedRun, err := s.dispatchCreatedRun(ctx, *definition, createdRun)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "run_created", *updatedRun)
+	}
+	return updatedRun, err
+}
+
+func (s *Service) buildInitialNodeRuns(nodes []protocol.WorkflowNode, run protocol.WorkflowRun, now time.Time) []protocol.WorkflowNodeRun {
+	if len(nodes) == 0 {
+		return nil
+	}
+	items := make([]protocol.WorkflowNodeRun, 0, len(nodes))
+	for _, node := range nodes {
+		input := map[string]any{
+			"run_input":  cloneMap(run.Input),
+			"depends_on": append([]string(nil), node.DependsOn...),
+		}
+		items = append(items, protocol.WorkflowNodeRun{
+			NodeRunID:    s.idFactory("wfnr"),
+			RunID:        run.RunID,
+			NodeID:       node.NodeID,
+			NodeKey:      node.NodeKey,
+			Attempt:      1,
+			Status:       protocol.WorkflowNodeRunStatusPending,
+			ExecutorType: node.ExecutorType,
+			ExecutorRef:  node.ExecutorRef,
+			Input:        input,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+	}
+	return items
+}
+
+// ListCommands 返回 workflow slash command catalog。
+func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error) {
+	if s == nil || s.repo == nil {
+		return protocol.WorkflowCommandList{}, nil
+	}
+	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	if err != nil {
+		return protocol.WorkflowCommandList{}, err
+	}
+	definitions, err := s.repo.ListCommandDefinitions(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(roomID))
+	if err != nil {
+		return protocol.WorkflowCommandList{}, err
+	}
+	definitions = filterVisibleFileDefinitions(definitions, seenFiles)
+	items := []protocol.WorkflowCommand{
+		{
+			CommandName: "workflows",
+			Title:       "Workflows",
+			Description: "Open the reusable workflow workbench.",
+			Source:      "system",
+			Enabled:     true,
+		},
+	}
+	for _, definition := range definitions {
+		items = append(items, protocol.WorkflowCommand{
+			CommandName: definition.CommandName,
+			Title:       definition.Title,
+			Description: definition.Description,
+			Source:      "workflow",
+			WorkflowID:  definition.WorkflowID,
+			Enabled:     definition.CommandEnabled,
+		})
+	}
+	return protocol.WorkflowCommandList{Items: items}, nil
+}

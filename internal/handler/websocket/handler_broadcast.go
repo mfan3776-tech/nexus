@@ -75,6 +75,28 @@ func (h *Handler) BroadcastScheduledTaskChanged(ctx context.Context, event proto
 	h.appEventSubs.Broadcast(ctx, message)
 }
 
+// BroadcastWorkflowChanged 广播 workflow 定义或运行状态变更。
+func (h *Handler) BroadcastWorkflowChanged(ctx context.Context, event protocol.WorkflowChangeEvent) {
+	if h.appEventSubs == nil {
+		return
+	}
+	message := protocol.NewEvent(protocol.EventTypeWorkflowChanged, map[string]any{
+		"action":          strings.TrimSpace(event.Action),
+		"workflow_id":     strings.TrimSpace(event.WorkflowID),
+		"run_id":          strings.TrimSpace(event.RunID),
+		"node_run_id":     strings.TrimSpace(event.NodeRunID),
+		"room_id":         strings.TrimSpace(event.RoomID),
+		"conversation_id": strings.TrimSpace(event.ConversationID),
+		"goal_id":         strings.TrimSpace(event.GoalID),
+		"goal_task_id":    strings.TrimSpace(event.GoalTaskID),
+		"status":          string(event.Status),
+		"node_status":     string(event.NodeStatus),
+	})
+	message.RoomID = strings.TrimSpace(event.RoomID)
+	message.ConversationID = strings.TrimSpace(event.ConversationID)
+	h.appEventSubs.Broadcast(ctx, message)
+}
+
 // RemoveRoom 从 chat 广播注册表中移除目标 room。
 func (h *Handler) RemoveRoom(roomID string) {
 	if h.roomSubs == nil {

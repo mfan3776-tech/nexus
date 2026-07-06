@@ -1,0 +1,291 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+const (
+	workflowScriptTimeout       = 15 * time.Second
+	workflowScriptSandboxMillis = 1000
+	workflowScriptOutputLimit   = 256 * 1024
+)
+
+//go:embed runner_node_bootstrap.js
+var workflowNodeBootstrap string
+
+type workflowScriptExecutor func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error)
+
+type workflowScriptResult struct {
+	Value       any                        `json:"value,omitempty"`
+	Pending     bool                       `json:"pending,omitempty"`
+	AgentCalls  []workflowScriptAgentCall  `json:"agent_calls,omitempty"`
+	Checkpoints []workflowScriptCheckpoint `json:"checkpoints,omitempty"`
+	Logs        []workflowScriptLog        `json:"logs,omitempty"`
+}
+
+type workflowScriptAgentCall struct {
+	Key        string            `json:"key,omitempty"`
+	Prompt     string            `json:"prompt"`
+	Label      string            `json:"label,omitempty"`
+	Checkpoint string            `json:"checkpoint,omitempty"`
+	AgentType  string            `json:"agent_type,omitempty"`
+	Phase      string            `json:"phase,omitempty"`
+	Schema     map[string]any    `json:"schema,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
+	Retry      map[string]any    `json:"retry,omitempty"`
+}
+
+type workflowScriptCheckpoint struct {
+	Name string `json:"name"`
+	Data any    `json:"data,omitempty"`
+}
+
+type workflowScriptLog struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		return workflowScriptResult{}, fmt.Errorf("workflow JS runtime requires node: %w", err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, workflowScriptTimeout)
+	defer cancel()
+
+	payload := map[string]any{
+		"script":                  definition.Script,
+		"input":                   run.Input,
+		"args":                    workflowScriptArgs(run.Input),
+		"workflow":                definition,
+		"run":                     run,
+		"node_runs":               run.NodeRuns,
+		"completed_agent_results": workflowCompletedAgentResults(run),
+		"timeout_ms":              workflowScriptSandboxMillis,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return workflowScriptResult{}, err
+	}
+
+	stdout := &workflowScriptOutputBuffer{limit: workflowScriptOutputLimit}
+	stderr := &workflowScriptOutputBuffer{limit: workflowScriptOutputLimit}
+	command := exec.CommandContext(waitCtx, nodePath, "-e", workflowNodeBootstrap)
+	command.Stdin = bytes.NewReader(encoded)
+	command.Stdout = stdout
+	command.Stderr = stderr
+	runErr := command.Run()
+	if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		return workflowScriptResult{}, errors.New("workflow JS script timed out")
+	}
+
+	responseBody := strings.TrimSpace(stdout.String())
+	var response struct {
+		OK          bool                       `json:"ok"`
+		Error       string                     `json:"error"`
+		Value       any                        `json:"value"`
+		Pending     bool                       `json:"pending"`
+		AgentCalls  []workflowScriptAgentCall  `json:"agent_calls"`
+		Checkpoints []workflowScriptCheckpoint `json:"checkpoints"`
+		Logs        []workflowScriptLog        `json:"logs"`
+	}
+	if responseBody != "" {
+		if err := json.Unmarshal([]byte(responseBody), &response); err != nil {
+			return workflowScriptResult{}, fmt.Errorf("workflow JS runtime returned invalid JSON: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
+		}
+	}
+	if runErr != nil {
+		if response.Error != "" {
+			return workflowScriptResult{}, errors.New(response.Error)
+		}
+		return workflowScriptResult{}, fmt.Errorf("workflow JS runtime failed: %w; stderr: %s", runErr, strings.TrimSpace(stderr.String()))
+	}
+	if !response.OK {
+		if response.Error != "" {
+			return workflowScriptResult{}, errors.New(response.Error)
+		}
+		return workflowScriptResult{}, errors.New("workflow JS runtime did not complete")
+	}
+	return workflowScriptResult{
+		Value:       response.Value,
+		Pending:     response.Pending,
+		AgentCalls:  normalizeWorkflowScriptAgentCalls(response.AgentCalls),
+		Checkpoints: response.Checkpoints,
+		Logs:        response.Logs,
+	}, nil
+}
+
+func workflowScriptArgs(input map[string]any) any {
+	if input == nil {
+		return ""
+	}
+	if args, ok := input["args"]; ok {
+		return args
+	}
+	if prompt, ok := input["prompt"].(string); ok {
+		return strings.TrimSpace(prompt)
+	}
+	return ""
+}
+
+func normalizeWorkflowScriptAgentCalls(calls []workflowScriptAgentCall) []workflowScriptAgentCall {
+	result := make([]workflowScriptAgentCall, 0, len(calls))
+	for _, call := range calls {
+		call.Key = strings.TrimSpace(call.Key)
+		call.Prompt = strings.TrimSpace(call.Prompt)
+		call.Label = strings.TrimSpace(call.Label)
+		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
+		call.AgentType = strings.TrimSpace(call.AgentType)
+		call.Phase = strings.TrimSpace(call.Phase)
+		if call.Metadata != nil {
+			metadata := make(map[string]string, len(call.Metadata))
+			for key, value := range call.Metadata {
+				key = strings.TrimSpace(key)
+				value = strings.TrimSpace(value)
+				if key == "" || value == "" {
+					continue
+				}
+				metadata[key] = value
+			}
+			call.Metadata = metadata
+		}
+		if call.Prompt == "" {
+			continue
+		}
+		result = append(result, call)
+	}
+	return result
+}
+
+type workflowAgentResultState struct {
+	nodeRun protocol.WorkflowNodeRun
+	value   any
+	ready   bool
+}
+
+func workflowCompletedAgentResults(run protocol.WorkflowRun) map[string]any {
+	states := map[string]workflowAgentResultState{}
+	for _, nodeRun := range run.NodeRuns {
+		callKey := workflowNodeRunCallKey(nodeRun)
+		if callKey == "" {
+			continue
+		}
+		state, exists := states[callKey]
+		if exists && !workflowNodeRunNewer(nodeRun, state.nodeRun) {
+			continue
+		}
+		next := workflowAgentResultState{nodeRun: nodeRun}
+		switch nodeRun.Status {
+		case protocol.WorkflowNodeRunStatusSucceeded:
+			next.value = workflowNodeRunResultValue(nodeRun)
+			next.ready = true
+		case protocol.WorkflowNodeRunStatusFailed,
+			protocol.WorkflowNodeRunStatusCancelled,
+			protocol.WorkflowNodeRunStatusSkipped:
+			if patch, ok := workflowNodeRunPatchValue(nodeRun); ok {
+				next.value = patch
+			} else {
+				next.value = nil
+			}
+			next.ready = true
+		}
+		states[callKey] = next
+	}
+
+	results := map[string]any{}
+	for callKey, state := range states {
+		if state.ready {
+			results[callKey] = state.value
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
+func workflowNodeRunCallKey(nodeRun protocol.WorkflowNodeRun) string {
+	for _, source := range []map[string]any{nodeRun.Input, nodeRun.Output} {
+		if source == nil {
+			continue
+		}
+		if value := workflowFirstNonEmpty(
+			workflowString(source["call_key"]),
+			workflowString(source["workflow_call_key"]),
+		); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func workflowNodeRunNewer(candidate protocol.WorkflowNodeRun, current protocol.WorkflowNodeRun) bool {
+	if candidate.Attempt != current.Attempt {
+		return candidate.Attempt > current.Attempt
+	}
+	if !candidate.CreatedAt.Equal(current.CreatedAt) {
+		return candidate.CreatedAt.After(current.CreatedAt)
+	}
+	return candidate.NodeRunID > current.NodeRunID
+}
+
+func workflowNodeRunResultValue(nodeRun protocol.WorkflowNodeRun) any {
+	if patch, ok := workflowNodeRunPatchValue(nodeRun); ok {
+		return patch
+	}
+	if len(nodeRun.Output) > 0 {
+		return cloneMap(nodeRun.Output)
+	}
+	return map[string]any{"status": "succeeded"}
+}
+
+func workflowNodeRunPatchValue(nodeRun protocol.WorkflowNodeRun) (map[string]any, bool) {
+	if patch, ok := workflowMap(nodeRun.Output["patch"]); ok && len(patch) > 0 {
+		return cloneMap(patch), true
+	}
+	return nil, false
+}
+
+type workflowScriptOutputBuffer struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated int
+}
+
+func (b *workflowScriptOutputBuffer) Write(payload []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(payload), nil
+	}
+	remaining := b.limit - b.buffer.Len()
+	if remaining > 0 {
+		writeLen := len(payload)
+		if writeLen > remaining {
+			writeLen = remaining
+		}
+		_, _ = b.buffer.Write(payload[:writeLen])
+		if writeLen < len(payload) {
+			b.truncated += len(payload) - writeLen
+		}
+	} else {
+		b.truncated += len(payload)
+	}
+	return len(payload), nil
+}
+
+func (b *workflowScriptOutputBuffer) String() string {
+	result := b.buffer.String()
+	if b.truncated > 0 {
+		result += fmt.Sprintf("\n\n[output truncated: %d bytes omitted]", b.truncated)
+	}
+	return result
+}

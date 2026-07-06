@@ -1,0 +1,261 @@
+package protocol
+
+import (
+	"errors"
+	"time"
+)
+
+// WorkflowDefinitionStatus 表示可复用 workflow 定义的生命周期状态。
+type WorkflowDefinitionStatus string
+
+const (
+	WorkflowDefinitionStatusDraft    WorkflowDefinitionStatus = "draft"
+	WorkflowDefinitionStatusActive   WorkflowDefinitionStatus = "active"
+	WorkflowDefinitionStatusArchived WorkflowDefinitionStatus = "archived"
+)
+
+// WorkflowRunStatus 表示一次 workflow 执行的生命周期状态。
+type WorkflowRunStatus string
+
+const (
+	WorkflowRunStatusQueued    WorkflowRunStatus = "queued"
+	WorkflowRunStatusRunning   WorkflowRunStatus = "running"
+	WorkflowRunStatusPaused    WorkflowRunStatus = "paused"
+	WorkflowRunStatusSucceeded WorkflowRunStatus = "succeeded"
+	WorkflowRunStatusFailed    WorkflowRunStatus = "failed"
+	WorkflowRunStatusCancelled WorkflowRunStatus = "cancelled"
+)
+
+// WorkflowNodeRunStatus 表示 workflow 节点执行尝试的状态。
+type WorkflowNodeRunStatus string
+
+const (
+	WorkflowNodeRunStatusPending   WorkflowNodeRunStatus = "pending"
+	WorkflowNodeRunStatusRunning   WorkflowNodeRunStatus = "running"
+	WorkflowNodeRunStatusSucceeded WorkflowNodeRunStatus = "succeeded"
+	WorkflowNodeRunStatusFailed    WorkflowNodeRunStatus = "failed"
+	WorkflowNodeRunStatusSkipped   WorkflowNodeRunStatus = "skipped"
+	WorkflowNodeRunStatusCancelled WorkflowNodeRunStatus = "cancelled"
+)
+
+// WorkflowExecutorType 表示 workflow 节点的执行主体。
+type WorkflowExecutorType string
+
+const (
+	WorkflowExecutorTypeAgent    WorkflowExecutorType = "agent"
+	WorkflowExecutorTypeWorkflow WorkflowExecutorType = "workflow"
+	WorkflowExecutorTypeHuman    WorkflowExecutorType = "human"
+	WorkflowExecutorTypeTool     WorkflowExecutorType = "tool"
+	WorkflowExecutorTypeRoom     WorkflowExecutorType = "room"
+)
+
+var (
+	// ErrWorkflowDefinitionNotFound 表示 workflow 定义不存在。
+	ErrWorkflowDefinitionNotFound = errors.New("workflow definition not found")
+	// ErrWorkflowRunNotFound 表示 workflow 运行记录不存在。
+	ErrWorkflowRunNotFound = errors.New("workflow run not found")
+	// ErrWorkflowInvalidInput 表示 workflow 请求参数非法。
+	ErrWorkflowInvalidInput = errors.New("workflow invalid input")
+)
+
+// WorkflowDefinition 表示可保存和复用的 workflow。
+type WorkflowDefinition struct {
+	WorkflowID     string                   `json:"workflow_id"`
+	OwnerUserID    string                   `json:"owner_user_id,omitempty"`
+	Scope          string                   `json:"scope"`
+	RoomID         string                   `json:"room_id,omitempty"`
+	Name           string                   `json:"name"`
+	Title          string                   `json:"title"`
+	Description    string                   `json:"description,omitempty"`
+	CommandName    string                   `json:"command_name,omitempty"`
+	CommandEnabled bool                     `json:"command_enabled"`
+	Status         WorkflowDefinitionStatus `json:"status"`
+	Script         string                   `json:"script"`
+	Nodes          []WorkflowNode           `json:"nodes,omitempty"`
+	Metadata       map[string]any           `json:"metadata,omitempty"`
+	CreatedAt      time.Time                `json:"created_at"`
+	UpdatedAt      time.Time                `json:"updated_at"`
+}
+
+// WorkflowNode 表示 workflow DAG 中的一个执行节点。
+type WorkflowNode struct {
+	NodeID       string               `json:"node_id"`
+	WorkflowID   string               `json:"workflow_id,omitempty"`
+	NodeKey      string               `json:"node_key"`
+	Title        string               `json:"title"`
+	Description  string               `json:"description,omitempty"`
+	ExecutorType WorkflowExecutorType `json:"executor_type"`
+	ExecutorRef  string               `json:"executor_ref,omitempty"`
+	DependsOn    []string             `json:"depends_on,omitempty"`
+	InputSchema  map[string]any       `json:"input_schema,omitempty"`
+	OutputSchema map[string]any       `json:"output_schema,omitempty"`
+	Position     map[string]any       `json:"position,omitempty"`
+	CreatedAt    time.Time            `json:"created_at"`
+	UpdatedAt    time.Time            `json:"updated_at"`
+}
+
+// WorkflowRun 表示一次 workflow 执行记录。
+type WorkflowRun struct {
+	RunID          string             `json:"run_id"`
+	WorkflowID     string             `json:"workflow_id"`
+	OwnerUserID    string             `json:"owner_user_id,omitempty"`
+	RoomID         string             `json:"room_id,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	SessionKey     string             `json:"session_key,omitempty"`
+	GoalID         string             `json:"goal_id,omitempty"`
+	GoalTaskID     string             `json:"goal_task_id,omitempty"`
+	Status         WorkflowRunStatus  `json:"status"`
+	Input          map[string]any     `json:"input,omitempty"`
+	Decision       map[string]any     `json:"decision,omitempty"`
+	Summary        string             `json:"summary,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	NodeRuns       []WorkflowNodeRun  `json:"node_runs,omitempty"`
+	Events         []WorkflowEvent    `json:"events,omitempty"`
+	Artifacts      []WorkflowArtifact `json:"artifacts,omitempty"`
+	StartedAt      *time.Time         `json:"started_at,omitempty"`
+	FinishedAt     *time.Time         `json:"finished_at,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+}
+
+// WorkflowNodeRun 表示 workflow DAG 节点的一次执行尝试。
+type WorkflowNodeRun struct {
+	NodeRunID    string                `json:"node_run_id"`
+	RunID        string                `json:"run_id"`
+	NodeID       string                `json:"node_id,omitempty"`
+	NodeKey      string                `json:"node_key"`
+	Attempt      int                   `json:"attempt"`
+	Status       WorkflowNodeRunStatus `json:"status"`
+	ExecutorType WorkflowExecutorType  `json:"executor_type"`
+	ExecutorRef  string                `json:"executor_ref,omitempty"`
+	TaskID       string                `json:"task_id,omitempty"`
+	SessionKey   string                `json:"session_key,omitempty"`
+	Input        map[string]any        `json:"input,omitempty"`
+	Output       map[string]any        `json:"output,omitempty"`
+	Error        string                `json:"error,omitempty"`
+	StartedAt    *time.Time            `json:"started_at,omitempty"`
+	FinishedAt   *time.Time            `json:"finished_at,omitempty"`
+	CreatedAt    time.Time             `json:"created_at"`
+	UpdatedAt    time.Time             `json:"updated_at"`
+}
+
+// WorkflowEvent 表示 workflow run 的审计和可视化事件。
+type WorkflowEvent struct {
+	EventID   string         `json:"event_id"`
+	RunID     string         `json:"run_id"`
+	EventType string         `json:"event_type"`
+	NodeID    string         `json:"node_id,omitempty"`
+	Message   string         `json:"message,omitempty"`
+	Payload   map[string]any `json:"payload,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// WorkflowArtifact 表示 workflow run 产出的结构化结果。
+type WorkflowArtifact struct {
+	ArtifactID string    `json:"artifact_id"`
+	RunID      string    `json:"run_id"`
+	NodeID     string    `json:"node_id,omitempty"`
+	Kind       string    `json:"kind"`
+	Title      string    `json:"title"`
+	URI        string    `json:"uri,omitempty"`
+	Content    string    `json:"content,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// WorkflowCommand 表示 slash command 可发现入口。
+type WorkflowCommand struct {
+	CommandName string `json:"command_name"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`
+	WorkflowID  string `json:"workflow_id,omitempty"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// WorkflowChangeEvent 表示 workflow 变更广播的轻量 payload。
+type WorkflowChangeEvent struct {
+	Action         string                `json:"action"`
+	WorkflowID     string                `json:"workflow_id,omitempty"`
+	RunID          string                `json:"run_id,omitempty"`
+	NodeRunID      string                `json:"node_run_id,omitempty"`
+	RoomID         string                `json:"room_id,omitempty"`
+	ConversationID string                `json:"conversation_id,omitempty"`
+	GoalID         string                `json:"goal_id,omitempty"`
+	GoalTaskID     string                `json:"goal_task_id,omitempty"`
+	Status         WorkflowRunStatus     `json:"status,omitempty"`
+	NodeStatus     WorkflowNodeRunStatus `json:"node_status,omitempty"`
+}
+
+// CreateWorkflowDefinitionRequest 表示创建 workflow 定义的请求。
+type CreateWorkflowDefinitionRequest struct {
+	OwnerUserID    string                      `json:"-"`
+	Scope          string                      `json:"scope,omitempty"`
+	RoomID         string                      `json:"room_id,omitempty"`
+	Name           string                      `json:"name"`
+	Title          string                      `json:"title"`
+	Description    string                      `json:"description,omitempty"`
+	CommandName    string                      `json:"command_name,omitempty"`
+	CommandEnabled *bool                       `json:"command_enabled,omitempty"`
+	Script         string                      `json:"script,omitempty"`
+	Nodes          []CreateWorkflowNodeRequest `json:"nodes,omitempty"`
+	Metadata       map[string]any              `json:"metadata,omitempty"`
+}
+
+// UpdateWorkflowDefinitionRequest 表示更新可复用 workflow 定义的请求。
+type UpdateWorkflowDefinitionRequest struct {
+	OwnerUserID    string                    `json:"-"`
+	Title          *string                   `json:"title,omitempty"`
+	Description    *string                   `json:"description,omitempty"`
+	CommandName    *string                   `json:"command_name,omitempty"`
+	CommandEnabled *bool                     `json:"command_enabled,omitempty"`
+	Status         *WorkflowDefinitionStatus `json:"status,omitempty"`
+	Script         *string                   `json:"script,omitempty"`
+	Metadata       map[string]any            `json:"metadata,omitempty"`
+}
+
+// CreateWorkflowNodeRequest 表示创建 workflow 节点的请求。
+type CreateWorkflowNodeRequest struct {
+	NodeKey      string               `json:"node_key"`
+	Title        string               `json:"title"`
+	Description  string               `json:"description,omitempty"`
+	ExecutorType WorkflowExecutorType `json:"executor_type"`
+	ExecutorRef  string               `json:"executor_ref,omitempty"`
+	DependsOn    []string             `json:"depends_on,omitempty"`
+	InputSchema  map[string]any       `json:"input_schema,omitempty"`
+	OutputSchema map[string]any       `json:"output_schema,omitempty"`
+	Position     map[string]any       `json:"position,omitempty"`
+}
+
+// CreateWorkflowRunRequest 表示创建 workflow run 的请求。
+type CreateWorkflowRunRequest struct {
+	OwnerUserID    string         `json:"-"`
+	RoomID         string         `json:"room_id,omitempty"`
+	ConversationID string         `json:"conversation_id,omitempty"`
+	SessionKey     string         `json:"session_key,omitempty"`
+	GoalID         string         `json:"goal_id,omitempty"`
+	GoalTaskID     string         `json:"goal_task_id,omitempty"`
+	Input          map[string]any `json:"input,omitempty"`
+	Decision       map[string]any `json:"decision,omitempty"`
+}
+
+// RetryWorkflowNodeRunRequest 表示重试 workflow 节点执行尝试的请求。
+type RetryWorkflowNodeRunRequest struct {
+	OwnerUserID string         `json:"-"`
+	Reason      string         `json:"reason,omitempty"`
+	Input       map[string]any `json:"input,omitempty"`
+}
+
+// WorkflowDefinitionList 表示 workflow 定义列表响应。
+type WorkflowDefinitionList struct {
+	Items []WorkflowDefinition `json:"items"`
+}
+
+// WorkflowRunList 表示 workflow run 列表响应。
+type WorkflowRunList struct {
+	Items []WorkflowRun `json:"items"`
+}
+
+// WorkflowCommandList 表示 workflow slash command 列表响应。
+type WorkflowCommandList struct {
+	Items []WorkflowCommand `json:"items"`
+}

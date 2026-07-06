@@ -1,0 +1,872 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+)
+
+type roomRunner interface {
+	HandleChat(context.Context, roomsvc.ChatRequest) error
+	GetConversationContext(context.Context, string) (*protocol.ConversationContextAggregate, error)
+}
+
+func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.WorkflowDefinition, run *protocol.WorkflowRun) (*protocol.WorkflowRun, error) {
+	if run == nil || !s.shouldDispatchRoomRun(run) {
+		return run, nil
+	}
+	executor := s.scriptExecutor
+	if executor == nil {
+		executor = executeWorkflowScriptWithNode
+	}
+	scriptResult, err := executor(ctx, definition, *run)
+	if err != nil {
+		return s.recordRunScriptFailure(ctx, *run, err)
+	}
+	if len(scriptResult.AgentCalls) == 0 {
+		if scriptResult.Pending {
+			return s.recordRunScriptYielded(ctx, definition, *run, scriptResult)
+		}
+		return s.recordRunScriptCompleted(ctx, *run, scriptResult)
+	}
+	return s.dispatchWorkflowAgentCalls(ctx, definition, *run, scriptResult)
+}
+
+func (s *Service) dispatchWorkflowAgentCalls(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	scriptResult workflowScriptResult,
+) (*protocol.WorkflowRun, error) {
+	targetAgentIDs, err := s.resolveRoomRunTargets(ctx, run.ConversationID)
+	if err != nil {
+		return s.recordRunDispatchFailure(ctx, run, err)
+	}
+	current := run
+	if scriptResult.Pending || len(scriptResult.Checkpoints) > 0 || len(scriptResult.Logs) > 0 {
+		updatedRun, err := s.recordRunScriptYielded(ctx, definition, current, scriptResult)
+		if err != nil {
+			return nil, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+	}
+	usedNodeRuns := map[string]struct{}{}
+	for index, call := range scriptResult.AgentCalls {
+		if workflowAgentCallAlreadyTracked(current.NodeRuns, call.Key) {
+			continue
+		}
+		selected, nextRun, err := s.nodeRunForAgentCall(ctx, definition, current, call, usedNodeRuns, index)
+		if err != nil {
+			return s.recordRunDispatchFailure(ctx, current, err)
+		}
+		current = nextRun
+		usedNodeRuns[selected.NodeRunID] = struct{}{}
+		updatedRun, err := s.dispatchWorkflowNodeAgentCall(ctx, definition, current, selected, call, index, targetAgentIDs)
+		if err != nil {
+			return updatedRun, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+	}
+	return &current, nil
+}
+
+func (s *Service) shouldDispatchRoomRun(run *protocol.WorkflowRun) bool {
+	return s != nil &&
+		s.repo != nil &&
+		s.room != nil &&
+		strings.TrimSpace(run.RoomID) != "" &&
+		strings.TrimSpace(run.ConversationID) != "" &&
+		strings.TrimSpace(run.SessionKey) != ""
+}
+
+func (s *Service) resolveRoomRunTargets(ctx context.Context, conversationID string) ([]string, error) {
+	contextValue, err := s.room.GetConversationContext(ctx, strings.TrimSpace(conversationID))
+	if err != nil {
+		return nil, err
+	}
+	if contextValue == nil {
+		return nil, fmt.Errorf("workflow room conversation not found: %s", strings.TrimSpace(conversationID))
+	}
+	hostAgentID := strings.TrimSpace(contextValue.Room.HostAgentID)
+	if hostAgentID != "" && isRoomMemberAgent(contextValue.Members, hostAgentID) {
+		return []string{hostAgentID}, nil
+	}
+	agentIDs := make([]string, 0, 1)
+	for _, member := range contextValue.Members {
+		if strings.TrimSpace(member.MemberType) != protocol.MemberTypeAgent {
+			continue
+		}
+		agentID := strings.TrimSpace(member.MemberAgentID)
+		if agentID == "" {
+			continue
+		}
+		agentIDs = append(agentIDs, agentID)
+	}
+	if len(agentIDs) == 1 {
+		return agentIDs, nil
+	}
+	return nil, nil
+}
+
+func isRoomMemberAgent(members []protocol.MemberRecord, agentID string) bool {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return false
+	}
+	for _, member := range members {
+		if strings.TrimSpace(member.MemberType) == protocol.MemberTypeAgent &&
+			strings.TrimSpace(member.MemberAgentID) == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) recordRunDispatched(ctx context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun, targetAgentIDs []string) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "room_dispatch_started",
+		Message:   "Workflow run dispatched to the Room runtime.",
+		Payload: map[string]any{
+			"workflow_id":      definition.WorkflowID,
+			"command_name":     definition.CommandName,
+			"target_agent_ids": targetAgentIDs,
+		},
+		CreatedAt: now,
+	}
+	return s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", "", &now, nil, event)
+}
+
+func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	runStatus, summary, errorMessage := workflowRunStatusFromScriptValue(result.Value)
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "script_completed",
+		Message:   "Workflow JS script completed.",
+		Payload: map[string]any{
+			"value":            result.Value,
+			"checkpoint_count": len(result.Checkpoints),
+			"checkpoints":      result.Checkpoints,
+			"log_count":        len(result.Logs),
+			"logs":             result.Logs,
+		},
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, runStatus, summary, errorMessage, &now, &now, event)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "script_completed", *updatedRun)
+	}
+	return updatedRun, err
+}
+
+func (s *Service) recordRunScriptYielded(ctx context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "script_yielded",
+		Message:   "Workflow JS script yielded pending agent calls.",
+		Payload: map[string]any{
+			"workflow_id":      definition.WorkflowID,
+			"pending":          result.Pending,
+			"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
+			"checkpoint_count": len(result.Checkpoints),
+			"checkpoints":      result.Checkpoints,
+			"log_count":        len(result.Logs),
+			"logs":             result.Logs,
+		},
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, run.Summary, "", &now, nil, event)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "script_yielded", *updatedRun)
+	}
+	return updatedRun, err
+}
+
+func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.WorkflowRun, cause error) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	message := "Workflow JS script could not be executed."
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "script_failed",
+		Message:   message,
+		CreatedAt: now,
+	}
+	failedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusFailed, "", message, nil, &now, event)
+	if err != nil {
+		return nil, err
+	}
+	if failedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "script_failed", *failedRun)
+	}
+	return failedRun, cause
+}
+
+func (s *Service) recordRunDispatchFailure(ctx context.Context, run protocol.WorkflowRun, cause error) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	message := "Workflow run could not be dispatched to the Room runtime."
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "room_dispatch_failed",
+		Message:   message,
+		CreatedAt: now,
+	}
+	failedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusFailed, "", message, nil, &now, event)
+	if err != nil {
+		return nil, err
+	}
+	if failedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "room_dispatch_failed", *failedRun)
+	}
+	return failedRun, cause
+}
+
+func (s *Service) dispatchWorkflowNodeAgentCall(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	nodeRun protocol.WorkflowNodeRun,
+	call workflowScriptAgentCall,
+	callIndex int,
+	targetAgentIDs []string,
+) (*protocol.WorkflowRun, error) {
+	nodeRun = workflowNodeRunWithAgentCallInput(nodeRun, call)
+	persistedRun, err := s.repo.UpdateNodeRunInput(ctx, run.OwnerUserID, run.RunID, nodeRun.NodeRunID, nodeRun.Input)
+	if err != nil {
+		return nil, err
+	}
+	if persistedRun != nil {
+		run = *persistedRun
+		if persistedNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+			nodeRun = persistedNodeRun
+		}
+	}
+	metadata := workflowNodeCallMetadata(definition, run, nodeRun, call)
+	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
+		SessionKey:           run.SessionKey,
+		RoomID:               run.RoomID,
+		ConversationID:       run.ConversationID,
+		Content:              renderRoomNodeInstruction(definition, run, nodeRun, call, metadata),
+		TargetAgentIDs:       targetAgentIDs,
+		RoundID:              s.idFactory("workflow_round"),
+		ReqID:                nodeRun.NodeRunID,
+		BroadcastUserMessage: true,
+		Internal:             true,
+		EventObserver:        s.observeRoomWorkflowEvent(run, nodeRun.NodeRunID),
+		InputOptions: sdkprotocol.OutboundMessageOptions{
+			Synthetic: true,
+			Purpose:   "workflow_node",
+			Metadata:  metadata,
+		},
+	}); err != nil {
+		return s.recordNodeDispatchFailure(ctx, run, nodeRun, call, err)
+	}
+	now := s.nowFn()
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    nodeRun.NodeID,
+		EventType: "node_dispatch_started",
+		Message:   "Workflow node dispatched to the Room runtime.",
+		Payload: map[string]any{
+			"node_run_id":      nodeRun.NodeRunID,
+			"node_key":         nodeRun.NodeKey,
+			"call_key":         call.Key,
+			"call_index":       callIndex,
+			"label":            call.Label,
+			"checkpoint":       call.Checkpoint,
+			"target_agent_ids": targetAgentIDs,
+		},
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		nodeRun.NodeRunID,
+		protocol.WorkflowNodeRunStatusRunning,
+		"",
+		&now,
+		nil,
+		protocol.WorkflowRunStatusRunning,
+		nil,
+		event,
+	)
+	if updatedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, "node_dispatch_started", *updatedRun, nodeRun)
+	}
+	return updatedRun, err
+}
+
+func workflowNodeRunWithAgentCallInput(nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) protocol.WorkflowNodeRun {
+	input := cloneMap(nodeRun.Input)
+	if input == nil {
+		input = map[string]any{}
+	}
+	workflowSetNodeRunInputString(input, "call_key", call.Key)
+	workflowSetNodeRunInputString(input, "label", call.Label)
+	workflowSetNodeRunInputString(input, "checkpoint", call.Checkpoint)
+	workflowSetNodeRunInputString(input, "phase", call.Phase)
+	workflowSetNodeRunInputString(input, "agent_type", call.AgentType)
+	workflowSetNodeRunInputString(input, "prompt", call.Prompt)
+	if len(call.Schema) > 0 {
+		input["schema"] = cloneMap(call.Schema)
+	}
+	if len(call.Retry) > 0 {
+		input["retry"] = cloneMap(call.Retry)
+	}
+	if len(call.Metadata) > 0 {
+		metadata := make(map[string]any, len(call.Metadata))
+		for key, value := range call.Metadata {
+			key = strings.TrimSpace(key)
+			value = strings.TrimSpace(value)
+			if key == "" || value == "" {
+				continue
+			}
+			metadata[key] = value
+		}
+		if len(metadata) > 0 {
+			input["metadata"] = metadata
+		}
+	}
+	nodeRun.Input = input
+	return nodeRun
+}
+
+func workflowSetNodeRunInputString(input map[string]any, key string, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	input[key] = value
+}
+
+func (s *Service) recordNodeDispatchFailure(ctx context.Context, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall, cause error) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	message := "Workflow node could not be dispatched to the Room runtime."
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    nodeRun.NodeID,
+		EventType: "node_dispatch_failed",
+		Message:   message,
+		Payload: map[string]any{
+			"node_run_id": nodeRun.NodeRunID,
+			"node_key":    nodeRun.NodeKey,
+			"label":       call.Label,
+			"checkpoint":  call.Checkpoint,
+		},
+		CreatedAt: now,
+	}
+	failedRun, err := s.repo.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		nodeRun.NodeRunID,
+		protocol.WorkflowNodeRunStatusFailed,
+		message,
+		nil,
+		&now,
+		protocol.WorkflowRunStatusFailed,
+		&now,
+		event,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if failedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, "node_dispatch_failed", *failedRun, nodeRun)
+	}
+	return failedRun, cause
+}
+
+func renderRoomRunInstruction(definition protocol.WorkflowDefinition, run protocol.WorkflowRun) string {
+	var builder strings.Builder
+	builder.WriteString("Run this saved workflow in the current Room.\n\n")
+	builder.WriteString("Workflow: ")
+	builder.WriteString(definition.Title)
+	builder.WriteString("\n")
+	if commandName := strings.TrimSpace(definition.CommandName); commandName != "" {
+		builder.WriteString("Command: /")
+		builder.WriteString(commandName)
+		builder.WriteString("\n")
+	}
+	builder.WriteString("Workflow ID: ")
+	builder.WriteString(definition.WorkflowID)
+	builder.WriteString("\nRun ID: ")
+	builder.WriteString(run.RunID)
+	if goalID := strings.TrimSpace(run.GoalID); goalID != "" {
+		builder.WriteString("\nGoal ID: ")
+		builder.WriteString(goalID)
+	}
+	if goalTaskID := strings.TrimSpace(run.GoalTaskID); goalTaskID != "" {
+		builder.WriteString("\nGoal task ID: ")
+		builder.WriteString(goalTaskID)
+	}
+	builder.WriteString("\n\n")
+	if len(run.Input) > 0 {
+		if encoded, err := json.MarshalIndent(run.Input, "", "  "); err == nil {
+			builder.WriteString("Run input:\n```json\n")
+			builder.Write(encoded)
+			builder.WriteString("\n```\n\n")
+		}
+	}
+	if len(definition.Nodes) > 0 {
+		builder.WriteString("DAG nodes:\n")
+		for index, node := range definition.Nodes {
+			builder.WriteString(fmt.Sprintf("%d. %s - %s", index+1, node.NodeKey, node.Title))
+			if nodeRunID := nodeRunIDForNodeKey(run.NodeRuns, node.NodeKey); nodeRunID != "" {
+				builder.WriteString(" (node_run_id: ")
+				builder.WriteString(nodeRunID)
+				builder.WriteString(")")
+			}
+			if len(node.DependsOn) > 0 {
+				builder.WriteString(" (depends on: ")
+				builder.WriteString(strings.Join(node.DependsOn, ", "))
+				builder.WriteString(")")
+			}
+			if node.ExecutorType != "" {
+				builder.WriteString(" [executor: ")
+				builder.WriteString(string(node.ExecutorType))
+				builder.WriteString("]")
+			}
+			builder.WriteString("\n")
+		}
+		builder.WriteString("\n")
+	}
+	if manifest := workflowNodeRunManifest(definition, run); len(manifest) > 0 {
+		if encoded, err := json.MarshalIndent(manifest, "", "  "); err == nil {
+			builder.WriteString("Node task metadata contract:\n```json\n")
+			builder.Write(encoded)
+			builder.WriteString("\n```\n")
+			builder.WriteString("When launching a subagent or task for a node, pass the matching metadata fields. If the task tool has no metadata field, include this JSON in the subagent prompt.\n\n")
+		}
+	}
+	script := strings.TrimSpace(definition.Script)
+	if script != "" {
+		builder.WriteString("Reusable JS workflow script:\n```js\n")
+		builder.WriteString(script)
+		builder.WriteString("\n```\n\n")
+	}
+	builder.WriteString("Execute the workflow as an orchestration plan. Use Room members or subagents when a node can run independently, preserve evidence for each node, and synthesize the final result back into the Room goal.")
+	return builder.String()
+}
+
+func renderRoomNodeInstruction(
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	nodeRun protocol.WorkflowNodeRun,
+	call workflowScriptAgentCall,
+	metadata map[string]string,
+) string {
+	var builder strings.Builder
+	builder.WriteString("Run this workflow node in the current Room.\n\n")
+	builder.WriteString("Workflow: ")
+	builder.WriteString(definition.Title)
+	builder.WriteString("\nWorkflow ID: ")
+	builder.WriteString(definition.WorkflowID)
+	builder.WriteString("\nRun ID: ")
+	builder.WriteString(run.RunID)
+	if goalID := strings.TrimSpace(run.GoalID); goalID != "" {
+		builder.WriteString("\nGoal ID: ")
+		builder.WriteString(goalID)
+	}
+	if goalTaskID := strings.TrimSpace(run.GoalTaskID); goalTaskID != "" {
+		builder.WriteString("\nGoal task ID: ")
+		builder.WriteString(goalTaskID)
+	}
+	builder.WriteString("\nNode: ")
+	builder.WriteString(nodeRun.NodeKey)
+	if nodeTitle := workflowNodeTitle(definition.Nodes, nodeRun.NodeKey); nodeTitle != "" {
+		builder.WriteString(" - ")
+		builder.WriteString(nodeTitle)
+	}
+	builder.WriteString("\nNode run ID: ")
+	builder.WriteString(nodeRun.NodeRunID)
+	builder.WriteString("\nAttempt: ")
+	builder.WriteString(fmt.Sprintf("%d", nodeRun.Attempt))
+	if nodeRun.ExecutorType != "" {
+		builder.WriteString("\nExecutor: ")
+		builder.WriteString(string(nodeRun.ExecutorType))
+	}
+	if call.Label != "" {
+		builder.WriteString("\nScript label: ")
+		builder.WriteString(call.Label)
+	}
+	if call.Key != "" {
+		builder.WriteString("\nScript call key: ")
+		builder.WriteString(call.Key)
+	}
+	if call.Checkpoint != "" {
+		builder.WriteString("\nCheckpoint: ")
+		builder.WriteString(call.Checkpoint)
+	}
+	if call.Phase != "" {
+		builder.WriteString("\nPhase: ")
+		builder.WriteString(call.Phase)
+	}
+	if call.AgentType != "" {
+		builder.WriteString("\nRequested agent type: ")
+		builder.WriteString(call.AgentType)
+	}
+	builder.WriteString("\n\nTask metadata:\n```json\n")
+	if encoded, err := json.MarshalIndent(metadata, "", "  "); err == nil {
+		builder.Write(encoded)
+	}
+	builder.WriteString("\n```\n")
+	builder.WriteString("When launching a subagent or task for this node, pass these metadata fields. If the task tool has no metadata field, include this JSON in the subagent prompt.\n\n")
+	if len(nodeRun.Input) > 0 {
+		if encoded, err := json.MarshalIndent(nodeRun.Input, "", "  "); err == nil {
+			builder.WriteString("Node input:\n```json\n")
+			builder.Write(encoded)
+			builder.WriteString("\n```\n\n")
+		}
+	}
+	if len(call.Schema) > 0 {
+		if encoded, err := json.MarshalIndent(call.Schema, "", "  "); err == nil {
+			builder.WriteString("Structured output schema:\n```json\n")
+			builder.Write(encoded)
+			builder.WriteString("\n```\n\n")
+		}
+	}
+	builder.WriteString("Workflow node prompt:\n")
+	builder.WriteString(call.Prompt)
+	builder.WriteString("\n\nExecute only this node attempt, preserve evidence, and report progress or completion back to the Room.")
+	return builder.String()
+}
+
+func workflowNodeRunManifest(definition protocol.WorkflowDefinition, run protocol.WorkflowRun) []map[string]string {
+	if len(definition.Nodes) == 0 || len(run.NodeRuns) == 0 {
+		return nil
+	}
+	items := make([]map[string]string, 0, len(definition.Nodes))
+	for _, node := range definition.Nodes {
+		nodeRunID := nodeRunIDForNodeKey(run.NodeRuns, node.NodeKey)
+		if nodeRunID == "" {
+			continue
+		}
+		item := map[string]string{
+			"workflow_id": definition.WorkflowID,
+			"run_id":      run.RunID,
+			"node_key":    node.NodeKey,
+			"node_run_id": nodeRunID,
+		}
+		if goalID := strings.TrimSpace(run.GoalID); goalID != "" {
+			item["goal_id"] = goalID
+		}
+		if goalTaskID := strings.TrimSpace(run.GoalTaskID); goalTaskID != "" {
+			item["goal_task_id"] = goalTaskID
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func nodeRunIDForNodeKey(nodeRuns []protocol.WorkflowNodeRun, nodeKey string) string {
+	nodeKey = strings.TrimSpace(nodeKey)
+	for _, nodeRun := range nodeRuns {
+		if strings.TrimSpace(nodeRun.NodeKey) == nodeKey {
+			return strings.TrimSpace(nodeRun.NodeRunID)
+		}
+	}
+	return ""
+}
+
+func (s *Service) nodeRunForAgentCall(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	call workflowScriptAgentCall,
+	used map[string]struct{},
+	callIndex int,
+) (protocol.WorkflowNodeRun, protocol.WorkflowRun, error) {
+	if nodeRunID := workflowScriptMetadata(call, "node_run_id"); nodeRunID != "" {
+		nodeRun, ok := findAvailableWorkflowNodeRunByID(run.NodeRuns, nodeRunID, used)
+		if !ok {
+			return protocol.WorkflowNodeRun{}, run, fmt.Errorf("workflow script referenced unavailable node_run_id %q", nodeRunID)
+		}
+		return nodeRun, run, nil
+	}
+
+	preferredKey := normalizeSlug(workflowFirstNonEmpty(workflowScriptMetadata(call, "node_key"), call.Label))
+	if preferredKey != "" {
+		if nodeRun, ok := findAvailableWorkflowNodeRunByKey(run.NodeRuns, preferredKey, used); ok {
+			return nodeRun, run, nil
+		}
+		return s.createDynamicNodeRunForAgentCall(ctx, run, call, preferredKey, callIndex)
+	}
+
+	if nodeRun, ok := singleAvailableWorkflowNodeRun(run.NodeRuns, used); ok {
+		return nodeRun, run, nil
+	}
+	return s.createDynamicNodeRunForAgentCall(ctx, run, call, "", callIndex)
+}
+
+func (s *Service) createDynamicNodeRunForAgentCall(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	call workflowScriptAgentCall,
+	parentNodeKey string,
+	callIndex int,
+) (protocol.WorkflowNodeRun, protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	nodeKey := uniqueDynamicWorkflowNodeKey(run.NodeRuns, call, parentNodeKey, callIndex)
+	input := map[string]any{
+		"dynamic":    true,
+		"call_key":   call.Key,
+		"call_index": callIndex,
+		"label":      call.Label,
+		"checkpoint": call.Checkpoint,
+		"phase":      call.Phase,
+		"agent_type": call.AgentType,
+		"prompt":     call.Prompt,
+		"schema":     call.Schema,
+		"metadata":   call.Metadata,
+		"retry":      call.Retry,
+		"run_input":  cloneMap(run.Input),
+	}
+	if parentNodeKey != "" {
+		input["parent_node_key"] = parentNodeKey
+	}
+	nodeRun := protocol.WorkflowNodeRun{
+		NodeRunID:    s.idFactory("wfnr"),
+		RunID:        run.RunID,
+		NodeKey:      nodeKey,
+		Attempt:      1,
+		Status:       protocol.WorkflowNodeRunStatusPending,
+		ExecutorType: protocol.WorkflowExecutorTypeAgent,
+		SessionKey:   run.SessionKey,
+		Input:        input,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "dynamic_node_queued",
+		Message:   "Workflow script created a dynamic node run.",
+		Payload: map[string]any{
+			"node_run_id":     nodeRun.NodeRunID,
+			"node_key":        nodeRun.NodeKey,
+			"call_key":        call.Key,
+			"parent_node_key": parentNodeKey,
+			"label":           call.Label,
+			"checkpoint":      call.Checkpoint,
+			"call_index":      callIndex,
+		},
+		CreatedAt: now,
+	}
+	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	if err != nil {
+		return protocol.WorkflowNodeRun{}, run, err
+	}
+	if createdRun == nil {
+		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound
+	}
+	createdNodeRun, ok := findWorkflowNodeRunByID(createdRun.NodeRuns, nodeRun.NodeRunID)
+	if !ok {
+		return protocol.WorkflowNodeRun{}, *createdRun, fmt.Errorf("dynamic workflow node run not found after create: %s", nodeRun.NodeRunID)
+	}
+	return createdNodeRun, *createdRun, nil
+}
+
+func workflowNodeCallMetadata(definition protocol.WorkflowDefinition, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) map[string]string {
+	metadata := map[string]string{
+		"workflow_id": definition.WorkflowID,
+		"run_id":      run.RunID,
+		"node_key":    nodeRun.NodeKey,
+		"node_run_id": nodeRun.NodeRunID,
+	}
+	if goalID := strings.TrimSpace(run.GoalID); goalID != "" {
+		metadata["goal_id"] = goalID
+	}
+	if goalTaskID := strings.TrimSpace(run.GoalTaskID); goalTaskID != "" {
+		metadata["goal_task_id"] = goalTaskID
+	}
+	if call.Label != "" {
+		metadata["workflow_call_label"] = call.Label
+	}
+	if call.Key != "" {
+		metadata["workflow_call_key"] = call.Key
+	}
+	if call.Checkpoint != "" {
+		metadata["workflow_checkpoint"] = call.Checkpoint
+	}
+	if call.Phase != "" {
+		metadata["workflow_phase"] = call.Phase
+	}
+	if call.AgentType != "" {
+		metadata["workflow_agent_type"] = call.AgentType
+	}
+	for key, value := range call.Metadata {
+		if _, reserved := metadata[key]; reserved {
+			continue
+		}
+		metadata[key] = value
+	}
+	return metadata
+}
+
+func workflowRunStatusFromScriptValue(value any) (protocol.WorkflowRunStatus, string, string) {
+	status := protocol.WorkflowRunStatusSucceeded
+	summary := ""
+	errorMessage := ""
+	if payload, ok := value.(map[string]any); ok {
+		summary = workflowString(payload["summary"])
+		switch strings.ToLower(strings.TrimSpace(workflowString(payload["status"]))) {
+		case "failed", "failure", "error":
+			status = protocol.WorkflowRunStatusFailed
+			errorMessage = workflowFirstNonEmpty(workflowString(payload["error"]), summary)
+		case "needs_retry", "needs-retry", "needs retry", "retry":
+			status = protocol.WorkflowRunStatusFailed
+			errorMessage = workflowFirstNonEmpty(workflowString(payload["error"]), summary)
+		case "cancelled", "canceled":
+			status = protocol.WorkflowRunStatusCancelled
+			errorMessage = workflowFirstNonEmpty(workflowString(payload["error"]), summary)
+		}
+	}
+	return status, summary, errorMessage
+}
+
+func workflowScriptMetadata(call workflowScriptAgentCall, key string) string {
+	if call.Metadata == nil {
+		return ""
+	}
+	return strings.TrimSpace(call.Metadata[key])
+}
+
+func workflowAgentCallSummaries(calls []workflowScriptAgentCall) []map[string]any {
+	if len(calls) == 0 {
+		return nil
+	}
+	result := make([]map[string]any, 0, len(calls))
+	for index, call := range calls {
+		result = append(result, map[string]any{
+			"index":      index,
+			"key":        call.Key,
+			"label":      call.Label,
+			"checkpoint": call.Checkpoint,
+			"phase":      call.Phase,
+			"agent_type": call.AgentType,
+			"node_key":   workflowScriptMetadata(call, "node_key"),
+		})
+	}
+	return result
+}
+
+func findAvailableWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID string, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	if nodeRunID == "" {
+		return protocol.WorkflowNodeRun{}, false
+	}
+	for _, nodeRun := range nodeRuns {
+		if strings.TrimSpace(nodeRun.NodeRunID) != nodeRunID || !workflowNodeRunDispatchable(nodeRun, used) {
+			continue
+		}
+		return nodeRun, true
+	}
+	return protocol.WorkflowNodeRun{}, false
+}
+
+func findAvailableWorkflowNodeRunByKey(nodeRuns []protocol.WorkflowNodeRun, nodeKey string, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
+	nodeKey = normalizeSlug(nodeKey)
+	if nodeKey == "" {
+		return protocol.WorkflowNodeRun{}, false
+	}
+	for _, nodeRun := range nodeRuns {
+		if normalizeSlug(nodeRun.NodeKey) != nodeKey || !workflowNodeRunDispatchable(nodeRun, used) {
+			continue
+		}
+		return nodeRun, true
+	}
+	return protocol.WorkflowNodeRun{}, false
+}
+
+func singleAvailableWorkflowNodeRun(nodeRuns []protocol.WorkflowNodeRun, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
+	var selected protocol.WorkflowNodeRun
+	count := 0
+	for _, nodeRun := range nodeRuns {
+		if !workflowNodeRunDispatchable(nodeRun, used) {
+			continue
+		}
+		selected = nodeRun
+		count++
+	}
+	return selected, count == 1
+}
+
+func workflowNodeRunDispatchable(nodeRun protocol.WorkflowNodeRun, used map[string]struct{}) bool {
+	if _, exists := used[nodeRun.NodeRunID]; exists {
+		return false
+	}
+	return nodeRun.Status == protocol.WorkflowNodeRunStatusPending && strings.TrimSpace(nodeRun.TaskID) == ""
+}
+
+func workflowAgentCallAlreadyTracked(nodeRuns []protocol.WorkflowNodeRun, callKey string) bool {
+	callKey = strings.TrimSpace(callKey)
+	if callKey == "" {
+		return false
+	}
+	for _, nodeRun := range nodeRuns {
+		if workflowNodeRunCallKey(nodeRun) != callKey {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID string) (protocol.WorkflowNodeRun, bool) {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	for _, nodeRun := range nodeRuns {
+		if strings.TrimSpace(nodeRun.NodeRunID) == nodeRunID {
+			return nodeRun, true
+		}
+	}
+	return protocol.WorkflowNodeRun{}, false
+}
+
+func uniqueDynamicWorkflowNodeKey(nodeRuns []protocol.WorkflowNodeRun, call workflowScriptAgentCall, parentNodeKey string, callIndex int) string {
+	base := normalizeSlug(workflowFirstNonEmpty(parentNodeKey, workflowScriptMetadata(call, "node_key"), call.Label, call.Checkpoint))
+	if base == "" {
+		base = "agent"
+	}
+	existing := make(map[string]struct{}, len(nodeRuns))
+	for _, nodeRun := range nodeRuns {
+		existing[normalizeSlug(nodeRun.NodeKey)] = struct{}{}
+	}
+	if _, exists := existing[base]; !exists {
+		return base
+	}
+	for suffix := callIndex + 1; ; suffix++ {
+		candidate := fmt.Sprintf("%s-%d", base, suffix+1)
+		if _, exists := existing[candidate]; !exists {
+			return candidate
+		}
+	}
+}

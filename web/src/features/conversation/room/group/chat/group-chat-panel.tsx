@@ -10,9 +10,16 @@ import { useFollowScroll } from "@/hooks/conversation/use-follow-scroll";
 import { useSessionLoader } from "@/hooks/conversation/use-session-loader";
 import { useDefaultChatDeliveryPolicy } from "@/hooks/settings/use-default-chat-delivery-policy";
 import { create_goal_api } from "@/lib/api/goal-api";
+import {
+  create_workflow_run_with_current_goal_api,
+  list_workflow_commands_api,
+} from "@/lib/api/workflow-api";
 import { build_room_shared_session_key } from "@/lib/conversation/session-key";
 import { useAuth } from "@/shared/auth/auth-context";
-import { AgentConversationIdentity } from "@/types/agent/agent-conversation";
+import {
+  AgentConversationIdentity,
+  AgentConversationSendOptions,
+} from "@/types/agent/agent-conversation";
 import { RoomConversationSnapshotPayload } from "@/types/conversation/conversation";
 import { TodoItem } from "@/types/conversation/todo";
 import { Agent } from "@/types/agent/agent";
@@ -49,6 +56,8 @@ import {
 } from "./room-goal-model";
 import { CONVERSATION_TOUR_ANCHORS } from "../../room-tour";
 
+const WORKFLOW_SLASH_COMMAND_PATTERN = /^\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$/;
+
 export interface GroupChatPanelProps {
   agent_id: string | null;
   current_agent_name?: string | null;
@@ -64,6 +73,7 @@ export interface GroupChatPanelProps {
   on_initial_draft_consumed?: () => void;
   on_open_agent_contact?: (agent_id: string) => void;
   on_open_workspace_file?: (path: string) => void;
+  on_open_workflows?: () => void;
   on_todos_change?: (todos: TodoItem[]) => void;
   on_loading_change?: (is_loading: boolean) => void;
   on_conversation_snapshot_change?: (
@@ -94,6 +104,7 @@ export function GroupChatPanel({
   on_initial_draft_consumed,
   on_open_agent_contact,
   on_open_workspace_file,
+  on_open_workflows,
   on_todos_change,
   on_loading_change,
   on_conversation_snapshot_change,
@@ -316,6 +327,57 @@ export function GroupChatPanel({
     }
     return prepare_room_conversation_attachments(room_id, conversation_id, files);
   }, [conversation_id, room_id]);
+  const send_room_message_or_workflow = useCallback(async (
+    content: string,
+    options?: AgentConversationSendOptions,
+  ) => {
+    const parsed_command = parse_workflow_slash_command(content);
+    if (!parsed_command || (options?.attachments?.length ?? 0) > 0) {
+      await send_message(content, options);
+      return;
+    }
+
+    const command_list = await list_workflow_commands_api({ room_id });
+    if (
+      parsed_command.command_name === "workflows" &&
+      command_list.items.some((item) =>
+        item.enabled &&
+        item.source === "system" &&
+        item.command_name.toLowerCase() === "workflows"
+      )
+    ) {
+      on_open_workflows?.();
+      return;
+    }
+    const workflow_command = command_list.items.find((item) =>
+      item.enabled &&
+      item.source === "workflow" &&
+      item.workflow_id &&
+      item.command_name.toLowerCase() === parsed_command.command_name,
+    );
+    if (!workflow_command?.workflow_id) {
+      await send_message(content, options);
+      return;
+    }
+    await create_workflow_run_with_current_goal_api(workflow_command.workflow_id, {
+      room_id,
+      conversation_id,
+      session_key,
+      input: {
+        trigger: "slash_command",
+        command_name: workflow_command.command_name,
+        args: parsed_command.prompt,
+        prompt: parsed_command.prompt,
+        raw: content.trim(),
+      },
+    });
+  }, [
+    conversation_id,
+    on_open_workflows,
+    room_id,
+    send_message,
+    session_key,
+  ]);
   const { handle_prepare_attachments, handle_send_message } =
     useConversationComposerHandlers({
       can_send_initial_draft: can_control_session,
@@ -325,7 +387,7 @@ export function GroupChatPanel({
       on_initial_draft_consumed,
       prepare_attachments: prepare_room_attachments,
       scroll_to_bottom,
-      send_message,
+      send_message: send_room_message_or_workflow,
       session_key,
     });
   const room_goal_create_disabled_reason =
@@ -529,4 +591,18 @@ export function GroupChatPanel({
       )}
     </div>
   );
+}
+
+function parse_workflow_slash_command(content: string): {
+  command_name: string;
+  prompt: string;
+} | null {
+  const match = WORKFLOW_SLASH_COMMAND_PATTERN.exec(content.trim());
+  if (!match?.[1]) {
+    return null;
+  }
+  return {
+    command_name: match[1].toLowerCase(),
+    prompt: match[2]?.trim() ?? "",
+  };
 }

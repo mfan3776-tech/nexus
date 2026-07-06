@@ -8,6 +8,7 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	automationsvc "github.com/nexus-research-lab/nexus/internal/service/automation"
 	sessionsvc "github.com/nexus-research-lab/nexus/internal/service/session"
+	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 )
 
 func configureRealtimeInvalidation(
@@ -31,6 +32,13 @@ func configureRealtimeInvalidation(
 		services.Automation.SetTaskEventNotifier(automationsvc.TaskEventNotifierFunc(
 			func(ctx context.Context, event protocol.CronTaskEvent) {
 				broadcaster.BroadcastScheduledTaskChanged(ctx, event)
+			},
+		))
+	}
+	if services.Workflow != nil {
+		services.Workflow.SetChangeNotifier(workflowsvc.ChangeNotifierFunc(
+			func(ctx context.Context, event protocol.WorkflowChangeEvent) {
+				broadcaster.BroadcastWorkflowChanged(ctx, event)
 			},
 		))
 	}

@@ -276,6 +276,7 @@ export interface EventMessage {
     | "workspace_event"
     | "directory_changed"
     | "scheduled_task_changed"
+    | "workflow_changed"
     | "pong"
     | "error"
     | "room_collaboration"

@@ -1,0 +1,60 @@
+package websocket
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
+	handler := &Handler{appEventSubs: newAppEventSubscriptionRegistry()}
+	sender := &fakeAppEventSender{
+		key:    "sender-1",
+		events: make(chan protocol.EventMessage, 1),
+	}
+	handler.appEventSubs.Subscribe(sender)
+
+	handler.BroadcastWorkflowChanged(context.Background(), protocol.WorkflowChangeEvent{
+		Action:         "script_yielded",
+		WorkflowID:     "wf-1",
+		RunID:          "run-1",
+		NodeRunID:      "node-run-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
+		GoalTaskID:     "goal-task-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		NodeStatus:     protocol.WorkflowNodeRunStatusRunning,
+	})
+
+	select {
+	case event := <-sender.events:
+		if event.EventType != protocol.EventTypeWorkflowChanged ||
+			event.RoomID != "room-1" ||
+			event.ConversationID != "conversation-1" ||
+			event.Data["workflow_id"] != "wf-1" ||
+			event.Data["run_id"] != "run-1" ||
+			event.Data["goal_id"] != "goal-1" ||
+			event.Data["goal_task_id"] != "goal-task-1" ||
+			event.Data["status"] != "running" {
+			t.Fatalf("workflow event = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("workflow_changed event was not broadcast")
+	}
+}
+
+type fakeAppEventSender struct {
+	key    string
+	closed bool
+	events chan protocol.EventMessage
+}
+
+func (s *fakeAppEventSender) Key() string    { return s.key }
+func (s *fakeAppEventSender) IsClosed() bool { return s.closed }
+func (s *fakeAppEventSender) SendEvent(_ context.Context, event protocol.EventMessage) error {
+	s.events <- event
+	return nil
+}

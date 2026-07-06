@@ -6,6 +6,7 @@ import {
   FolderTree,
   History,
   Info,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 
@@ -128,6 +129,7 @@ const GroupConversationHeaderView = memo(({
   }[] = [
     { key: "history", label: t("room.history"), icon: History, anchor: CONVERSATION_TOUR_ANCHORS.tab_history },
     { key: "workspace", label: t("room.workspace"), icon: FolderTree, anchor: CONVERSATION_TOUR_ANCHORS.tab_workspace },
+    { key: "workflows", label: t("room.workflows"), icon: Workflow },
     { key: "about", label: t("room.about"), icon: Info, anchor: CONVERSATION_TOUR_ANCHORS.tab_about },
   ];
 

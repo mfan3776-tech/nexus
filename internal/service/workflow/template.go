@@ -1,0 +1,104 @@
+package workflow
+
+import (
+	"fmt"
+	"strings"
+)
+
+// DefaultScript 生成可保存的 JavaScript workflow 模板。
+func DefaultScript(name string, description string) string {
+	name = strings.TrimSpace(name)
+	description = strings.TrimSpace(description)
+	if description == "" {
+		description = "Coordinate a reusable multi-agent workflow."
+	}
+	return fmt.Sprintf(`export const meta = {
+  name: %q,
+  description: %q,
+  whenToUse: "Use when a Room needs a reusable long-running workflow that can fan out subagents, resume after node results, and synthesize evidence back into the Room Goal.",
+  phases: [
+    { title: "Discovery", detail: "Clarify the objective, constraints, DAG nodes, and evidence requirements." },
+    { title: "Parallel work", detail: "Fan out independent tasks to Room members or subagents." },
+    { title: "Synthesis", detail: "Merge node outputs back into the Room Goal and decide the next action." },
+  ],
+  resumable: true,
+  maxRetries: 2,
+  concurrency: 4,
+};
+
+const objective = (typeof args === "string" && args.trim()) || input.prompt || input.objective || meta.description;
+const workflowContext = globalThis.workflow ?? {};
+const runContext = globalThis.run ?? {};
+const nodeRuns = globalThis.nodeRuns ?? globalThis.node_runs ?? [];
+const nodeRunByKey = Object.fromEntries(nodeRuns.map(node => [node.node_key ?? node.label, node]));
+
+function workflowMetadata(label) {
+  const nodeRun = nodeRunByKey[label] ?? {};
+  return {
+    workflow_id: workflowContext.workflow_id ?? workflowContext.id,
+    run_id: runContext.run_id ?? runContext.id,
+    goal_id: runContext.goal_id,
+    goal_task_id: runContext.goal_task_id,
+    node_key: label,
+    node_run_id: nodeRun.node_run_id ?? nodeRun.id,
+  };
+}
+
+const discovery = await agent(
+  "Clarify the workflow objective, constraints, DAG nodes, and required evidence.\n\n" +
+    "Objective:\n" + objective,
+  {
+    label: "discovery",
+    checkpoint: "discovery",
+    metadata: workflowMetadata("discovery"),
+    retry: { maxAttempts: meta.maxRetries },
+  },
+);
+
+const tasks = discovery.tasks ?? [
+  {
+    label: "parallel-work",
+    prompt: "Execute the workflow objective and preserve evidence: " + objective,
+  },
+];
+
+const work = await pipeline(tasks, task =>
+  agent(task.prompt ?? String(task), {
+    label: task.label ?? "workflow-node",
+    checkpoint: "node:" + (task.label ?? "workflow-node"),
+    metadata: workflowMetadata(task.label ?? "workflow-node"),
+    retry: { maxAttempts: meta.maxRetries },
+  }),
+  {
+    concurrency: meta.concurrency,
+    failFast: false,
+  }
+);
+
+const failed = work.filter?.(item => item?.status === "failed") ?? [];
+if (failed.length > 0) {
+  return {
+    status: "needs_retry",
+    summary: "Some workflow nodes failed. Retry only the failed node attempts.",
+    failed,
+    discovery,
+    work,
+  };
+}
+
+const synthesis = await agent("Synthesize node outputs into the Room goal with evidence and open questions.", {
+  label: "synthesis",
+  checkpoint: "synthesis",
+  metadata: workflowMetadata("synthesis"),
+  retry: { maxAttempts: meta.maxRetries },
+});
+
+return {
+  status: "succeeded",
+  summary: "Workflow finished. Review node outputs before merging back into the Room goal.",
+  discovery,
+  work,
+  synthesis,
+};
+`, name, description)
+}

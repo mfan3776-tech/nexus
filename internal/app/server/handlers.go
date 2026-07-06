@@ -18,6 +18,7 @@ import (
 	handlershared "github.com/nexus-research-lab/nexus/internal/handler/shared"
 	skillhandler "github.com/nexus-research-lab/nexus/internal/handler/skill"
 	handlerwebsocket "github.com/nexus-research-lab/nexus/internal/handler/websocket"
+	workflowhandler "github.com/nexus-research-lab/nexus/internal/handler/workflow"
 	workspacehandler "github.com/nexus-research-lab/nexus/internal/handler/workspace"
 )
 
@@ -36,6 +37,7 @@ type handlerSet struct {
 	launcher   *launcherhandler.Handlers
 	loop       *loophandler.Handlers
 	memory     *memoryhandler.Handlers
+	workflow   *workflowhandler.Handlers
 	workspace  *workspacehandler.Handlers
 	websocket  *handlerwebsocket.Handler
 }
@@ -83,6 +85,7 @@ func newHandlerSet(
 		launcher:   launcherhandler.New(api, services.Launcher),
 		loop:       loophandler.New(api, services.Loops),
 		memory:     memoryhandler.New(api, cfg, services.Core.Agent),
+		workflow:   workflowhandler.New(api, services.Workflow),
 		workspace:  workspacehandler.New(api, services.Workspace),
 		websocket:  websocketHandler,
 	}

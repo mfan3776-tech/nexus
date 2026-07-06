@@ -22,6 +22,7 @@ import { GroupThreadDetailPanel } from "../group/thread/group-thread-detail-pane
 import { useGroupThread } from "../group/thread/group-thread-state";
 import { useRoomThreadPanel } from "../group/chat/use-room-thread-panel-data";
 import { RoomWorkspaceView } from "../workspace/room-workspace-view";
+import { RoomWorkflowSurface } from "../workflows/room-workflow-surface";
 import { ConversationResizeHandle } from "@/features/conversation/shared/editor/conversation-resize-handle";
 import { RoomAgentAboutSurface } from "./room-agent-about-surface";
 import { RoomChatSurface } from "./room-chat-surface";
@@ -180,6 +181,7 @@ function RoomSurfaceLayoutInner({
   const is_wide_auxiliary_panel =
     active_surface_tab === "history" ||
     active_surface_tab === "workspace" ||
+    active_surface_tab === "workflows" ||
     active_surface_tab === "about";
   const [about_request, set_about_request] = useState<{
     agent_id: string | null;
@@ -300,6 +302,7 @@ function RoomSurfaceLayoutInner({
                 on_loading_change={on_loading_change}
                 on_open_agent_contact={handle_open_agent_contact}
                 on_open_workspace_file={handle_open_workspace_file}
+                on_open_workflows={() => handle_change_surface_tab("workflows")}
                 on_room_event={on_room_event}
                 on_todos_change={on_todos_change}
                 room_host_agent_id={room_host_agent_id}
@@ -348,6 +351,15 @@ function RoomSurfaceLayoutInner({
                     is_editor_open={is_editor_open}
                     room_members={room_members}
                     on_open_workspace_file={on_open_workspace_file}
+                  />
+                </div>
+
+                <div
+                  className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col", active_surface_tab !== "workflows" && "hidden")}>
+                  <RoomWorkflowSurface
+                    conversation_id={conversation_id}
+                    header_action={auxiliary_close_action}
+                    room_id={room_id}
                   />
                 </div>
 

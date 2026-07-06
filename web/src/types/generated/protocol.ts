@@ -21,6 +21,7 @@ export type EventType =
   | 'workspace_event'
   | 'directory_changed'
   | 'scheduled_task_changed'
+  | 'workflow_changed'
   | 'room_member_added'
   | 'room_member_removed'
   | 'room_deleted'

@@ -23,6 +23,7 @@ interface RoomChatSurfaceProps {
   on_loading_change: (is_loading: boolean) => void;
   on_open_agent_contact: (agent_id: string) => void;
   on_open_workspace_file: (path: string) => void;
+  on_open_workflows?: () => void;
   on_room_event?: (event_type: string, data: RoomEventPayload) => void;
   on_todos_change: (todos: TodoItem[]) => void;
   room_host_agent_id?: string | null;
@@ -43,6 +44,7 @@ export function RoomChatSurface({
   on_loading_change,
   on_open_agent_contact,
   on_open_workspace_file,
+  on_open_workflows,
   on_room_event,
   on_todos_change,
   room_host_agent_id,
@@ -82,6 +84,7 @@ export function RoomChatSurface({
           on_loading_change={on_loading_change}
           on_open_agent_contact={on_open_agent_contact}
           on_open_workspace_file={on_open_workspace_file}
+          on_open_workflows={on_open_workflows}
           on_room_event={on_room_event}
           on_todos_change={on_todos_change}
           room_host_agent_id={room_host_agent_id}

@@ -8,11 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added a Room Workflow workbench with persisted workflow definitions, node DAG metadata, composer slash-command launch, Room runtime dispatch, durable node attempts for resume/retry, run records, and a Claude-style orchestration panel.
+- Added workflow node attempt updates from Room subagent task events so workflow runs retain task ids, status transitions, outputs, errors, and audit events for resume/retry.
+- Added workflow node retry dispatch so failed, cancelled, or skipped node attempts can create a new durable attempt and rerun through Room.
+- Preserved workflow node identifiers on subagent task events so workflow runs can bind tasks to exact node attempts when the runtime provides `node_key` or `node_run_id`.
+- Included workflow node metadata contracts in Room dispatch instructions and default JS templates so subagent tasks can carry exact node identifiers.
+- Added a backend JS workflow runner that executes saved workflow scripts, captures `agent()` and checkpoint calls, dispatches each agent call as a node attempt, and creates dynamic node runs for script fan-out.
+- Added Claude-style workflow file discovery from `.claude/workflows`, `~/.claude/workflows`, and Claude plugin workflow directories, with synced slash commands and `args` support for workflow scripts.
+- Added Claude workflow script API compatibility for `log`, `phase`, `parallel`, multi-step `pipeline`, `budget.remaining`, and agent `phase`/`agentType`/`schema` dispatch metadata.
+- Added Claude workflow `whenToUse` and `phases` metadata preservation, phase display in the Room Workflow panel, and Goal metadata in the default JS template.
+- Added `/workflows` system slash-command handling in Room chat so the published command opens the Workflow orchestration panel instead of being sent as a normal agent message.
+- Added editing for database-backed Workflow definitions, including script/title/description/slash-command saves from the Room Workflow panel and a backend PATCH API.
+- Added resumable workflow script execution with stable agent call keys, cached node results, pending/yield semantics, and automatic JS resume after Room subagent task completion.
+- Added expandable Workflow run details that expose persisted node attempts, task ids, checkpoints, call keys, output summaries, errors, and the full event timeline for resume/retry inspection.
+- Preserved JS workflow agent call metadata in static DAG node inputs so node retries keep the original call key, checkpoint, phase, and resume contract.
+- Persisted JS agent retry policy on workflow node attempts and automatically retried failed node runs until `retry.maxAttempts` is reached.
+- Treated completed workflow task events with structured failed, cancelled, or skipped patch status as terminal node attempt states so the default JS template can expose retryable nodes.
+- Preserved structured failed node patches for JS resume decisions and mapped `needs_retry` script results to failed workflow runs.
+- Added live Room Workflow refresh with server-side `workflow_changed` WebSocket events and local mutation events so slash-command launches, retries, and JS resume progress are visible without manual refresh.
+- Added Room Goal binding for Workflow runs, including current-goal launch, subagent task metadata, dispatch instructions, live workflow events, and run-card visibility.
 - Added session-scoped Agent SDK provider cache JSONL diagnostics for `nxs` instead of defaulting the runtime diagnostics setting to stderr logs.
 - Added real background subagent task lifecycle support across SDK task events, Nexus indexing, and DM/Room task transcript UI.
 - Added a Background Tasks follow-up composer that queues messages to running subagents and refreshes the subagent transcript.
 
 ### Fixed
+- Aligned the default workflow template discovery agent label with its DAG node key so generated runs retain the discovery node run id for resume and retry.
+- Hid file-backed workflow definitions and slash commands after their source Claude workflow JS file is removed.
 - Fixed imported Skill updates when the cached `.nexus-skill.json` manifest is missing but the database still has the import metadata.
 - Fixed a flaky reciprocal Room public mention test by waiting for both mention rounds to finish before cleanup.
 - Fixed a Room `RunningSubagents` data race by making the post-round subagent wait flag atomic.

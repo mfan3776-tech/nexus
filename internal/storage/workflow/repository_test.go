@@ -1,0 +1,188 @@
+package workflow
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/config"
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+
+	_ "modernc.org/sqlite"
+)
+
+func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 3, 14, 0, 0, 0, time.UTC)
+	definition := protocol.WorkflowDefinition{
+		WorkflowID:     "wf-1",
+		OwnerUserID:    "owner-1",
+		Scope:          "room",
+		RoomID:         "room-1",
+		Name:           "room-audit",
+		Title:          "Room audit",
+		Description:    "Audit a room task",
+		CommandName:    "room-audit",
+		CommandEnabled: true,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         "export const meta = { name: 'room-audit' };",
+		Metadata:       map[string]any{"source": "test"},
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Nodes: []protocol.WorkflowNode{
+			{
+				NodeID:       "node-1",
+				WorkflowID:   "wf-1",
+				NodeKey:      "discover",
+				Title:        "Discover",
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				Position:     map[string]any{"x": 1},
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+			{
+				NodeID:       "node-2",
+				WorkflowID:   "wf-1",
+				NodeKey:      "synthesize",
+				Title:        "Synthesize",
+				ExecutorType: protocol.WorkflowExecutorTypeRoom,
+				DependsOn:    []string{"discover"},
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+		},
+	}
+
+	created, err := repository.CreateDefinition(ctx, definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.WorkflowID != definition.WorkflowID || len(created.Nodes) != 2 {
+		t.Fatalf("created workflow = %+v", created)
+	}
+	if created.Nodes[1].DependsOn[0] != "discover" {
+		t.Fatalf("depends_on = %+v, want discover", created.Nodes[1].DependsOn)
+	}
+
+	commands, err := repository.ListCommandDefinitions(ctx, "owner-1", "room-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 1 || commands[0].CommandName != "room-audit" {
+		t.Fatalf("commands = %+v", commands)
+	}
+
+	run := protocol.WorkflowRun{
+		RunID:          "run-1",
+		WorkflowID:     "wf-1",
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     "room:group:conversation-1",
+		Status:         protocol.WorkflowRunStatusQueued,
+		Input:          map[string]any{"trigger": "test"},
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   "event-1",
+		RunID:     "run-1",
+		EventType: "run_created",
+		Message:   "created",
+		Payload:   map[string]any{"workflow_id": "wf-1"},
+		CreatedAt: now,
+	}
+	nodeRuns := []protocol.WorkflowNodeRun{
+		{
+			NodeRunID:    "node-run-1",
+			RunID:        "run-1",
+			NodeID:       "node-1",
+			NodeKey:      "discover",
+			Attempt:      1,
+			Status:       protocol.WorkflowNodeRunStatusPending,
+			ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			Input:        map[string]any{"trigger": "test"},
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+	}
+	createdRun, err := repository.CreateRun(ctx, run, event, nodeRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if createdRun.RunID != "run-1" || len(createdRun.Events) != 1 || len(createdRun.NodeRuns) != 1 {
+		t.Fatalf("created run = %+v", createdRun)
+	}
+	startedAt := now.Add(time.Minute)
+	nodeRun, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		RunID:      "run-1",
+		TaskID:     "task-1",
+		SessionKey: "room:group:conversation-1",
+		Status:     protocol.WorkflowNodeRunStatusRunning,
+		Output:     map[string]any{"description": "Discover evidence"},
+		StartedAt:  &startedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "event-2",
+			RunID:     "run-1",
+			EventType: "node_task_running",
+			Message:   "running",
+			CreatedAt: startedAt,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodeRun == nil || nodeRun.TaskID != "task-1" || nodeRun.Status != protocol.WorkflowNodeRunStatusRunning {
+		t.Fatalf("node run after task update = %+v", nodeRun)
+	}
+
+	runs, err := repository.ListRuns(ctx, RunFilter{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].RunID != "run-1" || len(runs[0].NodeRuns) != 1 || len(runs[0].Events) != 2 {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if runs[0].NodeRuns[0].TaskID != "task-1" || runs[0].NodeRuns[0].Output["description"] != "Discover evidence" {
+		t.Fatalf("runs[0].NodeRuns = %+v", runs[0].NodeRuns)
+	}
+}
+
+func newTestRepository(t *testing.T) *Repository {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:workflow-repository-test?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00045_workflows.sql")
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00046_workflow_node_runs.sql")
+	return NewRepository(config.Config{DatabaseDriver: "sqlite"}, db)
+}
+
+func applyWorkflowMigrationFile(t *testing.T, db *sql.DB, path string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upSQL := strings.Split(string(body), "-- +goose Down")[0]
+	upSQL = strings.ReplaceAll(upSQL, "-- +goose Up", "")
+	for _, statement := range strings.Split(upSQL, ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec migration %s statement %q: %v", path, statement, err)
+		}
+	}
+}

@@ -9,6 +9,7 @@ func (s *Server) mountRoutes() {
 	s.mountAgentRoutes()
 	s.mountRoomRoutes()
 	s.mountCapabilityRoutes()
+	s.mountWorkflowRoutes()
 	s.mountGoalRoutes()
 	s.mountPlaceholderRoutes()
 	s.mountWebAppRoutes()
@@ -220,6 +221,19 @@ func (s *Server) mountCapabilityRoutes() {
 	s.router.Get(s.prefixPath("/automation/heartbeat/{agent_id}"), s.handlers.automation.HandleGetHeartbeat)
 	s.router.Put(s.prefixPath("/automation/heartbeat/{agent_id}"), s.handlers.automation.HandleUpdateHeartbeat)
 	s.router.Post(s.prefixPath("/automation/heartbeat/{agent_id}/wake"), s.handlers.automation.HandleWakeHeartbeat)
+}
+
+// mountWorkflowRoutes 挂载 Workflow 定义、命令与运行记录路由。
+func (s *Server) mountWorkflowRoutes() {
+	s.router.Get(s.prefixPath("/workflows"), s.handlers.workflow.HandleListDefinitions)
+	s.router.Post(s.prefixPath("/workflows"), s.handlers.workflow.HandleCreateDefinition)
+	s.router.Get(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleGetDefinition)
+	s.router.Patch(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleUpdateDefinition)
+	s.router.Post(s.prefixPath("/workflows/{workflow_id}/runs"), s.handlers.workflow.HandleCreateRun)
+	s.router.Get(s.prefixPath("/workflow-runs"), s.handlers.workflow.HandleListRuns)
+	s.router.Get(s.prefixPath("/workflow-runs/{run_id}"), s.handlers.workflow.HandleGetRun)
+	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/node-runs/{node_run_id}/retry"), s.handlers.workflow.HandleRetryNodeRun)
+	s.router.Get(s.prefixPath("/workflow-commands"), s.handlers.workflow.HandleListCommands)
 }
 
 // mountGoalRoutes 挂载 Goal 相关路由。

@@ -1,0 +1,311 @@
+const fs = require("fs");
+const crypto = require("crypto");
+const vm = require("vm");
+
+function normalize_script(script) {
+  return String(script || "")
+    .replace(/^\s*export\s+const\s+meta\s*=/m, "const meta =")
+    .replace(/^\s*export\s+default\s+/m, "return ");
+}
+
+function normalize_metadata(value) {
+  const result = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return result;
+  }
+  for (const [key, raw] of Object.entries(value)) {
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    result[String(key)] = String(raw);
+  }
+  return result;
+}
+
+function safe_json(value) {
+  try {
+    const encoded = JSON.stringify(value, (_key, raw) => {
+      if (typeof raw === "bigint") {
+        return raw.toString();
+      }
+      if (typeof raw === "function" || typeof raw === "symbol") {
+        return undefined;
+      }
+      return raw;
+    });
+    return encoded === undefined ? null : JSON.parse(encoded);
+  } catch (error) {
+    return { error: String(error && error.message ? error.message : error) };
+  }
+}
+
+function stable_value(value) {
+  if (Array.isArray(value)) {
+    return value.map(stable_value);
+  }
+  if (value && typeof value === "object") {
+    const result = {};
+    for (const key of Object.keys(value).sort()) {
+      result[key] = stable_value(value[key]);
+    }
+    return result;
+  }
+  return value;
+}
+
+function stable_json(value) {
+  return JSON.stringify(stable_value(value));
+}
+
+function metadata_for_call_key(metadata) {
+  const result = {};
+  for (const [key, value] of Object.entries(metadata || {})) {
+    if (key === "node_run_id") {
+      continue;
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+function workflow_agent_call_key(call) {
+  const payload = {
+    prompt: call.prompt,
+    label: call.label,
+    checkpoint: call.checkpoint,
+    agent_type: call.agent_type,
+    phase: call.phase,
+    schema: call.schema,
+    metadata: metadata_for_call_key(call.metadata),
+    retry: call.retry,
+  };
+  return "v2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+}
+
+function format_log_arg(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    return JSON.stringify(value);
+  } catch (_error) {
+    return String(value);
+  }
+}
+
+class WorkflowPending extends Error {
+  constructor() {
+    super("workflow pending agent calls");
+    this.workflowPending = true;
+  }
+}
+
+function is_workflow_pending(error) {
+  return Boolean(error && error.workflowPending);
+}
+
+function pending_agent_result() {
+  const error = new WorkflowPending();
+  return {
+    then(on_fulfilled, on_rejected) {
+      return Promise.reject(error).then(on_fulfilled, on_rejected);
+    },
+    catch() {
+      return Promise.reject(error);
+    },
+    finally(on_finally) {
+      return Promise.reject(error).finally(on_finally);
+    },
+  };
+}
+
+async function main() {
+  const request = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+  const agent_calls = [];
+  const agent_call_keys = new Set();
+  const checkpoints = [];
+  const logs = [];
+  const completed_agent_results = request.completed_agent_results || {};
+
+  const console_api = {};
+  for (const level of ["log", "info", "warn", "error"]) {
+    console_api[level] = (...args) => {
+      logs.push({
+        level,
+        message: args.map(format_log_arg).join(" "),
+      });
+    };
+  }
+
+  function agent(prompt, options = {}) {
+    const metadata = normalize_metadata(options.metadata);
+    const label = String(options.label || metadata.node_key || options.checkpoint || "agent");
+    const checkpoint = options.checkpoint === undefined ? "" : String(options.checkpoint);
+    const call = {
+      prompt: String(prompt ?? ""),
+      label,
+      checkpoint,
+      agent_type: String(options.agentType || options.agent_type || ""),
+      phase: String(options.phase || ""),
+      schema: safe_json(options.schema ?? null),
+      metadata,
+      retry: safe_json(options.retry ?? null),
+    };
+    call.key = workflow_agent_call_key(call);
+    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
+      return Promise.resolve(completed_agent_results[call.key]);
+    }
+    if (!agent_call_keys.has(call.key)) {
+      agent_calls.push(call);
+      agent_call_keys.add(call.key);
+    }
+    return pending_agent_result();
+  }
+
+  async function parallel(tasks, options = {}) {
+    const values = Array.isArray(tasks) ? tasks : [];
+    const rawConcurrency = Number(options.concurrency || options.maxConcurrency || 16);
+    const concurrency = Math.max(1, Math.min(Number.isFinite(rawConcurrency) ? rawConcurrency : 16, 16));
+    const results = new Array(values.length);
+    let next = 0;
+    let pending = false;
+    async function worker() {
+      for (;;) {
+        const index = next;
+        next += 1;
+        if (index >= values.length) {
+          return;
+        }
+        const task = values[index];
+        try {
+          results[index] = typeof task === "function" ? await task() : await task;
+        } catch (error) {
+          if (is_workflow_pending(error)) {
+            pending = true;
+            continue;
+          }
+          throw error;
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, values.length) }, worker));
+    if (pending) {
+      throw new WorkflowPending();
+    }
+    return results;
+  }
+
+  async function pipeline(items, ...steps) {
+    let options = {};
+    if (steps.length > 0) {
+      const last = steps[steps.length - 1];
+      if (last && typeof last === "object" && !Array.isArray(last)) {
+        options = last;
+        steps = steps.slice(0, -1);
+      }
+    }
+    let current = Array.isArray(items) ? items : [];
+    let originals = current.slice();
+    for (const step of steps) {
+      if (typeof step !== "function") {
+        continue;
+      }
+      const mapped = await parallel(
+        current
+          .map((item, index) => ({ item, original: originals[index] ?? item, index }))
+          .filter(entry => entry.item !== null && entry.item !== undefined)
+          .map(entry => () => step(entry.item, entry.original, entry.index)),
+        options,
+      );
+      current = mapped.flat().filter(item => item !== null && item !== undefined);
+      originals = current.slice();
+    }
+    return current;
+  }
+
+  async function checkpoint(name, data = {}) {
+    const item = {
+      name: String(name ?? ""),
+      data: safe_json(data),
+    };
+    checkpoints.push(item);
+    return data;
+  }
+
+  function log(message) {
+    console_api.log(message);
+  }
+
+  function phase(name) {
+    checkpoints.push({
+      name: String(name ?? ""),
+      data: { type: "phase" },
+    });
+  }
+
+  const context = {
+    input: request.input || {},
+    args: request.args ?? "",
+    workflow: request.workflow || {},
+    run: request.run || {},
+    nodeRuns: request.node_runs || [],
+    node_runs: request.node_runs || [],
+    agent,
+    parallel,
+    pipeline,
+    checkpoint,
+    log,
+    phase,
+    budget: {
+      total: 0,
+      remaining: () => Number.MAX_SAFE_INTEGER,
+    },
+    URL,
+    console: console_api,
+  };
+  context.globalThis = context;
+  context.global = context;
+
+  const script = normalize_script(request.script);
+  const wrapped = `(async () => {\n${script}\n})()`;
+  const sandbox = vm.createContext(context, {
+    codeGeneration: {
+      strings: false,
+      wasm: false,
+    },
+  });
+  let value;
+  let pending = false;
+  try {
+    value = await vm.runInContext(wrapped, sandbox, {
+      timeout: Number(request.timeout_ms || 1000),
+      displayErrors: true,
+    });
+  } catch (error) {
+    if (!is_workflow_pending(error)) {
+      throw error;
+    }
+    pending = true;
+  }
+
+  process.stdout.write(
+    JSON.stringify({
+      ok: true,
+      pending,
+      value: safe_json(value),
+      agent_calls: safe_json(agent_calls),
+      checkpoints: safe_json(checkpoints),
+      logs: safe_json(logs),
+    }),
+  );
+}
+
+main().catch((error) => {
+  process.stdout.write(
+    JSON.stringify({
+      ok: false,
+      error: String(error && error.stack ? error.stack : error),
+    }),
+  );
+  process.exitCode = 1;
+});

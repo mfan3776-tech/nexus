@@ -32,6 +32,7 @@ const (
 	EventTypeWorkspaceEvent              EventType = "workspace_event"
 	EventTypeDirectoryChanged            EventType = "directory_changed"
 	EventTypeScheduledTaskChanged        EventType = "scheduled_task_changed"
+	EventTypeWorkflowChanged             EventType = "workflow_changed"
 	EventTypeRoomMemberAdded             EventType = "room_member_added"
 	EventTypeRoomMemberRemoved           EventType = "room_member_removed"
 	EventTypeRoomDeleted                 EventType = "room_deleted"

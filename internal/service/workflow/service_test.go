@@ -1,0 +1,1551 @@
+package workflow
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/config"
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
+
+	_ "modernc.org/sqlite"
+)
+
+func TestUpdateDefinitionSavesReusableWorkflow(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 14, 0, 0, 0, time.UTC)
+	}
+	ids := []string{"wf-update", "node-a"}
+	service.idFactory = func(string) string {
+		if len(ids) == 0 {
+			t.Fatal("unexpected id request")
+		}
+		value := ids[0]
+		ids = ids[1:]
+		return value
+	}
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
+
+	created, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "editable-flow",
+		Title:       "Editable flow",
+		Script:      "return { status: 'succeeded' }",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "a", Title: "A", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	title := "Edited flow"
+	description := "Runs an edited reusable JS workflow"
+	commandName := "edited-flow"
+	script := "return { status: 'succeeded', summary: 'edited' }"
+	updated, err := service.UpdateDefinition(ctx, created.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Title:       &title,
+		Description: &description,
+		CommandName: &commandName,
+		Script:      &script,
+		Metadata:    map[string]any{"origin": "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != title ||
+		updated.Description != description ||
+		updated.CommandName != commandName ||
+		updated.Script != script ||
+		workflowString(updated.Metadata["origin"]) != "test" ||
+		len(updated.Nodes) != 1 {
+		t.Fatalf("updated definition = %+v", updated)
+	}
+	if counts := notifier.actionCounts(); counts["definition_updated"] != 1 {
+		t.Fatalf("workflow change notifications = %+v", notifier.events)
+	}
+}
+
+func TestCreateRunDispatchesToRoomHost(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 15, 0, 0, 0, time.UTC)
+	}
+	ids := []string{"wf-test", "node-test", "wfr-test", "wfe-created", "wfnr-test", "workflow-round-test", "wfe-dispatched", "wfe-node-running", "wfe-node-succeeded"}
+	service.idFactory = func(string) string {
+		if len(ids) == 0 {
+			t.Fatal("unexpected id request")
+		}
+		value := ids[0]
+		ids = ids[1:]
+		return value
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{
+				ID:          "room-1",
+				HostAgentID: "agent-host",
+			},
+			Members: []protocol.MemberRecord{
+				{
+					MemberType:    protocol.MemberTypeAgent,
+					MemberAgentID: "agent-host",
+				},
+				{
+					MemberType:    protocol.MemberTypeAgent,
+					MemberAgentID: "agent-worker",
+				},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Prompt: "audit\n" + workflowString(run.Input["prompt"]),
+				Label:  "audit",
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "room-audit",
+		Title:       "Room audit",
+		Script:      "return await agent('audit');",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{
+				NodeKey:      "audit",
+				Title:        "Audit",
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
+		GoalTaskID:     "goal-task-1",
+		Input:          map[string]any{"prompt": "check release notes", "trigger": "slash_command"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusRunning {
+		t.Fatalf("run status = %s, want running", run.Status)
+	}
+	if run.SessionKey != protocol.BuildRoomSharedSessionKey("conversation-1") {
+		t.Fatalf("session key = %q", run.SessionKey)
+	}
+	if run.GoalID != "goal-1" || run.GoalTaskID != "goal-task-1" {
+		t.Fatalf("run goal binding = %q / %q", run.GoalID, run.GoalTaskID)
+	}
+	if len(run.Events) != 2 || run.Events[1].EventType != "node_dispatch_started" {
+		t.Fatalf("run events = %+v", run.Events)
+	}
+	if len(run.NodeRuns) != 1 ||
+		run.NodeRuns[0].NodeRunID != "wfnr-test" ||
+		run.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning {
+		t.Fatalf("node runs = %+v", run.NodeRuns)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	request := room.requests[0]
+	if len(request.TargetAgentIDs) != 1 || request.TargetAgentIDs[0] != "agent-host" {
+		t.Fatalf("target agent ids = %+v", request.TargetAgentIDs)
+	}
+	if request.InputOptions.Purpose != "workflow_node" ||
+		request.InputOptions.Metadata["node_run_id"] != "wfnr-test" ||
+		request.InputOptions.Metadata["goal_id"] != "goal-1" ||
+		request.InputOptions.Metadata["goal_task_id"] != "goal-task-1" ||
+		!request.InputOptions.Synthetic {
+		t.Fatalf("input options = %+v", request.InputOptions)
+	}
+	if !strings.Contains(request.Content, "Run ID: wfr-test") ||
+		!strings.Contains(request.Content, "Goal ID: goal-1") ||
+		!strings.Contains(request.Content, `"goal_id": "goal-1"`) ||
+		!strings.Contains(request.Content, "check release notes") ||
+		!strings.Contains(request.Content, "Workflow node prompt") ||
+		!strings.Contains(request.Content, `"node_run_id": "wfnr-test"`) {
+		t.Fatalf("content = %q", request.Content)
+	}
+	if request.EventObserver == nil {
+		t.Fatal("workflow room request should install event observer")
+	}
+
+	request.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"message_id": "system_task_started_workflow-round-test_task-1",
+			"metadata": map[string]any{
+				"subtype":         "task_started",
+				"task_id":         "task-1",
+				"agent_id":        "agent-worker",
+				"agent_type":      "general-purpose",
+				"description":     "Audit release notes",
+				"goal_id":         "goal-1",
+				"goal_task_id":    "goal-task-1",
+				"transcript_path": "/tmp/task-1.json",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 15, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedRun.NodeRuns) != 1 ||
+		updatedRun.NodeRuns[0].TaskID != "task-1" ||
+		updatedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning ||
+		updatedRun.NodeRuns[0].Output["description"] != "Audit release notes" ||
+		updatedRun.NodeRuns[0].Output["goal_id"] != "goal-1" {
+		t.Fatalf("node run after task_started = %+v", updatedRun.NodeRuns)
+	}
+
+	request.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"message_id": "system_task_updated_workflow-round-test_task-1_completed",
+			"content":    "任务已完成",
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-1",
+				"status":  "completed",
+				"patch":   map[string]any{"summary": "release notes checked"},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 15, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+	updatedRun, err = service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusSucceeded || updatedRun.NodeRuns[0].FinishedAt == nil {
+		t.Fatalf("node run after task_updated = %+v", updatedRun.NodeRuns[0])
+	}
+	if len(updatedRun.Events) != 4 || updatedRun.Events[3].EventType != "node_task_succeeded" {
+		t.Fatalf("workflow events = %+v", updatedRun.Events)
+	}
+}
+
+func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 16, 0, 0, 0, time.UTC)
+	}
+	ids := []string{
+		"wf-retry",
+		"node-retry",
+		"wfr-retry",
+		"wfe-created",
+		"wfnr-original",
+		"workflow-round-original",
+		"wfe-dispatched",
+		"wfe-node-running",
+		"wfe-node-failed",
+		"wfnr-retry",
+		"wfe-retry-queued",
+		"workflow-round-retry",
+		"wfe-retry-dispatched",
+		"wfe-retry-node-running",
+	}
+	service.idFactory = func(string) string {
+		if len(ids) == 0 {
+			t.Fatal("unexpected id request")
+		}
+		value := ids[0]
+		ids = ids[1:]
+		return value
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:        "v2:audit",
+				Prompt:     "audit",
+				Label:      "audit",
+				Checkpoint: "node:audit",
+				Phase:      "Audit",
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "retry-flow",
+		Title:       "Retry flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{
+				NodeKey:      "audit",
+				Title:        "Audit",
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalRequest := room.requests[0]
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-original",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"content": "runtime interrupted",
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-original",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+	failedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed {
+		t.Fatalf("node run before retry = %+v", failedRun.NodeRuns[0])
+	}
+	if workflowNodeRunCallKey(failedRun.NodeRuns[0]) != "v2:audit" ||
+		workflowString(failedRun.NodeRuns[0].Input["checkpoint"]) != "node:audit" ||
+		workflowString(failedRun.NodeRuns[0].Input["phase"]) != "Audit" {
+		t.Fatalf("node run input before retry = %+v", failedRun.NodeRuns[0].Input)
+	}
+
+	retriedRun, err := service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "retry from test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests = %d, want 2", len(room.requests))
+	}
+	retryRequest := room.requests[1]
+	if retryRequest.InputOptions.Purpose != "workflow_node_retry" ||
+		retryRequest.InputOptions.Metadata["node_run_id"] != "wfnr-retry" ||
+		retryRequest.InputOptions.Metadata["workflow_call_key"] != "v2:audit" ||
+		retryRequest.InputOptions.Metadata["workflow_checkpoint"] != "node:audit" ||
+		retryRequest.InputOptions.Metadata["workflow_phase"] != "Audit" {
+		t.Fatalf("retry input options = %+v", retryRequest.InputOptions)
+	}
+	if !strings.Contains(retryRequest.Content, "Retry this workflow node") ||
+		!strings.Contains(retryRequest.Content, "Attempt: 2") ||
+		!strings.Contains(retryRequest.Content, `"node_run_id": "wfnr-retry"`) ||
+		!strings.Contains(retryRequest.Content, `"workflow_call_key": "v2:audit"`) {
+		t.Fatalf("retry content = %q", retryRequest.Content)
+	}
+	if len(retriedRun.NodeRuns) != 2 || retriedRun.NodeRuns[1].NodeRunID != "wfnr-retry" ||
+		retriedRun.NodeRuns[1].Status != protocol.WorkflowNodeRunStatusRunning {
+		t.Fatalf("retried run node runs = %+v", retriedRun.NodeRuns)
+	}
+
+	retryRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-retry",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 3, 0, 0, time.UTC).UnixMilli(),
+	})
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedRun.NodeRuns) != 2 ||
+		updatedRun.NodeRuns[0].TaskID != "task-original" ||
+		updatedRun.NodeRuns[1].TaskID != "task-retry" ||
+		workflowNodeRunCallKey(updatedRun.NodeRuns[1]) != "v2:audit" {
+		t.Fatalf("node task binding after retry = %+v", updatedRun.NodeRuns)
+	}
+}
+
+func TestWorkflowRoomTaskCompletedWithFailedPatchMarksNodeFailed(t *testing.T) {
+	taskEvent, ok := workflowRoomTaskEventFromRoomEvent(protocol.EventMessage{
+		EventType: protocol.EventTypeMessage,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-1",
+				"status":  "completed",
+				"patch": map[string]any{
+					"status":  "failed",
+					"summary": "evidence missing",
+				},
+			},
+		},
+	}, time.Date(2026, 7, 3, 16, 20, 0, 0, time.UTC))
+	if !ok {
+		t.Fatal("task event was not parsed")
+	}
+	if taskEvent.Status != protocol.WorkflowNodeRunStatusFailed ||
+		taskEvent.Error != "evidence missing" {
+		t.Fatalf("task event = %+v", taskEvent)
+	}
+}
+
+func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 16, 25, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-auto-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:    "v2:auto-retry",
+				Prompt: "audit",
+				Label:  "audit",
+				Retry:  map[string]any{"maxAttempts": 2},
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "auto-retry-flow",
+		Title:       "Auto retry flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "audit", Title: "Audit", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	originalRequest := room.requests[0]
+	if retry, ok := workflowMap(run.NodeRuns[0].Input["retry"]); !ok || workflowRetryMaxAttempts(retry) != 2 {
+		t.Fatalf("node retry policy = %+v", run.NodeRuns[0].Input)
+	}
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-original",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 26, 0, 0, time.UTC).UnixMilli(),
+	})
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-original",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 27, 0, 0, time.UTC).UnixMilli(),
+	})
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after auto retry = %d, want 2", len(room.requests))
+	}
+	afterRetry, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRetry.NodeRuns) != 2 ||
+		afterRetry.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed ||
+		afterRetry.NodeRuns[1].Status != protocol.WorkflowNodeRunStatusRunning ||
+		afterRetry.NodeRuns[1].Attempt != 2 ||
+		workflowNodeRunCallKey(afterRetry.NodeRuns[1]) != "v2:auto-retry" {
+		t.Fatalf("run after auto retry = %+v", afterRetry.NodeRuns)
+	}
+
+	retryRequest := room.requests[1]
+	retryRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-retry",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 28, 0, 0, time.UTC).UnixMilli(),
+	})
+	retryRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-retry",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 29, 0, 0, time.UTC).UnixMilli(),
+	})
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after max attempts = %d, want 2", len(room.requests))
+	}
+}
+
+func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *testing.T) {
+	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-failed",
+				NodeKey:   "audit",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusFailed,
+				Input:     map[string]any{"call_key": "v2:audit"},
+				Output: map[string]any{
+					"patch": map[string]any{
+						"status":  "failed",
+						"summary": "evidence missing",
+					},
+				},
+			},
+		},
+	})
+	patch, ok := results["v2:audit"].(map[string]any)
+	if !ok ||
+		workflowString(patch["status"]) != "failed" ||
+		workflowString(patch["summary"]) != "evidence missing" {
+		t.Fatalf("completed agent results = %+v", results)
+	}
+
+	status, summary, errorMessage := workflowRunStatusFromScriptValue(map[string]any{
+		"status":  "needs_retry",
+		"summary": "Retry the failed node.",
+	})
+	if status != protocol.WorkflowRunStatusFailed ||
+		summary != "Retry the failed node." ||
+		errorMessage != "Retry the failed node." {
+		t.Fatalf("workflow status = %s summary=%q error=%q", status, summary, errorMessage)
+	}
+}
+
+func TestWorkflowRunResumesAfterRetriedNodeCompletionWithoutReturnedCallMetadata(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 16, 30, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		results := workflowCompletedAgentResults(run)
+		audit, auditDone := results["v2:audit"]
+		auditResult, _ := audit.(map[string]any)
+		if !auditDone || auditResult == nil || workflowString(auditResult["summary"]) == "" {
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:        "v2:audit",
+						Prompt:     "audit",
+						Label:      "audit",
+						Checkpoint: "node:audit",
+						Phase:      "Audit",
+						Metadata: map[string]string{
+							"node_key":    "audit",
+							"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+						},
+					},
+				},
+			}, nil
+		}
+		return workflowScriptResult{
+			Value: map[string]any{
+				"status":  "succeeded",
+				"summary": "audited " + workflowString(auditResult["summary"]),
+			},
+		}, nil
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "retry-resume-flow",
+		Title:       "Retry resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{
+				NodeKey:      "audit",
+				Title:        "Audit",
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	originalRequest := room.requests[0]
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-original",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 31, 0, 0, time.UTC).UnixMilli(),
+	})
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"content": "runtime interrupted",
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-original",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 32, 0, 0, time.UTC).UnixMilli(),
+	})
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after failed resume = %d, want 1", len(room.requests))
+	}
+	failedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed ||
+		workflowNodeRunCallKey(failedRun.NodeRuns[0]) != "v2:audit" {
+		t.Fatalf("failed node run = %+v", failedRun.NodeRuns[0])
+	}
+
+	if _, err := service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "resume after retry",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after retry = %d, want 2", len(room.requests))
+	}
+	retryRequest := room.requests[1]
+	retryRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-retry",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 33, 0, 0, time.UTC).UnixMilli(),
+	})
+	retryRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-retry",
+				"status":  "completed",
+				"patch":   map[string]any{"summary": "fixed"},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 16, 34, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedRun.Status != protocol.WorkflowRunStatusSucceeded ||
+		updatedRun.Summary != "audited fixed" ||
+		len(updatedRun.NodeRuns) != 2 ||
+		updatedRun.NodeRuns[1].Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		workflowNodeRunCallKey(updatedRun.NodeRuns[1]) != "v2:audit" {
+		t.Fatalf("updated run after retry resume = %+v", updatedRun)
+	}
+	if workflowString(updatedRun.NodeRuns[1].Output["workflow_call_key"]) != "" {
+		t.Fatalf("retry completion event unexpectedly supplied call metadata: %+v", updatedRun.NodeRuns[1].Output)
+	}
+	if counts := notifier.actionCounts(); counts["script_completed"] != 1 {
+		t.Fatalf("workflow change notifications = %+v", notifier.events)
+	}
+}
+
+func TestRoomTaskEventBindsWorkflowNodeByMetadata(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 17, 0, 0, 0, time.UTC)
+	}
+	ids := []string{
+		"wf-precise",
+		"node-first",
+		"node-second",
+		"wfr-precise",
+		"wfe-created",
+		"wfnr-first",
+		"wfnr-second",
+		"workflow-round-first",
+		"wfe-dispatch-first",
+		"workflow-round-second",
+		"wfe-dispatch-second",
+		"wfe-second",
+		"wfe-first",
+	}
+	service.idFactory = func(string) string {
+		if len(ids) == 0 {
+			t.Fatal("unexpected id request")
+		}
+		value := ids[0]
+		ids = ids[1:]
+		return value
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Prompt: "first",
+				Label:  "first",
+				Metadata: map[string]string{
+					"node_key":    "first",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "first"),
+				},
+			},
+			{
+				Prompt: "second",
+				Label:  "second",
+				Metadata: map[string]string{
+					"node_key":    "second",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "second"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "precise-flow",
+		Title:       "Precise flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "first", Title: "First", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+			{NodeKey: "second", Title: "Second", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests = %d, want 2", len(room.requests))
+	}
+	observer := service.observeRoomWorkflowEvent(*run)
+	observer(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype":  "task_started",
+				"task_id":  "task-second",
+				"node_key": "second",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 17, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	observer(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype":     "task_started",
+				"task_id":     "task-first",
+				"node_run_id": "wfnr-first",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 17, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeRunsByKey := map[string]protocol.WorkflowNodeRun{}
+	for _, nodeRun := range updatedRun.NodeRuns {
+		nodeRunsByKey[nodeRun.NodeKey] = nodeRun
+	}
+	if nodeRunsByKey["first"].TaskID != "task-first" || nodeRunsByKey["second"].TaskID != "task-second" {
+		t.Fatalf("node runs were not precisely bound: %+v", updatedRun.NodeRuns)
+	}
+	if nodeRunsByKey["second"].Output["node_key"] != "second" || nodeRunsByKey["first"].Output["node_run_id"] != "wfnr-first" {
+		t.Fatalf("workflow metadata was not retained in node outputs: %+v", updatedRun.NodeRuns)
+	}
+}
+
+func TestCreateRunCreatesDynamicNodeRunsForScriptFanout(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 18, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Prompt: "discover",
+				Label:  "discovery",
+				Metadata: map[string]string{
+					"node_key":    "discovery",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "discovery"),
+				},
+			},
+			{Prompt: "research evidence", Label: "research"},
+			{Prompt: "write summary", Label: "write"},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "fanout-flow",
+		Title:       "Fanout flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discovery", Title: "Discovery", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 3 {
+		t.Fatalf("room requests = %d, want 3", len(room.requests))
+	}
+	if len(run.NodeRuns) != 3 {
+		t.Fatalf("node runs = %+v", run.NodeRuns)
+	}
+	nodeRunsByKey := map[string]protocol.WorkflowNodeRun{}
+	for _, nodeRun := range run.NodeRuns {
+		nodeRunsByKey[nodeRun.NodeKey] = nodeRun
+		if nodeRun.Status != protocol.WorkflowNodeRunStatusRunning {
+			t.Fatalf("node run status = %+v", nodeRun)
+		}
+	}
+	for _, nodeKey := range []string{"discovery", "research", "write"} {
+		if nodeRunsByKey[nodeKey].NodeRunID == "" {
+			t.Fatalf("missing node run for %s: %+v", nodeKey, run.NodeRuns)
+		}
+	}
+	if room.requests[1].InputOptions.Metadata["node_key"] != "research" ||
+		room.requests[2].InputOptions.Metadata["node_key"] != "write" {
+		t.Fatalf("dynamic node metadata = %+v / %+v", room.requests[1].InputOptions.Metadata, room.requests[2].InputOptions.Metadata)
+	}
+}
+
+func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 18, 30, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		results := workflowCompletedAgentResults(run)
+		first, firstDone := results["v2:first"]
+		if !firstDone {
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:    "v2:first",
+						Prompt: "discover",
+						Label:  "discover",
+						Metadata: map[string]string{
+							"node_key":    "discover",
+							"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "discover"),
+						},
+					},
+				},
+			}, nil
+		}
+		firstResult, _ := first.(map[string]any)
+		if _, secondDone := results["v2:second"]; !secondDone {
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:    "v2:second",
+						Prompt: "write " + workflowString(firstResult["summary"]),
+						Label:  "write",
+					},
+				},
+			}, nil
+		}
+		return workflowScriptResult{
+			Value: map[string]any{
+				"status":  "succeeded",
+				"summary": "workflow done",
+			},
+		}, nil
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "resume-flow",
+		Title:       "Resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-resume",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	firstRequest := room.requests[0]
+	if firstRequest.InputOptions.Metadata["workflow_call_key"] != "v2:first" {
+		t.Fatalf("first metadata = %+v", firstRequest.InputOptions.Metadata)
+	}
+	firstRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"content": "discovery done",
+			"metadata": map[string]any{
+				"subtype":           "task_updated",
+				"task_id":           "task-discover",
+				"status":            "completed",
+				"workflow_call_key": "v2:first",
+				"patch":             map[string]any{"summary": "facts"},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 18, 31, 0, 0, time.UTC).UnixMilli(),
+	})
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after first completion = %d, want 2", len(room.requests))
+	}
+	secondRequest := room.requests[1]
+	if secondRequest.InputOptions.Metadata["workflow_call_key"] != "v2:second" ||
+		!strings.Contains(secondRequest.Content, "write facts") {
+		t.Fatalf("second request = %+v\n%s", secondRequest.InputOptions.Metadata, secondRequest.Content)
+	}
+	secondRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"content": "write done",
+			"metadata": map[string]any{
+				"subtype":           "task_updated",
+				"task_id":           "task-write",
+				"status":            "completed",
+				"workflow_call_key": "v2:second",
+				"patch":             map[string]any{"summary": "written"},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 3, 18, 32, 0, 0, time.UTC).UnixMilli(),
+	})
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedRun.Status != protocol.WorkflowRunStatusSucceeded || updatedRun.Summary != "workflow done" {
+		t.Fatalf("updated run = %+v", updatedRun)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after completion = %d, want 2", len(room.requests))
+	}
+	actions := notifier.actionCounts()
+	for _, action := range []string{
+		"definition_created",
+		"script_yielded",
+		"node_dispatch_started",
+		"node_task_succeeded",
+		"script_completed",
+	} {
+		if actions[action] == 0 {
+			t.Fatalf("missing workflow change action %q in %+v", action, notifier.events)
+		}
+	}
+	if notifier.events[len(notifier.events)-1].Status != protocol.WorkflowRunStatusSucceeded {
+		t.Fatalf("last workflow change = %+v", notifier.events[len(notifier.events)-1])
+	}
+	for _, event := range notifier.events {
+		if event.RunID != "" && event.GoalID != "goal-resume" {
+			t.Fatalf("workflow change lost goal binding = %+v", event)
+		}
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeYieldsAndResumesAgentCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-js",
+		Name:       "js-flow",
+		Title:      "JS flow",
+		Script: `export const meta = { name: "js-flow" };
+phase("Scope");
+log("starting");
+const first = await agent("discover " + args, {
+  label: "discovery",
+  metadata: { node_key: "discovery" },
+});
+const work = await parallel([
+  () => agent("write " + first.summary, { label: "write", phase: "Work", schema: { type: "object" }, metadata: { node_key: "write" } }),
+  () => agent("verify " + first.summary, { label: "verify", agentType: "worker", phase: "Work", metadata: { node_key: "verify" } }),
+], { concurrency: 2 });
+await checkpoint("done", { calls: work.length });
+return { status: "succeeded", summary: work.map(item => item.summary).join("|") };`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-js",
+		Input: map[string]any{
+			"args":   "release notes",
+			"prompt": "release notes",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 {
+		t.Fatalf("agent calls = %+v", result.AgentCalls)
+	}
+	firstKey := result.AgentCalls[0].Key
+	if firstKey == "" || result.AgentCalls[0].Prompt != "discover release notes" ||
+		result.AgentCalls[0].Metadata["node_key"] != "discovery" {
+		t.Fatalf("agent calls = %+v", result.AgentCalls)
+	}
+	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Scope" {
+		t.Fatalf("checkpoints = %+v", result.Checkpoints)
+	}
+	if len(result.Logs) != 1 || result.Logs[0].Message != "starting" {
+		t.Fatalf("logs = %+v", result.Logs)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-discovery",
+			NodeKey:   "discovery",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": firstKey},
+			Output:    map[string]any{"patch": map[string]any{"summary": "facts"}},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 2 {
+		t.Fatalf("resumed agent calls = %+v", result.AgentCalls)
+	}
+	secondKeys := map[string]string{}
+	for _, call := range result.AgentCalls {
+		secondKeys[call.Label] = call.Key
+	}
+	if result.AgentCalls[0].Prompt != "write facts" ||
+		result.AgentCalls[0].Phase != "Work" ||
+		result.AgentCalls[0].Schema["type"] != "object" ||
+		result.AgentCalls[1].Prompt != "verify facts" ||
+		result.AgentCalls[1].AgentType != "worker" {
+		t.Fatalf("resumed agent calls = %+v", result.AgentCalls)
+	}
+
+	run.NodeRuns = append(run.NodeRuns,
+		protocol.WorkflowNodeRun{
+			NodeRunID: "nr-write",
+			NodeKey:   "write",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": secondKeys["write"]},
+			Output:    map[string]any{"patch": map[string]any{"summary": "draft"}},
+		},
+		protocol.WorkflowNodeRun{
+			NodeRunID: "nr-verify",
+			NodeKey:   "verify",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": secondKeys["verify"]},
+			Output:    map[string]any{"patch": map[string]any{"summary": "checked"}},
+		},
+	)
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending || len(result.AgentCalls) != 0 || !ok || value["summary"] != "draft|checked" {
+		t.Fatalf("completed result = %+v", result)
+	}
+	if len(result.Checkpoints) != 2 || result.Checkpoints[1].Name != "done" {
+		t.Fatalf("completed checkpoints = %+v", result.Checkpoints)
+	}
+}
+
+func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-default",
+		Name:       "default-flow",
+		Title:      "Default flow",
+		Script:     DefaultScript("default-flow", "Default workflow"),
+	}
+	run := protocol.WorkflowRun{
+		RunID:      "run-default",
+		WorkflowID: "wf-default",
+		Input:      map[string]any{"prompt": "ship workflow parity"},
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "nr-discovery",
+				NodeKey:   "discovery",
+				Status:    protocol.WorkflowNodeRunStatusPending,
+			},
+		},
+	}
+
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 {
+		t.Fatalf("default script agent calls = %+v", result.AgentCalls)
+	}
+	call := result.AgentCalls[0]
+	if call.Label != "discovery" ||
+		call.Checkpoint != "discovery" ||
+		call.Metadata["node_key"] != "discovery" ||
+		call.Metadata["node_run_id"] != "nr-discovery" {
+		t.Fatalf("default discovery call = %+v", call)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeDoesNotLetUserCatchSwallowPending(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-catch",
+		Name:       "catch-flow",
+		Title:      "Catch flow",
+		Script: `const result = await agent("fetch source", { label: "fetch" }).catch(() => null);
+return { status: "succeeded", summary: result ? "done" : "swallowed" };`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-catch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 || result.AgentCalls[0].Label != "fetch" {
+		t.Fatalf("pending catch result = %+v", result)
+	}
+}
+
+func TestListCommandsSyncsClaudeWorkflowFiles(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 19, 0, 0, 0, time.UTC)
+	}
+	dir := t.TempDir()
+	script := `export const meta = {
+  name: 'deep-research',
+  description: 'Deep research harness',
+  whenToUse: 'Use for deep research',
+  phases: [{"title":"Scope","detail":"Clarify question"},{"title":"Search","detail":"Parallel search"}],
+}
+const question = (typeof args === "string" && args.trim()) || ""
+if (!question) throw new Error("question required")
+return await agent("research " + question, { label: "research" })
+`
+	if err := os.WriteFile(dir+"/deep-research.js", []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := dir + "/plugins/code-modernization/workflows"
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pluginScript := `export const meta = {
+  name: 'modernize-assess',
+  description: 'Portfolio modernization assessment',
+}
+return await agent("assess " + args, { label: "survey" })
+`
+	if err := os.WriteFile(pluginDir+"/portfolio-assess.js", []byte(pluginScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{dir, dir + "/plugins/*/workflows"})
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "deep-research" {
+			command = item
+			break
+		}
+	}
+	if command.WorkflowID == "" || command.Source != "workflow" || !command.Enabled {
+		t.Fatalf("workflow command = %+v", commands.Items)
+	}
+	var pluginCommand protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "modernize-assess" {
+			pluginCommand = item
+			break
+		}
+	}
+	if pluginCommand.WorkflowID == "" || pluginCommand.Source != "workflow" || !pluginCommand.Enabled {
+		t.Fatalf("plugin workflow command = %+v", commands.Items)
+	}
+	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definition.Name != "deep-research" ||
+		definition.Description != "Deep research harness" ||
+		workflowString(definition.Metadata["source"]) != "file" ||
+		workflowString(definition.Metadata["when_to_use"]) != "Use for deep research" ||
+		!strings.Contains(definition.Script, "typeof args") {
+		t.Fatalf("file definition = %+v", definition)
+	}
+	if phases, ok := definition.Metadata["phases"].([]any); !ok || len(phases) != 2 {
+		t.Fatalf("file definition phases = %+v", definition.Metadata["phases"])
+	}
+	replacement := "Edited file workflow"
+	_, err = service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Title:       &replacement,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("file workflow update error = %v", err)
+	}
+}
+
+func TestFileWorkflowDisappearsWhenSourceFileIsRemoved(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	dir := t.TempDir()
+	path := dir + "/gone-flow.js"
+	script := `export const meta = {
+  name: 'gone-flow',
+  description: 'Temporary workflow',
+}
+return { status: "succeeded" }
+`
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{dir})
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflowID string
+	for _, item := range commands.Items {
+		if item.CommandName == "gone-flow" {
+			workflowID = item.WorkflowID
+			break
+		}
+	}
+	if workflowID == "" {
+		t.Fatalf("expected file workflow command in %+v", commands.Items)
+	}
+
+	definitions, err := service.ListDefinitions(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDefinition := false
+	for _, item := range definitions.Items {
+		if item.WorkflowID == workflowID {
+			foundDefinition = true
+			break
+		}
+	}
+	if !foundDefinition {
+		t.Fatalf("expected file workflow definition in %+v", definitions.Items)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	commands, err = service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range commands.Items {
+		if item.WorkflowID == workflowID || item.CommandName == "gone-flow" {
+			t.Fatalf("removed file workflow command still visible: %+v", item)
+		}
+	}
+
+	definitions, err = service.ListDefinitions(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range definitions.Items {
+		if item.WorkflowID == workflowID {
+			t.Fatalf("removed file workflow definition still visible: %+v", item)
+		}
+	}
+
+	_, err = service.GetDefinition(ctx, "owner-1", workflowID)
+	if !errors.Is(err, ErrDefinitionNotFound) {
+		t.Fatalf("removed file workflow get error = %v", err)
+	}
+}
+
+type fakeWorkflowRoomRunner struct {
+	contextValue *protocol.ConversationContextAggregate
+	requests     []roomsvc.ChatRequest
+}
+
+func (f *fakeWorkflowRoomRunner) HandleChat(_ context.Context, request roomsvc.ChatRequest) error {
+	f.requests = append(f.requests, request)
+	return nil
+}
+
+func (f *fakeWorkflowRoomRunner) GetConversationContext(_ context.Context, _ string) (*protocol.ConversationContextAggregate, error) {
+	return f.contextValue, nil
+}
+
+type fakeWorkflowChangeNotifier struct {
+	events []protocol.WorkflowChangeEvent
+}
+
+func (f *fakeWorkflowChangeNotifier) NotifyWorkflowChanged(_ context.Context, event protocol.WorkflowChangeEvent) {
+	f.events = append(f.events, event)
+}
+
+func (f *fakeWorkflowChangeNotifier) actionCounts() map[string]int {
+	counts := map[string]int{}
+	for _, event := range f.events {
+		counts[event.Action]++
+	}
+	return counts
+}
+
+func newTestService(t *testing.T) *Service {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:workflow-service-test?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00045_workflows.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00046_workflow_node_runs.sql")
+	service := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
+	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
+		return workflowScriptResult{}, nil
+	}
+	return service
+}
+
+func setWorkflowScriptCalls(service *Service, builder func(protocol.WorkflowDefinition, protocol.WorkflowRun) []workflowScriptAgentCall) {
+	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		return workflowScriptResult{AgentCalls: builder(definition, run)}, nil
+	}
+}
+
+func applyWorkflowServiceMigrationFile(t *testing.T, db *sql.DB, path string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upSQL := strings.Split(string(body), "-- +goose Down")[0]
+	upSQL = strings.ReplaceAll(upSQL, "-- +goose Up", "")
+	for _, statement := range strings.Split(upSQL, ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec migration %s statement %q: %v", path, statement, err)
+		}
+	}
+}

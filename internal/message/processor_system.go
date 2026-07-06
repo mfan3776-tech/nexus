@@ -215,7 +215,7 @@ func (p *Processor) buildTaskNotificationMessage(taskID string, content string, 
 }
 
 func copyTaskEventMetadata(metadata map[string]any, additional map[string]any) {
-	for _, key := range []string{"agent_id", "agent_type", "description", "model", "name", "output_file", "parent_task_id", "team_name", "transcript_path"} {
+	for _, key := range []string{"agent_id", "agent_type", "description", "model", "name", "output_file", "parent_task_id", "team_name", "transcript_path", "workflow_id", "run_id", "node_key", "node_run_id", "goal_id", "goal_task_id", "workflow_call_key", "workflow_call_label", "workflow_checkpoint", "workflow_phase", "workflow_agent_type"} {
 		if value := normalizeString(additional[key]); value != "" {
 			metadata[key] = value
 		}

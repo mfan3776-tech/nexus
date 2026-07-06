@@ -1,0 +1,376 @@
+package workflow
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+// CreateRun 创建 workflow run、初始事件和节点执行尝试。
+func (r *Repository) CreateRun(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	event protocol.WorkflowEvent,
+	nodeRuns []protocol.WorkflowNodeRun,
+) (*protocol.WorkflowRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	query := fmt.Sprintf(`INSERT INTO workflow_runs (
+    run_id,
+    workflow_id,
+    owner_user_id,
+    room_id,
+    conversation_id,
+    session_key,
+    goal_id,
+    goal_task_id,
+    status,
+    input_json,
+    decision_json,
+    summary,
+    error,
+    started_at,
+    finished_at,
+    created_at,
+    updated_at
+) VALUES (%s)`, r.bindList(17))
+	if _, err = tx.ExecContext(
+		ctx,
+		query,
+		run.RunID,
+		run.WorkflowID,
+		run.OwnerUserID,
+		nullString(run.RoomID),
+		nullString(run.ConversationID),
+		nullString(run.SessionKey),
+		nullString(run.GoalID),
+		nullString(run.GoalTaskID),
+		run.Status,
+		marshalMap(run.Input),
+		marshalMap(run.Decision),
+		run.Summary,
+		run.Error,
+		nullableTime(run.StartedAt),
+		nullableTime(run.FinishedAt),
+		run.CreatedAt.UTC(),
+		run.UpdatedAt.UTC(),
+	); err != nil {
+		return nil, err
+	}
+	if err = r.insertEvent(ctx, tx, event); err != nil {
+		return nil, err
+	}
+	for _, nodeRun := range nodeRuns {
+		if err = r.insertNodeRun(ctx, tx, nodeRun); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r.GetRun(ctx, run.OwnerUserID, run.RunID)
+}
+
+// UpdateRunStatus 更新 workflow run 状态，并可同时追加一条事件。
+func (r *Repository) UpdateRunStatus(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	status protocol.WorkflowRunStatus,
+	summary string,
+	errorMessage string,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	updatedAt := time.Now().UTC()
+	query := `UPDATE workflow_runs SET
+    status = ` + r.bind(1) + `,
+    summary = ` + r.bind(2) + `,
+    error = ` + r.bind(3) + `,
+    started_at = COALESCE(` + r.bind(4) + `, started_at),
+    finished_at = COALESCE(` + r.bind(5) + `, finished_at),
+    updated_at = ` + r.bind(6) + `
+WHERE owner_user_id = ` + r.bind(7) + ` AND run_id = ` + r.bind(8)
+	if _, err = tx.ExecContext(
+		ctx,
+		query,
+		status,
+		summary,
+		errorMessage,
+		nullableTime(startedAt),
+		nullableTime(finishedAt),
+		updatedAt,
+		strings.TrimSpace(ownerUserID),
+		strings.TrimSpace(runID),
+	); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(event.EventID) != "" {
+		if err = r.insertEvent(ctx, tx, event); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r.GetRun(ctx, ownerUserID, runID)
+}
+
+// ListRuns 返回 workflow run 列表。
+func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol.WorkflowRun, error) {
+	filter.OwnerUserID = strings.TrimSpace(filter.OwnerUserID)
+	where := "owner_user_id = " + r.bind(1)
+	args := []any{filter.OwnerUserID}
+	nextBind := 2
+	if workflowID := strings.TrimSpace(filter.WorkflowID); workflowID != "" {
+		where += " AND workflow_id = " + r.bind(nextBind)
+		args = append(args, workflowID)
+		nextBind++
+	}
+	if roomID := strings.TrimSpace(filter.RoomID); roomID != "" {
+		where += " AND room_id = " + r.bind(nextBind)
+		args = append(args, roomID)
+		nextBind++
+	}
+	if conversationID := strings.TrimSpace(filter.ConversationID); conversationID != "" {
+		where += " AND conversation_id = " + r.bind(nextBind)
+		args = append(args, conversationID)
+		nextBind++
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	where += " ORDER BY created_at DESC, run_id ASC LIMIT " + r.bind(nextBind)
+	args = append(args, limit)
+
+	rows, err := r.db.QueryContext(ctx, runSelectQuery(where), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]protocol.WorkflowRun, 0)
+	for rows.Next() {
+		item, scanErr := scanRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		events, eventErr := r.ListEvents(ctx, item.RunID, 50)
+		if eventErr != nil {
+			return nil, eventErr
+		}
+		item.Events = events
+		nodeRuns, nodeRunErr := r.ListNodeRuns(ctx, item.RunID)
+		if nodeRunErr != nil {
+			return nil, nodeRunErr
+		}
+		item.NodeRuns = nodeRuns
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// GetRun 读取单个 workflow run。
+func (r *Repository) GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
+	row := r.db.QueryRowContext(
+		ctx,
+		runSelectQuery("owner_user_id = "+r.bind(1)+" AND run_id = "+r.bind(2)),
+		strings.TrimSpace(ownerUserID),
+		strings.TrimSpace(runID),
+	)
+	item, err := scanRun(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	events, err := r.ListEvents(ctx, item.RunID, 100)
+	if err != nil {
+		return nil, err
+	}
+	item.Events = events
+	nodeRuns, err := r.ListNodeRuns(ctx, item.RunID)
+	if err != nil {
+		return nil, err
+	}
+	item.NodeRuns = nodeRuns
+	artifacts, err := r.ListArtifacts(ctx, item.RunID)
+	if err != nil {
+		return nil, err
+	}
+	item.Artifacts = artifacts
+	return &item, nil
+}
+
+// ListNodeRuns 返回 workflow run 的节点执行尝试。
+func (r *Repository) ListNodeRuns(ctx context.Context, runID string) ([]protocol.WorkflowNodeRun, error) {
+	rows, err := r.db.QueryContext(
+		ctx,
+		nodeRunSelectQuery("run_id = "+r.bind(1)+" ORDER BY node_key ASC, attempt ASC"),
+		strings.TrimSpace(runID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]protocol.WorkflowNodeRun, 0)
+	for rows.Next() {
+		item, scanErr := scanNodeRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ListEvents 返回 workflow run 事件。
+func (r *Repository) ListEvents(ctx context.Context, runID string, limit int) ([]protocol.WorkflowEvent, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		eventSelectQuery("run_id = "+r.bind(1)+" ORDER BY created_at ASC, event_id ASC LIMIT "+r.bind(2)),
+		strings.TrimSpace(runID),
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]protocol.WorkflowEvent, 0)
+	for rows.Next() {
+		item, scanErr := scanEvent(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// ListArtifacts 返回 workflow run artifact。
+func (r *Repository) ListArtifacts(ctx context.Context, runID string) ([]protocol.WorkflowArtifact, error) {
+	rows, err := r.db.QueryContext(
+		ctx,
+		artifactSelectQuery("run_id = "+r.bind(1)+" ORDER BY created_at ASC, artifact_id ASC"),
+		strings.TrimSpace(runID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]protocol.WorkflowArtifact, 0)
+	for rows.Next() {
+		item, scanErr := scanArtifact(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (r *Repository) insertNodeRun(ctx context.Context, tx *sql.Tx, nodeRun protocol.WorkflowNodeRun) error {
+	query := fmt.Sprintf(`INSERT INTO workflow_node_runs (
+    node_run_id,
+    run_id,
+    node_id,
+    node_key,
+    attempt,
+    status,
+    executor_type,
+    executor_ref,
+    task_id,
+    session_key,
+    input_json,
+    output_json,
+    error,
+    started_at,
+    finished_at,
+    created_at,
+    updated_at
+) VALUES (%s)`, r.bindList(17))
+	_, err := tx.ExecContext(
+		ctx,
+		query,
+		nodeRun.NodeRunID,
+		nodeRun.RunID,
+		nullString(nodeRun.NodeID),
+		nodeRun.NodeKey,
+		nodeRun.Attempt,
+		nodeRun.Status,
+		nodeRun.ExecutorType,
+		nullString(nodeRun.ExecutorRef),
+		nullString(nodeRun.TaskID),
+		nullString(nodeRun.SessionKey),
+		marshalMap(nodeRun.Input),
+		marshalMap(nodeRun.Output),
+		nodeRun.Error,
+		nullableTime(nodeRun.StartedAt),
+		nullableTime(nodeRun.FinishedAt),
+		nodeRun.CreatedAt.UTC(),
+		nodeRun.UpdatedAt.UTC(),
+	)
+	return err
+}
+
+func (r *Repository) insertEvent(ctx context.Context, tx *sql.Tx, event protocol.WorkflowEvent) error {
+	query := fmt.Sprintf(`INSERT INTO workflow_events (
+    event_id,
+    run_id,
+    event_type,
+    node_id,
+    message,
+    payload_json,
+    created_at
+) VALUES (%s)`, r.bindList(7))
+	_, err := tx.ExecContext(
+		ctx,
+		query,
+		event.EventID,
+		event.RunID,
+		event.EventType,
+		nullString(event.NodeID),
+		event.Message,
+		marshalMap(event.Payload),
+		event.CreatedAt.UTC(),
+	)
+	return err
+}
