@@ -44,6 +44,7 @@ func (s *Service) notifyWorkflowRunChanged(ctx context.Context, action string, r
 		GoalID:         strings.TrimSpace(run.GoalID),
 		GoalTaskID:     strings.TrimSpace(run.GoalTaskID),
 		Status:         run.Status,
+		LatestPhase:    latestWorkflowRunPhase(run),
 	})
 }
 
@@ -65,4 +66,49 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		Status:         run.Status,
 		NodeStatus:     nodeRun.Status,
 	})
+}
+
+func latestWorkflowRunPhase(run protocol.WorkflowRun) string {
+	for index := len(run.Events) - 1; index >= 0; index-- {
+		event := run.Events[index]
+		if phase := latestWorkflowEventPhase(event.Payload); phase != "" {
+			return phase
+		}
+	}
+	return ""
+}
+
+func latestWorkflowEventPhase(payload map[string]any) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	switch phases := payload["phases"].(type) {
+	case []any:
+		for index := len(phases) - 1; index >= 0; index-- {
+			if phase := workflowString(phases[index]); phase != "" {
+				return phase
+			}
+		}
+	case []string:
+		for index := len(phases) - 1; index >= 0; index-- {
+			if phase := strings.TrimSpace(phases[index]); phase != "" {
+				return phase
+			}
+		}
+	}
+	checkpoints, ok := payload["checkpoints"].([]any)
+	if !ok {
+		return ""
+	}
+	for index := len(checkpoints) - 1; index >= 0; index-- {
+		checkpoint, _ := workflowMap(checkpoints[index])
+		data, _ := workflowMap(checkpoint["data"])
+		if workflowString(data["type"]) != "phase" {
+			continue
+		}
+		if phase := workflowString(checkpoint["name"]); phase != "" {
+			return phase
+		}
+	}
+	return ""
 }

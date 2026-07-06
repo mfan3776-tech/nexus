@@ -29,6 +29,7 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		GoalTaskID:     "goal-task-1",
 		Status:         protocol.WorkflowRunStatusRunning,
 		NodeStatus:     protocol.WorkflowNodeRunStatusRunning,
+		LatestPhase:    "Verify",
 	})
 
 	select {
@@ -42,6 +43,7 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["attempt"] != 2 ||
 			event.Data["goal_id"] != "goal-1" ||
 			event.Data["goal_task_id"] != "goal-task-1" ||
+			event.Data["latest_phase"] != "Verify" ||
 			event.Data["status"] != "running" {
 			t.Fatalf("workflow event = %+v", event)
 		}

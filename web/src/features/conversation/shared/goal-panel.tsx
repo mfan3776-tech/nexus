@@ -150,6 +150,10 @@ function workflowGoalEventContext(event: GoalEvent): string {
   if (nodeKey) {
     return attempt && attempt > 1 ? `${nodeKey} #${attempt}` : nodeKey;
   }
+  const latestPhase = goalEventPayloadString(event, "latest_phase");
+  if (latestPhase) {
+    return `phase ${latestPhase}`;
+  }
   const runID = goalEventPayloadString(event, "run_id");
   return runID ? `run ${shortGoalEventID(runID)}` : "workflow";
 }

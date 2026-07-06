@@ -93,6 +93,7 @@ func (h *Handler) BroadcastWorkflowChanged(ctx context.Context, event protocol.W
 		"goal_task_id":    strings.TrimSpace(event.GoalTaskID),
 		"status":          string(event.Status),
 		"node_status":     string(event.NodeStatus),
+		"latest_phase":    strings.TrimSpace(event.LatestPhase),
 	})
 	message.RoomID = strings.TrimSpace(event.RoomID)
 	message.ConversationID = strings.TrimSpace(event.ConversationID)

@@ -186,6 +186,7 @@ type WorkflowChangeEvent struct {
 	GoalTaskID     string                `json:"goal_task_id,omitempty"`
 	Status         WorkflowRunStatus     `json:"status,omitempty"`
 	NodeStatus     WorkflowNodeRunStatus `json:"node_status,omitempty"`
+	LatestPhase    string                `json:"latest_phase,omitempty"`
 }
 
 // CreateWorkflowDefinitionRequest 表示创建 workflow 定义的请求。

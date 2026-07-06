@@ -217,6 +217,7 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		GoalTaskID:     "goal-task-1",
 		Status:         protocol.WorkflowRunStatusRunning,
 		NodeStatus:     protocol.WorkflowNodeRunStatusSucceeded,
+		LatestPhase:    "Verify",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -232,6 +233,7 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["run_id"] != "run-1" ||
 		events[1].Payload["node_key"] != "verify" ||
 		events[1].Payload["attempt"] != 2 ||
+		events[1].Payload["latest_phase"] != "Verify" ||
 		events[1].Payload["node_status"] != string(protocol.WorkflowNodeRunStatusSucceeded) {
 		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
 	}

@@ -58,5 +58,8 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if event.NodeStatus != "" {
 		payload["node_status"] = string(event.NodeStatus)
 	}
+	if latestPhase := strings.TrimSpace(event.LatestPhase); latestPhase != "" {
+		payload["latest_phase"] = latestPhase
+	}
 	return payload
 }

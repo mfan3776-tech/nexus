@@ -2293,6 +2293,29 @@ func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID stri
 	return false
 }
 
+func TestLatestWorkflowRunPhaseUsesMostRecentScriptPhase(t *testing.T) {
+	run := protocol.WorkflowRun{
+		Events: []protocol.WorkflowEvent{
+			{
+				Payload: map[string]any{
+					"phases": []any{"Scope"},
+				},
+			},
+			{
+				Payload: map[string]any{
+					"checkpoints": []any{
+						map[string]any{"name": "Ignored", "data": map[string]any{}},
+						map[string]any{"name": "Verify", "data": map[string]any{"type": "phase"}},
+					},
+				},
+			},
+		},
+	}
+	if phase := latestWorkflowRunPhase(run); phase != "Verify" {
+		t.Fatalf("latest phase = %q", phase)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeYieldsAndResumesAgentCalls(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
