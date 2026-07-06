@@ -1575,6 +1575,13 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 	if updatedRun.Status != protocol.WorkflowRunStatusSucceeded || updatedRun.Summary != "workflow done" {
 		t.Fatalf("updated run = %+v", updatedRun)
 	}
+	if workflowRunEventCount(updatedRun.Events, "run_resumed") != 2 {
+		t.Fatalf("room task resume events = %+v", updatedRun.Events)
+	}
+	roomTaskResumeEvent, ok := workflowRunEventByType(updatedRun.Events, "run_resumed")
+	if !ok || roomTaskResumeEvent.Payload["source"] != "room_task_update" {
+		t.Fatalf("room task resume event = %+v", roomTaskResumeEvent)
+	}
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after completion = %d, want 2", len(room.requests))
 	}
@@ -2023,12 +2030,27 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 		!strings.Contains(secondRequest.Content, "write boot facts") {
 		t.Fatalf("startup resume request = %+v\n%s", secondRequest.InputOptions.Metadata, secondRequest.Content)
 	}
+	startupRun, err := service.GetRun(ctx, "owner-boot", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startupResumeEvent, ok := workflowRunEventByType(startupRun.Events, "run_resumed")
+	if !ok || startupResumeEvent.Payload["source"] != "startup_recovery" {
+		t.Fatalf("startup resume event = %+v", startupResumeEvent)
+	}
 
 	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after idempotent startup recovery = %d, want 2", len(room.requests))
+	}
+	afterIdempotentStartup, err := service.GetRun(ctx, "owner-boot", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunEventCount(afterIdempotentStartup.Events, "run_resumed") != 1 {
+		t.Fatalf("startup resume events after idempotent recovery = %+v", afterIdempotentStartup.Events)
 	}
 }
 
@@ -2111,6 +2133,14 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "stale:first" ||
 		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
 		t.Fatalf("startup recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	}
+	recoveredRun, err := service.GetRun(ctx, "owner-stale", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredResumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
+	if !ok || recoveredResumeEvent.Payload["source"] != "startup_recovery" {
+		t.Fatalf("recovered resume event = %+v", recoveredResumeEvent)
 	}
 }
 
