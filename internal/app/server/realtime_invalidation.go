@@ -39,6 +39,9 @@ func configureRealtimeInvalidation(
 		services.Workflow.SetChangeNotifier(workflowsvc.ChangeNotifierFunc(
 			func(ctx context.Context, event protocol.WorkflowChangeEvent) {
 				broadcaster.BroadcastWorkflowChanged(ctx, event)
+				if services.Goal != nil {
+					_ = services.Goal.RecordWorkflowEvent(ctx, event)
+				}
 			},
 		))
 	}

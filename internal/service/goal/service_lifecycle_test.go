@@ -189,6 +189,55 @@ func TestServiceBroadcastsGoalEvents(t *testing.T) {
 	}
 }
 
+func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
+	repo := newMemoryRepository()
+	service := NewService(config.Config{GoalEnabled: true}, repo)
+	service.nowFn = fixedClock()
+	service.idFactory = sequentialID()
+	broadcaster := &fakeGoalBroadcaster{}
+	service.SetEventBroadcaster(broadcaster)
+
+	created, err := service.Create(context.Background(), protocol.CreateGoalRequest{
+		SessionKey: "agent:nexus:ws:room:chat",
+		Objective:  "Track workflow progress",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordWorkflowEvent(context.Background(), protocol.WorkflowChangeEvent{
+		Action:         "node_task_succeeded",
+		WorkflowID:     "wf-1",
+		RunID:          "run-1",
+		NodeRunID:      "node-run-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         created.ID,
+		GoalTaskID:     "goal-task-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		NodeStatus:     protocol.WorkflowNodeRunStatusSucceeded,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := service.Events(context.Background(), created.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].EventType != "workflow_changed" {
+		t.Fatalf("goal events = %+v", events)
+	}
+	if events[1].Payload["workflow_id"] != "wf-1" ||
+		events[1].Payload["run_id"] != "run-1" ||
+		events[1].Payload["node_status"] != string(protocol.WorkflowNodeRunStatusSucceeded) {
+		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
+	}
+	if len(broadcaster.events) != 2 ||
+		broadcaster.events[1].EventType != protocol.EventTypeGoalProgress ||
+		broadcaster.events[1].Data["goal_event_type"] != "workflow_changed" {
+		t.Fatalf("broadcast events = %+v", broadcaster.events)
+	}
+}
+
 func TestServiceBroadcastsContinuationSuppressedEvent(t *testing.T) {
 	repo := newMemoryRepository()
 	service := NewService(config.Config{GoalEnabled: true}, repo)

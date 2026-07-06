@@ -1,0 +1,56 @@
+package goal
+
+import (
+	"context"
+	"strings"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+// RecordWorkflowEvent 把绑定到 Goal 的 workflow 进度写入 Goal 事件流。
+func (s *Service) RecordWorkflowEvent(ctx context.Context, event protocol.WorkflowChangeEvent) error {
+	if err := s.ensureEnabled(); err != nil {
+		return err
+	}
+	goalID := strings.TrimSpace(event.GoalID)
+	if goalID == "" {
+		return nil
+	}
+	item, err := s.repo.GetGoal(ctx, goalID)
+	if err != nil {
+		return err
+	}
+	if item == nil {
+		return nil
+	}
+	return s.appendEvent(ctx, *item, "workflow_changed", protocol.GoalUpdateSourceSystem, "", workflowGoalEventPayload(event))
+}
+
+func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any {
+	payload := map[string]any{
+		"action":      strings.TrimSpace(event.Action),
+		"workflow_id": strings.TrimSpace(event.WorkflowID),
+	}
+	if runID := strings.TrimSpace(event.RunID); runID != "" {
+		payload["run_id"] = runID
+	}
+	if nodeRunID := strings.TrimSpace(event.NodeRunID); nodeRunID != "" {
+		payload["node_run_id"] = nodeRunID
+	}
+	if roomID := strings.TrimSpace(event.RoomID); roomID != "" {
+		payload["room_id"] = roomID
+	}
+	if conversationID := strings.TrimSpace(event.ConversationID); conversationID != "" {
+		payload["conversation_id"] = conversationID
+	}
+	if goalTaskID := strings.TrimSpace(event.GoalTaskID); goalTaskID != "" {
+		payload["goal_task_id"] = goalTaskID
+	}
+	if event.Status != "" {
+		payload["status"] = string(event.Status)
+	}
+	if event.NodeStatus != "" {
+		payload["node_status"] = string(event.NodeStatus)
+	}
+	return payload
+}
