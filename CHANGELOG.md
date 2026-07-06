@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Persisted Workflow resume source and reason events so manual resumes, Room recovery scans, startup recovery, and task-driven continuation remain auditable in run details.
 - Prevented Workflow recovery scans from appending duplicate script-yield events when every pending node call is already tracked by an active Room task.
+- Restored paused Workflow runs to running when resumed while an existing node task is still active, without duplicating dispatches.
 - Preserved Workflow trigger and slash-command names in Workflow change events, Goal activity, and websocket broadcasts so model-started and user-started runs remain traceable.
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
 - Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.

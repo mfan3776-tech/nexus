@@ -90,7 +90,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	}
 	current := run
 	mayDispatch := workflowAgentCallsMayDispatch(current.NodeRuns, scriptResult.AgentCalls, options.RedispatchActiveCalls)
-	if options.ResumeEvent != nil && mayDispatch {
+	if options.ResumeEvent != nil && (mayDispatch || current.Status == protocol.WorkflowRunStatusPaused) {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
 		if err != nil {
 			return nil, err

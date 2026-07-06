@@ -2209,6 +2209,35 @@ func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
 	if paused.Status != protocol.WorkflowRunStatusPaused {
 		t.Fatalf("paused run = %+v", paused)
 	}
+	resumedActive, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "continue active task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumedActive.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 1 {
+		t.Fatalf("active resumed run = %+v requests=%d", resumedActive, len(room.requests))
+	}
+	activeResumeEvent, ok := workflowRunEventByType(resumedActive.Events, "run_resumed")
+	if !ok ||
+		activeResumeEvent.Payload["reason"] != "continue active task" ||
+		activeResumeEvent.Payload["source"] != "manual" {
+		t.Fatalf("active resume event = %+v", activeResumeEvent)
+	}
+	if workflowRunEventCount(resumedActive.Events, "script_yielded") != 1 {
+		t.Fatalf("script_yielded after active resume = %+v", resumedActive.Events)
+	}
+	paused, err = service.PauseRun(ctx, run.RunID, protocol.PauseWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "wait for review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != protocol.WorkflowRunStatusPaused {
+		t.Fatalf("paused run after active resume = %+v", paused)
+	}
 
 	finishedAt := time.Date(2026, 7, 4, 10, 1, 0, 0, time.UTC)
 	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
