@@ -8,7 +8,6 @@ import (
 
 	workflowmcpcontract "github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 type stubWorkflowMCPAppService struct{}
@@ -17,7 +16,7 @@ func (stubWorkflowMCPAppService) ListCommands(context.Context, string, string) (
 	return protocol.WorkflowCommandList{}, nil
 }
 
-func (stubWorkflowMCPAppService) ListRuns(context.Context, string, workflowstore.RunFilter) (protocol.WorkflowRunList, error) {
+func (stubWorkflowMCPAppService) ListRoomRuns(context.Context, string, string, string, int) (protocol.WorkflowRunList, error) {
 	return protocol.WorkflowRunList{}, nil
 }
 

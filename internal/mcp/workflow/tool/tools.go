@@ -11,7 +11,6 @@ import (
 	sdktool "github.com/nexus-research-lab/nexus/internal/mcp/sdktool"
 	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 var errWorkflowServiceMissing = errors.New("nexus_workflow service is not configured")
@@ -108,11 +107,7 @@ func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool
 			if err != nil {
 				return errorResult(err), nil
 			}
-			items, err := svc.ListRuns(scopedToolContext(ctx, sctx), ownerUserID, workflowstore.RunFilter{
-				RoomID:         roomID,
-				ConversationID: conversationID,
-				Limit:          workflowRunLimit(args),
-			})
+			items, err := svc.ListRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, workflowRunLimit(args))
 			if err != nil {
 				return errorResult(err), nil
 			}

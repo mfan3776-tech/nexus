@@ -9,7 +9,6 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
 	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 type stubWorkflowMCPService struct {
@@ -20,7 +19,9 @@ type stubWorkflowMCPService struct {
 	listOwnerUserID string
 	listRoomID      string
 	listAuthUserID  string
-	listRunFilter   workflowstore.RunFilter
+	listRunRoomID   string
+	listRunConvID   string
+	listRunLimit    int
 
 	createCommandName string
 	createRequest     protocol.CreateWorkflowRunRequest
@@ -44,9 +45,11 @@ func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID s
 	return s.commands, nil
 }
 
-func (s *stubWorkflowMCPService) ListRuns(_ context.Context, ownerUserID string, filter workflowstore.RunFilter) (protocol.WorkflowRunList, error) {
+func (s *stubWorkflowMCPService) ListRoomRuns(_ context.Context, ownerUserID string, roomID string, conversationID string, limit int) (protocol.WorkflowRunList, error) {
 	s.getOwnerUserID = ownerUserID
-	s.listRunFilter = filter
+	s.listRunRoomID = roomID
+	s.listRunConvID = conversationID
+	s.listRunLimit = limit
 	return s.runs, nil
 }
 
@@ -228,10 +231,10 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("list_workflow_runs 不应失败: %s", extractWorkflowText(t, result))
 	}
 	if svc.getOwnerUserID != "user-1" ||
-		svc.listRunFilter.RoomID != "room-1" ||
-		svc.listRunFilter.ConversationID != "conversation-1" ||
-		svc.listRunFilter.Limit != 50 {
-		t.Fatalf("run list scope/filter 不正确: owner=%s filter=%+v", svc.getOwnerUserID, svc.listRunFilter)
+		svc.listRunRoomID != "room-1" ||
+		svc.listRunConvID != "conversation-1" ||
+		svc.listRunLimit != 50 {
+		t.Fatalf("run list scope/filter 不正确: owner=%s room=%s conversation=%s limit=%d", svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunLimit)
 	}
 	var listPayload map[string]any
 	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &listPayload); err != nil {

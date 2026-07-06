@@ -265,6 +265,15 @@ func (s *Service) ListRuns(ctx context.Context, ownerUserID string, filter workf
 	return protocol.WorkflowRunList{Items: items}, nil
 }
 
+// ListRoomRuns 返回指定 Room conversation 下的 workflow runs。
+func (s *Service) ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, limit int) (protocol.WorkflowRunList, error) {
+	return s.ListRuns(ctx, ownerUserID, workflowstore.RunFilter{
+		RoomID:         strings.TrimSpace(roomID),
+		ConversationID: strings.TrimSpace(conversationID),
+		Limit:          limit,
+	})
+}
+
 // GetRun 返回单个 workflow run。
 func (s *Service) GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
 	if s == nil || s.repo == nil {
