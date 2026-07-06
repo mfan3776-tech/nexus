@@ -21,6 +21,12 @@ type roomRunner interface {
 
 type workflowDispatchOptions struct {
 	RedispatchActiveCalls bool
+	ResumeEvent           *workflowResumeEvent
+}
+
+type workflowResumeEvent struct {
+	Reason string
+	Source string
 }
 
 var workflowTargetRefKeys = []string{
@@ -52,13 +58,21 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 	}
 	scriptResult, err := executor(ctx, definition, *run)
 	if err != nil {
-		return s.recordRunScriptFailure(ctx, *run, err)
+		current, resumeErr := s.recordRunResumed(ctx, *run, dispatchOptions.ResumeEvent)
+		if resumeErr != nil {
+			return nil, resumeErr
+		}
+		return s.recordRunScriptFailure(ctx, *current, err)
 	}
 	if len(scriptResult.AgentCalls) == 0 {
-		if scriptResult.Pending {
-			return s.recordRunScriptYielded(ctx, definition, *run, scriptResult)
+		current, err := s.recordRunResumed(ctx, *run, dispatchOptions.ResumeEvent)
+		if err != nil {
+			return nil, err
 		}
-		return s.recordRunScriptCompleted(ctx, *run, scriptResult)
+		if scriptResult.Pending {
+			return s.recordRunScriptYielded(ctx, definition, *current, scriptResult)
+		}
+		return s.recordRunScriptCompleted(ctx, *current, scriptResult)
 	}
 	return s.dispatchWorkflowAgentCalls(ctx, definition, *run, scriptResult, dispatchOptions)
 }
@@ -75,6 +89,16 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		return s.recordRunDispatchFailure(ctx, run, err)
 	}
 	current := run
+	if options.ResumeEvent != nil && workflowAgentCallsMayDispatch(current.NodeRuns, scriptResult.AgentCalls, options.RedispatchActiveCalls) {
+		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
+		if err != nil {
+			return nil, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+		options.ResumeEvent = nil
+	}
 	if scriptResult.Pending || len(scriptResult.Checkpoints) > 0 || len(scriptResult.Logs) > 0 {
 		updatedRun, err := s.recordRunScriptYielded(ctx, definition, current, scriptResult)
 		if err != nil {
@@ -105,6 +129,16 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		if err != nil {
 			return s.recordRunDispatchFailure(ctx, current, err)
 		}
+		if options.ResumeEvent != nil {
+			updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
+			if err != nil {
+				return nil, err
+			}
+			if updatedRun != nil {
+				current = *updatedRun
+			}
+			options.ResumeEvent = nil
+		}
 		updatedRun, err := s.dispatchWorkflowNodeAgentCall(ctx, definition, current, selected, call, index, targetAgentIDs)
 		if err != nil {
 			return updatedRun, err
@@ -114,6 +148,21 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		}
 	}
 	return &current, nil
+}
+
+func workflowAgentCallsMayDispatch(nodeRuns []protocol.WorkflowNodeRun, calls []workflowScriptAgentCall, redispatchActiveCalls bool) bool {
+	usedNodeRuns := map[string]struct{}{}
+	for _, call := range calls {
+		selected, selectedTracked := workflowTrackedAgentCallNodeRun(nodeRuns, call.Key, usedNodeRuns)
+		if !selectedTracked {
+			return true
+		}
+		usedNodeRuns[selected.NodeRunID] = struct{}{}
+		if redispatchActiveCalls && workflowNodeRunStartupRedispatchable(selected) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) shouldDispatchRoomRun(run *protocol.WorkflowRun) bool {
@@ -416,6 +465,31 @@ func (s *Service) recordRunDispatched(ctx context.Context, definition protocol.W
 		CreatedAt: now,
 	}
 	return s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", "", &now, nil, event)
+}
+
+func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun, resume *workflowResumeEvent) (*protocol.WorkflowRun, error) {
+	if resume == nil {
+		return &run, nil
+	}
+	now := s.nowFn()
+	source := workflowFirstNonEmpty(strings.TrimSpace(resume.Source), "unknown")
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "run_resumed",
+		Message:   "Workflow run resumed.",
+		Payload: map[string]any{
+			"reason": strings.TrimSpace(resume.Reason),
+			"source": source,
+		},
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", nil, false, event)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "run_resumed", *updatedRun)
+		return updatedRun, err
+	}
+	return &run, err
 }
 
 func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {

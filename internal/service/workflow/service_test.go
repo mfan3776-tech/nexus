@@ -1811,7 +1811,10 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 		t.Fatalf("room requests before resume = %d, want 1", len(room.requests))
 	}
 
-	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{OwnerUserID: "owner-1"})
+	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "continue after checkpoint",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1826,12 +1829,25 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	if resumed == nil || len(resumed.NodeRuns) != 2 {
 		t.Fatalf("resumed run = %+v", resumed)
 	}
+	resumeEvent, ok := workflowRunEventByType(resumed.Events, "run_resumed")
+	if !ok ||
+		resumeEvent.Payload["reason"] != "continue after checkpoint" ||
+		resumeEvent.Payload["source"] != "manual" {
+		t.Fatalf("resume event = %+v", resumeEvent)
+	}
 
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{OwnerUserID: "owner-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after idempotent resume = %d, want 2", len(room.requests))
+	}
+	afterIdempotentResume, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunEventCount(afterIdempotentResume.Events, "run_resumed") != 1 {
+		t.Fatalf("resume events after idempotent resume = %+v", afterIdempotentResume.Events)
 	}
 
 	batchRun, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
@@ -1876,6 +1892,7 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
 		Limit:          30,
+		Reason:         "Room workflow surface recovery scan.",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1891,6 +1908,16 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	if !workflowRunListContainsNodeRunCount(activeRuns.Items, batchRun.RunID, 2) {
 		t.Fatalf("active resumed runs = %+v", activeRuns.Items)
 	}
+	batchResumed, err := service.GetRun(ctx, "owner-1", batchRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchResumeEvent, ok := workflowRunEventByType(batchResumed.Events, "run_resumed")
+	if !ok ||
+		batchResumeEvent.Payload["reason"] != "Room workflow surface recovery scan." ||
+		batchResumeEvent.Payload["source"] != "active_scan" {
+		t.Fatalf("batch resume event = %+v", batchResumeEvent)
+	}
 	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
 		OwnerUserID:    "owner-1",
 		RoomID:         "room-1",
@@ -1901,6 +1928,13 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 	if len(room.requests) != 4 {
 		t.Fatalf("room requests after idempotent active resume = %d, want 4", len(room.requests))
+	}
+	afterIdempotentActiveResume, err := service.GetRun(ctx, "owner-1", batchRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunEventCount(afterIdempotentActiveResume.Events, "run_resumed") != 1 {
+		t.Fatalf("batch resume events after idempotent active resume = %+v", afterIdempotentActiveResume.Events)
 	}
 }
 
@@ -2341,6 +2375,25 @@ func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID stri
 		}
 	}
 	return false
+}
+
+func workflowRunEventByType(events []protocol.WorkflowEvent, eventType string) (protocol.WorkflowEvent, bool) {
+	for _, event := range events {
+		if event.EventType == eventType {
+			return event, true
+		}
+	}
+	return protocol.WorkflowEvent{}, false
+}
+
+func workflowRunEventCount(events []protocol.WorkflowEvent, eventType string) int {
+	count := 0
+	for _, event := range events {
+		if event.EventType == eventType {
+			count++
+		}
+	}
+	return count
 }
 
 func TestLatestWorkflowRunPhaseUsesMostRecentScriptPhase(t *testing.T) {

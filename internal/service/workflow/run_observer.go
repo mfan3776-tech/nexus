@@ -82,7 +82,11 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 					return
 				}
 				if workflowNodeRunCallKey(*updatedNodeRun) != "" {
-					_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, false)
+					_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+						ResumeEvent: &workflowResumeEvent{
+							Source: "room_task_update",
+						},
+					})
 				}
 			}
 		}
