@@ -2802,6 +2802,9 @@ return await agent("assess " + args, { label: "survey" })
 	if command.WorkflowID == "" || command.Source != "workflow" || !command.Enabled {
 		t.Fatalf("workflow command = %+v", commands.Items)
 	}
+	if command.Description != "Use for deep research" {
+		t.Fatalf("workflow command description = %q", command.Description)
+	}
 	var pluginCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
 		if item.CommandName == "modernize-assess" {
@@ -2811,6 +2814,9 @@ return await agent("assess " + args, { label: "survey" })
 	}
 	if pluginCommand.WorkflowID == "" || pluginCommand.Source != "workflow" || !pluginCommand.Enabled {
 		t.Fatalf("plugin workflow command = %+v", commands.Items)
+	}
+	if pluginCommand.Description != "Portfolio modernization assessment" {
+		t.Fatalf("plugin workflow command description = %q", pluginCommand.Description)
 	}
 	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
 	if err != nil {

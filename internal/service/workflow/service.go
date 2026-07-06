@@ -435,13 +435,20 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 		items = append(items, protocol.WorkflowCommand{
 			CommandName: commandName,
 			Title:       definition.Title,
-			Description: definition.Description,
+			Description: workflowCommandDescription(definition),
 			Source:      "workflow",
 			WorkflowID:  definition.WorkflowID,
 			Enabled:     definition.CommandEnabled,
 		})
 	}
 	return protocol.WorkflowCommandList{Items: items}, nil
+}
+
+func workflowCommandDescription(definition protocol.WorkflowDefinition) string {
+	return workflowFirstNonEmpty(
+		workflowString(definition.Metadata["when_to_use"]),
+		definition.Description,
+	)
 }
 
 func (s *Service) definitionForCommand(ctx context.Context, ownerUserID string, roomID string, commandName string) (*protocol.WorkflowDefinition, error) {
