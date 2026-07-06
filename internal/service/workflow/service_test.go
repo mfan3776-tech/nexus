@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -2379,6 +2380,59 @@ return await agent("assess " + args, { label: "survey" })
 	})
 	if !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("file workflow update error = %v", err)
+	}
+}
+
+func TestDefaultWorkflowFileDirsIncludesClaudeProjectScripts(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 6, 16, 0, 0, 0, time.UTC)
+	}
+	home := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", home)
+	projectScriptDir := filepath.Join(home, ".claude", "projects", "-tmp-workspace", "session-1", "workflows", "scripts")
+	if err := os.MkdirAll(projectScriptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `export const meta = {
+  name: 'deep-research',
+  description: 'Deep research from Claude project trace',
+  whenToUse: 'Use when importing local Claude workflow traces',
+}
+return await agent("research " + args, { label: "research" })
+`
+	path := filepath.Join(projectScriptDir, "deep-research-wf_123.js")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs(DefaultWorkflowFileDirs(workspace, nil))
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "deep-research" {
+			command = item
+			break
+		}
+	}
+	if command.WorkflowID == "" || command.Source != "workflow" || !command.Enabled {
+		t.Fatalf("project workflow command = %+v", commands.Items)
+	}
+	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definition.Name != "deep-research" ||
+		definition.Description != "Deep research from Claude project trace" ||
+		workflowString(definition.Metadata["source"]) != "file" ||
+		workflowString(definition.Metadata["file_path"]) != path ||
+		workflowString(definition.Metadata["when_to_use"]) != "Use when importing local Claude workflow traces" {
+		t.Fatalf("project workflow definition = %+v", definition)
 	}
 }
 

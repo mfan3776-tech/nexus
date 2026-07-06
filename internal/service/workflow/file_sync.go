@@ -31,6 +31,7 @@ func DefaultWorkflowFileDirs(workspacePath string, extra []string) []string {
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, ".claude", "workflows"))
+		dirs = append(dirs, filepath.Join(home, ".claude", "projects", "*", "*", "workflows", "scripts"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "marketplaces", "*", "plugins", "*", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "marketplaces", "*", "external_plugins", "*", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "cache", "*", "*", "*", "workflows"))

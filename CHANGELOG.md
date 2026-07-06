@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added persisted Workflow script artifacts so JS workflows can record reusable run outputs that remain visible in Room Workflow run details after resume or reload.
 - Added Workflow run pause and cancel controls so long-running Room workflows can stop automatic continuation, resume manually, or terminate active node attempts.
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
+- Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.
 
 ### Changed
 
