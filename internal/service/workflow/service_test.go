@@ -2033,6 +2033,13 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 	}
 	service.SetRoomRunner(room)
 	service.scriptExecutor = twoStepResumeScript("cancel:first", "cancel:second")
+	var stoppedSessionKey string
+	var stoppedTaskID string
+	service.SetTaskStopper(func(_ context.Context, sessionKey string, taskID string) error {
+		stoppedSessionKey = sessionKey
+		stoppedTaskID = taskID
+		return nil
+	})
 
 	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
 		OwnerUserID: "owner-1",
@@ -2055,6 +2062,20 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-cancel-first",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 11, 1, 0, 0, time.UTC).UnixMilli(),
+	})
 	cancelled, err := service.CancelRun(ctx, run.RunID, protocol.CancelWorkflowRunRequest{
 		OwnerUserID: "owner-1",
 		Reason:      "stop requested",
@@ -2068,11 +2089,53 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 		cancelled.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled {
 		t.Fatalf("cancelled run = %+v", cancelled)
 	}
+	if stoppedSessionKey != run.SessionKey || stoppedTaskID != "task-cancel-first" {
+		t.Fatalf("stopped task = %q/%q, want %q/task-cancel-first", stoppedSessionKey, stoppedTaskID, run.SessionKey)
+	}
+	var cancelEvent protocol.WorkflowEvent
+	for _, event := range cancelled.Events {
+		if event.EventType == "run_cancelled" {
+			cancelEvent = event
+			break
+		}
+	}
+	if cancelEvent.EventType == "" {
+		t.Fatalf("cancel event = %+v", cancelEvent)
+	}
+	stoppedTaskIDs, _ := cancelEvent.Payload["stopped_task_ids"].([]any)
+	if len(stoppedTaskIDs) != 1 || stoppedTaskIDs[0] != "task-cancel-first" {
+		t.Fatalf("cancel event payload = %+v", cancelEvent.Payload)
+	}
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{OwnerUserID: "owner-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(room.requests) != 1 {
 		t.Fatalf("room requests after cancelled resume = %d, want 1", len(room.requests))
+	}
+}
+
+func TestStopWorkflowRunTasksRecordsStopErrors(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(nil)
+	service.SetTaskStopper(func(_ context.Context, _ string, _ string) error {
+		return errors.New("runtime offline")
+	})
+
+	result := service.stopWorkflowRunTasks(ctx, protocol.WorkflowRun{
+		SessionKey: "room:group:conversation-1",
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-run-1",
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				TaskID:    "task-1",
+			},
+		},
+	})
+	if len(result.StoppedTaskIDs) != 0 ||
+		len(result.Errors) != 1 ||
+		result.Errors[0]["task_id"] != "task-1" ||
+		result.Errors[0]["error"] != "runtime offline" {
+		t.Fatalf("stop result = %+v", result)
 	}
 }
 

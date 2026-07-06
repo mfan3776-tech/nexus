@@ -14,6 +14,7 @@ import (
 type Service struct {
 	repo             *workflowstore.Repository
 	room             roomRunner
+	taskStopper      workflowTaskStopper
 	notifier         workflowChangeNotifier
 	nowFn            func() time.Time
 	idFactory        func(string) string
@@ -38,6 +39,14 @@ func (s *Service) SetRoomRunner(room roomRunner) {
 		return
 	}
 	s.room = room
+}
+
+// SetTaskStopper 注入 runtime task 停止能力，用于取消 workflow 时停止已派发节点。
+func (s *Service) SetTaskStopper(stopper workflowTaskStopper) {
+	if s == nil {
+		return
+	}
+	s.taskStopper = stopper
 }
 
 // SetChangeNotifier 注入 workflow 变更广播器。

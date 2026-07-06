@@ -133,6 +133,10 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	roomRealtime.SetGoalContextProvider(goalService)
 	roomRealtime.SetTitleGenerator(titleService)
 	workflowService.SetRoomRunner(roomRealtime)
+	workflowService.SetTaskStopper(func(ctx context.Context, sessionKey string, taskID string) error {
+		_, err := core.Session.StopSubagentTask(ctx, sessionKey, taskID)
+		return err
+	})
 	goalService.SetRuntimeInterrupter(newGoalInterruptDispatcher(dmService, roomRealtime))
 	automationService := automationsvc.NewService(
 		cfg,
