@@ -62,7 +62,9 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 		if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusAutoResumable(run.Status) {
 			continue
 		}
-		resumed, resumeErr := s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, false)
+		resumed, resumeErr := s.resumeWorkflowRunWithOptions(ctx, run.OwnerUserID, run.RunID, false, workflowDispatchOptions{
+			RedispatchActiveCalls: true,
+		})
 		if resumeErr != nil {
 			if firstErr == nil {
 				firstErr = resumeErr
@@ -77,6 +79,10 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 }
 
 func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, runID string, includePaused bool) (*protocol.WorkflowRun, error) {
+	return s.resumeWorkflowRunWithOptions(ctx, ownerUserID, runID, includePaused, workflowDispatchOptions{})
+}
+
+func (s *Service) resumeWorkflowRunWithOptions(ctx context.Context, ownerUserID string, runID string, includePaused bool, options workflowDispatchOptions) (*protocol.WorkflowRun, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrRunNotFound
 	}
@@ -97,7 +103,7 @@ func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, run
 	if err != nil {
 		return s.recordRunDispatchFailure(ctx, *run, err)
 	}
-	return s.dispatchCreatedRun(ctx, *definition, run)
+	return s.dispatchCreatedRun(ctx, *definition, run, options)
 }
 
 func workflowRunStatusResumable(status protocol.WorkflowRunStatus, includePaused bool) bool {

@@ -1922,6 +1922,88 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 }
 
+func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("stale:first", "stale:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-stale",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "stale-active-flow",
+		Title:       "Stale active flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-stale",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 || len(run.NodeRuns) != 1 {
+		t.Fatalf("initial run requests=%d nodeRuns=%+v", len(room.requests), run.NodeRuns)
+	}
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-stale-first",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 12, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-stale",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Limit:          30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after surface recovery = %d, want 1", len(room.requests))
+	}
+
+	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != 1 {
+		t.Fatalf("resumed runs = %d, want 1", resumed)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after startup recovery = %d, want 2", len(room.requests))
+	}
+	recoveredRequest := room.requests[1]
+	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "stale:first" ||
+		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
+		t.Fatalf("startup recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	}
+}
+
 func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

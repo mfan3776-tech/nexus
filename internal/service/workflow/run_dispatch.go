@@ -19,6 +19,10 @@ type roomRunner interface {
 	GetConversationContext(context.Context, string) (*protocol.ConversationContextAggregate, error)
 }
 
+type workflowDispatchOptions struct {
+	RedispatchActiveCalls bool
+}
+
 var workflowTargetRefKeys = []string{
 	"target_agent_ids",
 	"targetAgentIds",
@@ -34,9 +38,13 @@ var workflowTargetRefKeys = []string{
 	"agentName",
 }
 
-func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.WorkflowDefinition, run *protocol.WorkflowRun) (*protocol.WorkflowRun, error) {
+func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.WorkflowDefinition, run *protocol.WorkflowRun, options ...workflowDispatchOptions) (*protocol.WorkflowRun, error) {
 	if run == nil || !s.shouldDispatchRoomRun(run) {
 		return run, nil
+	}
+	dispatchOptions := workflowDispatchOptions{}
+	if len(options) > 0 {
+		dispatchOptions = options[0]
 	}
 	executor := s.scriptExecutor
 	if executor == nil {
@@ -52,7 +60,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 		}
 		return s.recordRunScriptCompleted(ctx, *run, scriptResult)
 	}
-	return s.dispatchWorkflowAgentCalls(ctx, definition, *run, scriptResult)
+	return s.dispatchWorkflowAgentCalls(ctx, definition, *run, scriptResult, dispatchOptions)
 }
 
 func (s *Service) dispatchWorkflowAgentCalls(
@@ -60,6 +68,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	definition protocol.WorkflowDefinition,
 	run protocol.WorkflowRun,
 	scriptResult workflowScriptResult,
+	options workflowDispatchOptions,
 ) (*protocol.WorkflowRun, error) {
 	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
 	if err != nil {
@@ -77,12 +86,18 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	}
 	usedNodeRuns := map[string]struct{}{}
 	for index, call := range scriptResult.AgentCalls {
-		if workflowAgentCallAlreadyTracked(current.NodeRuns, call.Key) {
-			continue
-		}
-		selected, nextRun, err := s.nodeRunForAgentCall(ctx, definition, current, call, usedNodeRuns, index)
-		if err != nil {
-			return s.recordRunDispatchFailure(ctx, current, err)
+		selected, selectedTracked := workflowTrackedAgentCallNodeRun(current.NodeRuns, call.Key, usedNodeRuns)
+		nextRun := current
+		if selectedTracked {
+			if !options.RedispatchActiveCalls || !workflowNodeRunStartupRedispatchable(selected) {
+				continue
+			}
+		} else {
+			var err error
+			selected, nextRun, err = s.nodeRunForAgentCall(ctx, definition, current, call, usedNodeRuns, index)
+			if err != nil {
+				return s.recordRunDispatchFailure(ctx, current, err)
+			}
 		}
 		current = nextRun
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
@@ -1162,18 +1177,38 @@ func workflowNodeRunDispatchable(nodeRun protocol.WorkflowNodeRun, used map[stri
 	return nodeRun.Status == protocol.WorkflowNodeRunStatusPending && strings.TrimSpace(nodeRun.TaskID) == ""
 }
 
-func workflowAgentCallAlreadyTracked(nodeRuns []protocol.WorkflowNodeRun, callKey string) bool {
+func workflowTrackedAgentCallNodeRun(nodeRuns []protocol.WorkflowNodeRun, callKey string, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
 	callKey = strings.TrimSpace(callKey)
 	if callKey == "" {
-		return false
+		return protocol.WorkflowNodeRun{}, false
 	}
+	var selected protocol.WorkflowNodeRun
 	for _, nodeRun := range nodeRuns {
+		if _, exists := used[nodeRun.NodeRunID]; exists {
+			continue
+		}
 		if workflowNodeRunCallKey(nodeRun) != callKey {
 			continue
 		}
-		return true
+		if strings.TrimSpace(selected.NodeRunID) == "" || workflowNodeRunNewer(nodeRun, selected) {
+			selected = nodeRun
+		}
 	}
-	return false
+	if strings.TrimSpace(selected.NodeRunID) == "" {
+		return protocol.WorkflowNodeRun{}, false
+	}
+	return selected, true
+}
+
+func workflowNodeRunStartupRedispatchable(nodeRun protocol.WorkflowNodeRun) bool {
+	switch nodeRun.Status {
+	case protocol.WorkflowNodeRunStatusPending:
+		return strings.TrimSpace(nodeRun.TaskID) == ""
+	case protocol.WorkflowNodeRunStatusRunning:
+		return strings.TrimSpace(nodeRun.TaskID) != ""
+	default:
+		return false
+	}
 }
 
 func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID string) (protocol.WorkflowNodeRun, bool) {
