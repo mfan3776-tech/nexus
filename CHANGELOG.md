@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Claude workflow script API compatibility for `log`, `phase`, `parallel`, multi-step `pipeline`, `budget.remaining`, and agent `phase`/`agentType`/`schema` dispatch metadata.
 - Added Claude workflow `whenToUse` and `phases` metadata preservation, phase display in the Room Workflow panel, and Goal metadata in the default JS template.
 - Added `/workflows` system slash-command handling in Room chat so the published command opens the Workflow orchestration panel instead of being sent as a normal agent message.
+- Added Claude-style Workflow slash-command suggestions in the Room composer so typing `/` exposes reusable workflow commands before launch.
 - Added editing for database-backed Workflow definitions, including script/title/description/slash-command saves from the Room Workflow panel and a backend PATCH API.
 - Added resumable workflow script execution with stable agent call keys, cached node results, pending/yield semantics, and automatic JS resume after Room subagent task completion.
 - Added expandable Workflow run details that expose persisted node attempts, task ids, checkpoints, call keys, output summaries, errors, and the full event timeline for resume/retry inspection.

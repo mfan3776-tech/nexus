@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -42,7 +43,7 @@ import {
 } from "./composer-local-attachments";
 import { ComposerFooter } from "./composer-footer";
 import { ComposerPendingQueue } from "./composer-pending-queue";
-import { MentionTargetPopover } from "./mention-popover";
+import { MentionTargetPopover, type MentionTargetItem } from "./mention-popover";
 import { LoopPickerDialog } from "./loop-picker-dialog";
 import { useComposerAttachments } from "./use-composer-attachments";
 import { useComposerMention } from "./use-composer-mention";
@@ -75,6 +76,7 @@ interface ComposerPanelProps {
   placeholder?: string;
   max_length?: number;
   room_members?: Agent[];
+  slash_command_items?: ComposerSlashCommandItem[];
   mention_unavailable_agent_ids?: string[];
   on_prepare_attachments?: (files: File[]) => Promise<PreparedComposerAttachment[]>;
   on_create_goal?: (objective: string) => Promise<void>;
@@ -86,6 +88,13 @@ interface ComposerPanelProps {
   tour_anchor?: string;
 }
 
+export interface ComposerSlashCommandItem {
+  command_name: string;
+  title: string;
+  description?: string | null;
+  source?: string | null;
+}
+
 type ComposerNativeKeyboardEvent = globalThis.KeyboardEvent & {
   keyCode?: number;
   which?: number;
@@ -94,6 +103,13 @@ type ComposerNativeKeyboardEvent = globalThis.KeyboardEvent & {
 const IME_COMPOSITION_KEY_CODE = 229;
 const COMPOSITION_END_ENTER_GUARD_MS = 80;
 type ComposerInputMode = "message" | "goal";
+const SLASH_COMMAND_INPUT_PATTERN = /^\/([A-Za-z0-9_-]*)$/;
+
+function slash_command_filter_for_input(value: string): string | null {
+  const match = SLASH_COMMAND_INPUT_PATTERN.exec(value);
+  return match ? match[1].toLowerCase() : null;
+}
+
 function is_caret_on_first_line(target: HTMLTextAreaElement) {
   const selection_start = target.selectionStart ?? 0;
   const selection_end = target.selectionEnd ?? 0;
@@ -131,6 +147,7 @@ const ComposerPanelView = memo(({
   placeholder,
   max_length = 10000,
   room_members = [],
+  slash_command_items = [],
   mention_unavailable_agent_ids = [],
   on_prepare_attachments,
   on_create_goal,
@@ -153,6 +170,8 @@ const ComposerPanelView = memo(({
   const [history_draft, setHistoryDraft] = useState("");
   const [is_action_menu_open, set_is_action_menu_open] = useState(false);
   const [is_loop_picker_open, set_is_loop_picker_open] = useState(false);
+  const [is_slash_command_open, set_is_slash_command_open] = useState(false);
+  const [slash_command_filter, set_slash_command_filter] = useState("");
   const [is_goal_creating, set_is_goal_creating] = useState(false);
   const [goal_error, set_goal_error] = useState<string | null>(null);
   const {
@@ -192,6 +211,14 @@ const ComposerPanelView = memo(({
     set_input: setInput,
     textarea_ref,
   });
+  const slash_command_target_items = useMemo<MentionTargetItem[]>(() =>
+    slash_command_items.map((item) => ({
+      id: item.command_name,
+      label: `/${item.command_name}`,
+      subtitle: item.description || item.title || item.source || null,
+      kind: "command",
+    })),
+  [slash_command_items]);
   const is_dispatching = is_loading && runtime_phase === "sending";
   const is_input_locked = disabled || (!allow_send_while_loading && is_loading);
   const is_textarea_locked = is_input_locked || (is_goal_mode && is_goal_creating);
@@ -212,11 +239,22 @@ const ComposerPanelView = memo(({
       set_goal_error(null);
     }
 
+    const slash_filter = !is_goal_mode ? slash_command_filter_for_input(value) : null;
+    set_slash_command_filter(slash_filter ?? "");
+    set_is_slash_command_open(slash_filter !== null && slash_command_target_items.length > 0);
+    if (slash_filter !== null) {
+      close_mention();
+      return;
+    }
+
     update_mention_for_input(value);
   }, [
     attachment_error,
     clear_attachment_error,
+    close_mention,
     goal_error,
+    is_goal_mode,
+    slash_command_target_items.length,
     update_mention_for_input,
   ]);
 
@@ -241,6 +279,18 @@ const ComposerPanelView = memo(({
   ) => {
     await on_send_message(content, policy, prepared_attachments);
   }, [on_send_message]);
+
+  const close_slash_command = useCallback(() => {
+    set_is_slash_command_open(false);
+  }, []);
+
+  const select_slash_command = useCallback((item: MentionTargetItem) => {
+    setInput(`/${item.id} `);
+    set_slash_command_filter("");
+    set_is_slash_command_open(false);
+    close_mention();
+    requestAnimationFrame(() => textarea_ref.current?.focus());
+  }, [close_mention]);
 
   const handle_send = useCallback(async () => {
     const trimmed_input = input.trim();
@@ -454,7 +504,11 @@ const ComposerPanelView = memo(({
       ignore_next_enter_after_composition_ref.current = false;
     }
 
-    if (mention_active && ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) {
+    if (
+      ((mention_active && mention_target_items.length > 0) ||
+        (is_slash_command_open && slash_command_target_items.length > 0)) &&
+      ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)
+    ) {
       return;
     }
 
@@ -573,6 +627,16 @@ const ComposerPanelView = memo(({
               items={mention_target_items}
               on_close={close_mention}
               on_select={select_mention_item}
+              placement="above"
+            />
+          ) : null}
+          {is_slash_command_open && slash_command_target_items.length > 0 ? (
+            <MentionTargetPopover
+              anchor_rect={textarea_ref.current?.getBoundingClientRect() ?? null}
+              filter={slash_command_filter}
+              items={slash_command_target_items}
+              on_close={close_slash_command}
+              on_select={select_slash_command}
               placement="above"
             />
           ) : null}

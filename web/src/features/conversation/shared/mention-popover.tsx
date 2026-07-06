@@ -9,7 +9,7 @@ export interface MentionTargetItem {
     id: string;
     label: string;
     subtitle?: string | null;
-    kind: "agent" | "room";
+    kind: "agent" | "room" | "command";
 }
 
 interface MentionTargetPopoverProps {
@@ -144,7 +144,7 @@ export const MentionTargetPopover = memo(({
                                 boxShadow: "var(--surface-avatar-shadow)",
                             }}
                         >
-                            {item.kind === "room" ? "#" : item.label.charAt(0).toUpperCase()}
+                            {item.kind === "room" ? "#" : item.kind === "command" ? "/" : item.label.charAt(0).toUpperCase()}
                         </span>
                         <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium">{item.label}</span>

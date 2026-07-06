@@ -11,6 +11,7 @@ import { useSessionLoader } from "@/hooks/conversation/use-session-loader";
 import { useDefaultChatDeliveryPolicy } from "@/hooks/settings/use-default-chat-delivery-policy";
 import { create_goal_api } from "@/lib/api/goal-api";
 import {
+  WORKFLOW_MUTATED_EVENT,
   create_workflow_run_with_current_goal_api,
   list_workflow_commands_api,
 } from "@/lib/api/workflow-api";
@@ -26,7 +27,10 @@ import { Agent } from "@/types/agent/agent";
 import type { LoopCatalogItem } from "@/types/capability/loop";
 
 import { ScrollToLatestButton } from "@/features/conversation/shared/scroll-to-latest-button";
-import { ComposerPanel } from "@/features/conversation/shared/composer-panel";
+import {
+  ComposerPanel,
+  type ComposerSlashCommandItem,
+} from "@/features/conversation/shared/composer-panel";
 import { prepare_room_conversation_attachments } from "@/features/conversation/shared/composer-attachments";
 import { ConversationErrorBubble } from "@/features/conversation/shared/conversation-error-bubble";
 import { is_provider_error } from "@/features/conversation/shared/conversation-error-utils";
@@ -120,9 +124,36 @@ export function GroupChatPanel({
     : null;
   const default_delivery_policy = useDefaultChatDeliveryPolicy();
   const [goal_refresh_seq, set_goal_refresh_seq] = useState(0);
+  const [workflow_slash_commands, set_workflow_slash_commands] = useState<ComposerSlashCommandItem[]>([]);
   const refresh_goal_panel = useCallback(() => {
     set_goal_refresh_seq((value) => value + 1);
   }, []);
+  const refresh_workflow_slash_commands = useCallback(async () => {
+    try {
+      const command_list = await list_workflow_commands_api({ room_id });
+      set_workflow_slash_commands(command_list.items
+        .filter((item) => item.enabled)
+        .map((item) => ({
+          command_name: item.command_name,
+          title: item.title,
+          description: item.description,
+          source: item.source,
+        })));
+    } catch (error) {
+      console.error("Failed to load workflow slash commands:", error);
+      set_workflow_slash_commands([]);
+    }
+  }, [room_id]);
+  useEffect(() => {
+    void refresh_workflow_slash_commands();
+  }, [refresh_workflow_slash_commands]);
+  useEffect(() => {
+    const handle_workflow_mutated = () => {
+      void refresh_workflow_slash_commands();
+    };
+    window.addEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
+    return () => window.removeEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
+  }, [refresh_workflow_slash_commands]);
   const default_room_goal_lead_agent_id = useMemo(
     () => resolve_default_room_goal_lead(room_members, room_host_agent_id),
     [room_host_agent_id, room_members],
@@ -584,6 +615,7 @@ export function GroupChatPanel({
             on_send_message={handle_send_message}
             on_stop={can_control_session ? () => stop_generation() : undefined}
             room_members={room_members}
+            slash_command_items={workflow_slash_commands}
             tour_anchor={CONVERSATION_TOUR_ANCHORS.composer}
             disabled={!can_control_session}
           />
