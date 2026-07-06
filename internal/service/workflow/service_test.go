@@ -1481,40 +1481,7 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
-	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
-		results := workflowCompletedAgentResults(run)
-		first, firstDone := results["resume:first"]
-		if !firstDone {
-			return workflowScriptResult{
-				Pending: true,
-				AgentCalls: []workflowScriptAgentCall{
-					{
-						Key:    "resume:first",
-						Prompt: "discover",
-						Label:  "discover",
-						Metadata: map[string]string{
-							"node_key":    "discover",
-							"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "discover"),
-						},
-					},
-				},
-			}, nil
-		}
-		firstResult, _ := first.(map[string]any)
-		if _, secondDone := results["resume:second"]; !secondDone {
-			return workflowScriptResult{
-				Pending: true,
-				AgentCalls: []workflowScriptAgentCall{
-					{
-						Key:    "resume:second",
-						Prompt: "write " + workflowString(firstResult["summary"]),
-						Label:  "write",
-					},
-				},
-			}, nil
-		}
-		return workflowScriptResult{Value: map[string]any{"status": "succeeded"}}, nil
-	}
+	service.scriptExecutor = twoStepResumeScript("resume:first", "resume:second")
 
 	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
 		OwnerUserID: "owner-1",
@@ -1662,6 +1629,137 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 	if len(room.requests) != 4 {
 		t.Fatalf("room requests after idempotent active resume = %d, want 4", len(room.requests))
+	}
+}
+
+func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 20, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("startup:first", "startup:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-boot",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "startup-resume-flow",
+		Title:       "Startup resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-boot",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	if len(run.NodeRuns) != 1 {
+		t.Fatalf("node runs = %+v", run.NodeRuns)
+	}
+
+	finishedAt := time.Date(2026, 7, 3, 20, 1, 0, 0, time.UTC)
+	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+		RunID:      run.RunID,
+		TaskID:     "task-startup-first",
+		SessionKey: run.SessionKey,
+		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		Output: map[string]any{
+			"workflow_call_key": "startup:first",
+			"patch":             map[string]any{"summary": "boot facts"},
+		},
+		StartedAt:          &finishedAt,
+		FinishedAt:         &finishedAt,
+		PreferredNodeRunID: run.NodeRuns[0].NodeRunID,
+		Event: protocol.WorkflowEvent{
+			EventID:   service.idFactory("wfe"),
+			RunID:     run.RunID,
+			NodeID:    run.NodeRuns[0].NodeID,
+			EventType: "node_task_succeeded",
+			Message:   "Workflow node task succeeded before startup recovery.",
+			CreatedAt: finishedAt,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != 1 {
+		t.Fatalf("resumed runs = %d, want 1", resumed)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after startup recovery = %d, want 2", len(room.requests))
+	}
+	secondRequest := room.requests[1]
+	if secondRequest.InputOptions.Metadata["workflow_call_key"] != "startup:second" ||
+		!strings.Contains(secondRequest.Content, "write boot facts") {
+		t.Fatalf("startup resume request = %+v\n%s", secondRequest.InputOptions.Metadata, secondRequest.Content)
+	}
+
+	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after idempotent startup recovery = %d, want 2", len(room.requests))
+	}
+}
+
+func twoStepResumeScript(firstKey string, secondKey string) workflowScriptExecutor {
+	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		results := workflowCompletedAgentResults(run)
+		first, firstDone := results[firstKey]
+		if !firstDone {
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:    firstKey,
+						Prompt: "discover",
+						Label:  "discover",
+						Metadata: map[string]string{
+							"node_key":    "discover",
+							"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "discover"),
+						},
+					},
+				},
+			}, nil
+		}
+		firstResult, _ := first.(map[string]any)
+		if _, secondDone := results[secondKey]; !secondDone {
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:    secondKey,
+						Prompt: "write " + workflowString(firstResult["summary"]),
+						Label:  "write",
+					},
+				},
+			}, nil
+		}
+		return workflowScriptResult{Value: map[string]any{"status": "succeeded"}}, nil
 	}
 }
 

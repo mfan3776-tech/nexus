@@ -47,6 +47,35 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 	return protocol.WorkflowRunList{Items: items}, nil
 }
 
+// ResumeAllActiveRuns 恢复所有 owner 中仍可推进的 workflow runs。
+func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	runs, err := s.repo.ListResumableRuns(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	resumedCount := 0
+	var firstErr error
+	for _, run := range runs {
+		if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusResumable(run.Status) {
+			continue
+		}
+		resumed, resumeErr := s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID)
+		if resumeErr != nil {
+			if firstErr == nil {
+				firstErr = resumeErr
+			}
+			continue
+		}
+		if resumed != nil {
+			resumedCount++
+		}
+	}
+	return resumedCount, firstErr
+}
+
 func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrRunNotFound

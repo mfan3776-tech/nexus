@@ -195,6 +195,48 @@ func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol
 	return items, nil
 }
 
+// ListResumableRuns 返回仍可能继续推进的 workflow runs。
+func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protocol.WorkflowRun, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	where := "status IN (" + r.bind(1) + ", " + r.bind(2) + ", " + r.bind(3) + ") ORDER BY updated_at ASC, run_id ASC LIMIT " + r.bind(4)
+	rows, err := r.db.QueryContext(
+		ctx,
+		runSelectQuery(where),
+		protocol.WorkflowRunStatusQueued,
+		protocol.WorkflowRunStatusRunning,
+		protocol.WorkflowRunStatusPaused,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]protocol.WorkflowRun, 0)
+	for rows.Next() {
+		item, scanErr := scanRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		events, eventErr := r.ListEvents(ctx, item.RunID, 50)
+		if eventErr != nil {
+			return nil, eventErr
+		}
+		item.Events = events
+		nodeRuns, nodeRunErr := r.ListNodeRuns(ctx, item.RunID)
+		if nodeRunErr != nil {
+			return nil, nodeRunErr
+		}
+		item.NodeRuns = nodeRuns
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 // GetRun 读取单个 workflow run。
 func (r *Repository) GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
 	row := r.db.QueryRowContext(

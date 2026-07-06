@@ -11,8 +11,9 @@ const (
 	httpReadHeaderTimeout = 10 * time.Second
 	httpReadTimeout       = 30 * time.Second
 	// Git 导入和外部 skill 更新会同步等待网络传输与重试，写超时需要覆盖完整操作窗口。
-	httpWriteTimeout = 6 * time.Minute
-	httpIdleTimeout  = 60 * time.Second
+	httpWriteTimeout             = 6 * time.Minute
+	httpIdleTimeout              = 60 * time.Second
+	workflowStartupRecoveryLimit = 100
 )
 
 // ListenAndServe 启动后台服务与 HTTP 服务。
@@ -99,11 +100,28 @@ func (s *Server) startBackgroundServices(ctx context.Context) (func(), error) {
 		stops = append(stops, stopGoalResume)
 	}
 
+	s.startWorkflowActiveRunRecovery(ctx)
+
 	if stopRuntimeIdleReclaimer := s.startRuntimeIdleSessionReclaimer(ctx); stopRuntimeIdleReclaimer != nil {
 		stops = append(stops, stopRuntimeIdleReclaimer)
 	}
 
 	return stopAll, nil
+}
+
+func (s *Server) startWorkflowActiveRunRecovery(ctx context.Context) {
+	if s.services == nil || s.services.Workflow == nil {
+		return
+	}
+	s.api.BaseLogger().Info("启动 Workflow active run recovery")
+	go func() {
+		resumed, err := s.services.Workflow.ResumeAllActiveRuns(ctx, workflowStartupRecoveryLimit)
+		if err != nil {
+			s.api.BaseLogger().Warn("Workflow active run recovery 部分失败", "resumed", resumed, "err", err)
+			return
+		}
+		s.api.BaseLogger().Info("Workflow active run recovery 完成", "resumed", resumed)
+	}()
 }
 
 func (s *Server) startRuntimeIdleSessionReclaimer(ctx context.Context) func() {
