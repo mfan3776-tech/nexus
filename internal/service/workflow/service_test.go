@@ -921,6 +921,21 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 		errorMessage != "Retry the failed node." {
 		t.Fatalf("workflow status = %s summary=%q error=%q", status, summary, errorMessage)
 	}
+	status, summary, errorMessage = workflowRunStatusFromScriptValue(map[string]any{
+		"error": "No research question provided.",
+	})
+	if status != protocol.WorkflowRunStatusFailed ||
+		summary != "" ||
+		errorMessage != "No research question provided." {
+		t.Fatalf("workflow implicit error status = %s summary=%q error=%q", status, summary, errorMessage)
+	}
+	status, _, errorMessage = workflowRunStatusFromScriptValue(map[string]any{
+		"status": "succeeded",
+		"error":  "A recovered non-fatal note.",
+	})
+	if status != protocol.WorkflowRunStatusSucceeded || errorMessage != "" {
+		t.Fatalf("workflow explicit success status = %s error=%q", status, errorMessage)
+	}
 }
 
 func TestWorkflowCompletedAgentResultsParsesStructuredContent(t *testing.T) {

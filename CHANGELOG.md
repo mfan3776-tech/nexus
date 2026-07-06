@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
 - Added terminal Workflow node status to completed agent results when subagent patches omit it.
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
+- Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
 - Parsed Claude-style object-literal Workflow `meta.phases` as structured phase cards when syncing file workflows.

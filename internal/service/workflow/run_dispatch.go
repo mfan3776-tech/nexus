@@ -1040,6 +1040,7 @@ func workflowRunStatusFromScriptValue(value any) (protocol.WorkflowRunStatus, st
 	errorMessage := ""
 	if payload, ok := value.(map[string]any); ok {
 		summary = workflowString(payload["summary"])
+		errorMessage = workflowString(payload["error"])
 		switch strings.ToLower(strings.TrimSpace(workflowString(payload["status"]))) {
 		case "failed", "failure", "error":
 			status = protocol.WorkflowRunStatusFailed
@@ -1050,6 +1051,12 @@ func workflowRunStatusFromScriptValue(value any) (protocol.WorkflowRunStatus, st
 		case "cancelled", "canceled":
 			status = protocol.WorkflowRunStatusCancelled
 			errorMessage = workflowFirstNonEmpty(workflowString(payload["error"]), summary)
+		case "":
+			if errorMessage != "" {
+				status = protocol.WorkflowRunStatusFailed
+			}
+		default:
+			errorMessage = ""
 		}
 	}
 	return status, summary, errorMessage
