@@ -208,6 +208,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		Action:         "node_task_succeeded",
 		WorkflowID:     "wf-1",
 		RunID:          "run-1",
+		Trigger:        "workflow_tool",
+		CommandName:    "deep-research",
 		NodeRunID:      "node-run-1",
 		NodeKey:        "verify",
 		Attempt:        2,
@@ -231,6 +233,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 	}
 	if events[1].Payload["workflow_id"] != "wf-1" ||
 		events[1].Payload["run_id"] != "run-1" ||
+		events[1].Payload["trigger"] != "workflow_tool" ||
+		events[1].Payload["command_name"] != "deep-research" ||
 		events[1].Payload["node_key"] != "verify" ||
 		events[1].Payload["attempt"] != 2 ||
 		events[1].Payload["latest_phase"] != "Verify" ||

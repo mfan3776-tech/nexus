@@ -20,6 +20,8 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		Action:         "script_yielded",
 		WorkflowID:     "wf-1",
 		RunID:          "run-1",
+		Trigger:        "slash_command",
+		CommandName:    "deep-research",
 		NodeRunID:      "node-run-1",
 		NodeKey:        "verify",
 		Attempt:        2,
@@ -39,6 +41,8 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.ConversationID != "conversation-1" ||
 			event.Data["workflow_id"] != "wf-1" ||
 			event.Data["run_id"] != "run-1" ||
+			event.Data["trigger"] != "slash_command" ||
+			event.Data["command_name"] != "deep-research" ||
 			event.Data["node_key"] != "verify" ||
 			event.Data["attempt"] != 2 ||
 			event.Data["goal_id"] != "goal-1" ||

@@ -581,6 +581,8 @@ func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
 	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
 		return []workflowScriptAgentCall{
 			{
@@ -1651,6 +1653,8 @@ func TestCreateRunFromCommandUsesVisibleWorkflowDefinition(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
 	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
 		return []workflowScriptAgentCall{
 			{
@@ -1694,6 +1698,11 @@ func TestCreateRunFromCommandUsesVisibleWorkflowDefinition(t *testing.T) {
 	}
 	if !strings.Contains(room.requests[0].Content, "run ship parity") {
 		t.Fatalf("room request content = %s", room.requests[0].Content)
+	}
+	if len(notifier.events) == 0 ||
+		notifier.events[len(notifier.events)-1].Trigger != "slash_command" ||
+		notifier.events[len(notifier.events)-1].CommandName != "launch-flow" {
+		t.Fatalf("workflow command change event lost command context: %+v", notifier.events)
 	}
 	structuredRun, err := service.CreateRunFromCommand(ctx, "launch-flow", protocol.CreateWorkflowRunRequest{
 		OwnerUserID:    "owner-1",

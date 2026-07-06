@@ -39,6 +39,8 @@ func (s *Service) notifyWorkflowRunChanged(ctx context.Context, action string, r
 		Action:         strings.TrimSpace(action),
 		WorkflowID:     strings.TrimSpace(run.WorkflowID),
 		RunID:          strings.TrimSpace(run.RunID),
+		Trigger:        workflowRunTrigger(run),
+		CommandName:    workflowRunCommandName(run),
 		RoomID:         strings.TrimSpace(run.RoomID),
 		ConversationID: strings.TrimSpace(run.ConversationID),
 		GoalID:         strings.TrimSpace(run.GoalID),
@@ -56,6 +58,8 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		Action:         strings.TrimSpace(action),
 		WorkflowID:     strings.TrimSpace(run.WorkflowID),
 		RunID:          strings.TrimSpace(run.RunID),
+		Trigger:        workflowRunTrigger(run),
+		CommandName:    workflowRunCommandName(run),
 		NodeRunID:      strings.TrimSpace(nodeRun.NodeRunID),
 		NodeKey:        strings.TrimSpace(nodeRun.NodeKey),
 		Attempt:        nodeRun.Attempt,
@@ -66,6 +70,14 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		Status:         run.Status,
 		NodeStatus:     nodeRun.Status,
 	})
+}
+
+func workflowRunTrigger(run protocol.WorkflowRun) string {
+	return workflowString(run.Input["trigger"])
+}
+
+func workflowRunCommandName(run protocol.WorkflowRun) string {
+	return strings.TrimLeft(workflowString(run.Input["command_name"]), "/")
 }
 
 func latestWorkflowRunPhase(run protocol.WorkflowRun) string {

@@ -154,6 +154,10 @@ function workflowGoalEventContext(event: GoalEvent): string {
   if (latestPhase) {
     return `phase ${latestPhase}`;
   }
+  const commandName = goalEventPayloadString(event, "command_name");
+  if (commandName) {
+    return `/${commandName}`;
+  }
   const runID = goalEventPayloadString(event, "run_id");
   return runID ? `run ${shortGoalEventID(runID)}` : "workflow";
 }
