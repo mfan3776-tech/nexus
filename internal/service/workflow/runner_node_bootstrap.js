@@ -106,17 +106,22 @@ function is_workflow_pending(error) {
 
 function pending_agent_result() {
   const error = new WorkflowPending();
-  return {
+  let result;
+  result = {
     then(on_fulfilled, on_rejected) {
+      if (typeof on_rejected !== "function") {
+        return result;
+      }
       return Promise.reject(error).then(on_fulfilled, on_rejected);
     },
     catch() {
-      return Promise.reject(error);
+      return result;
     },
-    finally(on_finally) {
-      return Promise.reject(error).finally(on_finally);
+    finally() {
+      return result;
     },
   };
+  return result;
 }
 
 async function main() {

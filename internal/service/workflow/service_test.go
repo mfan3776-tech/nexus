@@ -2445,6 +2445,29 @@ return { status: "succeeded", summary: result ? "done" : "swallowed" };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeDoesNotLetThenCatchSwallowPending(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-then-catch",
+		Name:       "then-catch-flow",
+		Title:      "Then catch flow",
+		Script: `const result = await agent("fetch source", { label: "fetch" })
+  .then(value => ({ status: "resolved", value }))
+  .catch(() => ({ status: "swallowed" }));
+return { status: "succeeded", summary: result.status };`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-then-catch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 || result.AgentCalls[0].Label != "fetch" {
+		t.Fatalf("pending then catch result = %+v", result)
+	}
+}
+
 func TestListCommandsSyncsClaudeWorkflowFiles(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
