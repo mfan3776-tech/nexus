@@ -275,23 +275,29 @@ async function main() {
         steps = steps.slice(0, -1);
       }
     }
-    let current = Array.isArray(items) ? items : [];
-    let originals = current.slice();
+    let current = (Array.isArray(items) ? items : []).map(item => ({ item, original: item }));
     for (const step of steps) {
       if (typeof step !== "function") {
         continue;
       }
+      const runnable = current
+        .filter(entry => entry.item !== null && entry.item !== undefined)
+        .map((entry, index) => ({ ...entry, index }));
       const mapped = await parallel(
-        current
-          .map((item, index) => ({ item, original: originals[index] ?? item, index }))
-          .filter(entry => entry.item !== null && entry.item !== undefined)
-          .map(entry => () => step(entry.item, entry.original, entry.index)),
+        runnable.map(entry => () => step(entry.item, entry.original, entry.index)),
         options,
       );
-      current = mapped.flat().filter(item => item !== null && item !== undefined);
-      originals = current.slice();
+      const next = [];
+      mapped.forEach((value, index) => {
+        const source = runnable[index];
+        const values = Array.isArray(value) ? value : [value];
+        values
+          .filter(item => item !== null && item !== undefined)
+          .forEach(item => next.push({ item, original: source ? source.original : item }));
+      });
+      current = next;
     }
-    return current;
+    return current.map(entry => entry.item);
   }
 
   async function checkpoint(name, data = {}) {

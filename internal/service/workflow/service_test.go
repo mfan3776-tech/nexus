@@ -2500,6 +2500,45 @@ func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodePipelinePreservesOriginalForExpandedItems(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-pipeline-original",
+		Name:       "pipeline-original-flow",
+		Title:      "Pipeline original flow",
+		Script: `const result = await pipeline(
+  [
+    { id: "alpha", values: [1, 2] },
+    { id: "beta", values: [3] },
+  ],
+  item => item.values.map(value => ({ value })),
+  (child, original, index) => ({ ...child, source: original.id, index }),
+);
+return { status: "succeeded", result };`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-pipeline-original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	items, _ := value["result"].([]any)
+	if result.Pending || !ok || len(items) != 3 {
+		t.Fatalf("pipeline result = %+v", result)
+	}
+	first, _ := items[0].(map[string]any)
+	second, _ := items[1].(map[string]any)
+	third, _ := items[2].(map[string]any)
+	if workflowString(first["source"]) != "alpha" ||
+		workflowString(second["source"]) != "alpha" ||
+		workflowString(third["source"]) != "beta" ||
+		workflowScriptBudgetInt(third["index"]) != 2 {
+		t.Fatalf("pipeline items = %+v", items)
+	}
+}
+
 func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
