@@ -209,6 +209,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		WorkflowID:     "wf-1",
 		RunID:          "run-1",
 		NodeRunID:      "node-run-1",
+		NodeKey:        "verify",
+		Attempt:        2,
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
 		GoalID:         created.ID,
@@ -228,6 +230,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 	}
 	if events[1].Payload["workflow_id"] != "wf-1" ||
 		events[1].Payload["run_id"] != "run-1" ||
+		events[1].Payload["node_key"] != "verify" ||
+		events[1].Payload["attempt"] != 2 ||
 		events[1].Payload["node_status"] != string(protocol.WorkflowNodeRunStatusSucceeded) {
 		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
 	}

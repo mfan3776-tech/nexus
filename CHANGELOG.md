@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `/workflows` and reusable Workflow slash-command handling in Room chat, including composer command suggestions, active-only command publication, current Goal binding, live workflow refresh events, and Room Goal run-card visibility.
 - Added active Workflow run recovery scans for Room workflow surfaces so persisted, resumable runs can continue after reconnects or server restarts without reopening each run manually.
 
+### Changed
+
+- Surfaced Workflow DAG node keys and retry attempts in Goal progress events and the Goal workflow activity rail.
+
 ### Fixed
 
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.

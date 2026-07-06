@@ -37,6 +37,12 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if nodeRunID := strings.TrimSpace(event.NodeRunID); nodeRunID != "" {
 		payload["node_run_id"] = nodeRunID
 	}
+	if nodeKey := strings.TrimSpace(event.NodeKey); nodeKey != "" {
+		payload["node_key"] = nodeKey
+	}
+	if event.Attempt > 0 {
+		payload["attempt"] = event.Attempt
+	}
 	if roomID := strings.TrimSpace(event.RoomID); roomID != "" {
 		payload["room_id"] = roomID
 	}

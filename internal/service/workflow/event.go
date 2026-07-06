@@ -56,6 +56,8 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		WorkflowID:     strings.TrimSpace(run.WorkflowID),
 		RunID:          strings.TrimSpace(run.RunID),
 		NodeRunID:      strings.TrimSpace(nodeRun.NodeRunID),
+		NodeKey:        strings.TrimSpace(nodeRun.NodeKey),
+		Attempt:        nodeRun.Attempt,
 		RoomID:         strings.TrimSpace(run.RoomID),
 		ConversationID: strings.TrimSpace(run.ConversationID),
 		GoalID:         strings.TrimSpace(run.GoalID),

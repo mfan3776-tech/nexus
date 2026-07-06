@@ -178,6 +178,8 @@ type WorkflowChangeEvent struct {
 	WorkflowID     string                `json:"workflow_id,omitempty"`
 	RunID          string                `json:"run_id,omitempty"`
 	NodeRunID      string                `json:"node_run_id,omitempty"`
+	NodeKey        string                `json:"node_key,omitempty"`
+	Attempt        int                   `json:"attempt,omitempty"`
 	RoomID         string                `json:"room_id,omitempty"`
 	ConversationID string                `json:"conversation_id,omitempty"`
 	GoalID         string                `json:"goal_id,omitempty"`

@@ -101,6 +101,11 @@ function goalEventPayloadString(event: GoalEvent, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function goalEventPayloadNumber(event: GoalEvent, key: string): number | null {
+  const value = event.payload?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function shortGoalEventID(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
 }
@@ -131,6 +136,16 @@ function workflowGoalEventLabel(event: GoalEvent): string {
   }
 }
 
+function workflowGoalEventContext(event: GoalEvent): string {
+  const nodeKey = goalEventPayloadString(event, "node_key");
+  const attempt = goalEventPayloadNumber(event, "attempt");
+  if (nodeKey) {
+    return attempt && attempt > 1 ? `${nodeKey} #${attempt}` : nodeKey;
+  }
+  const runID = goalEventPayloadString(event, "run_id");
+  return runID ? `run ${shortGoalEventID(runID)}` : "workflow";
+}
+
 function WorkflowGoalEventRail({
   compact,
   events,
@@ -147,18 +162,19 @@ function WorkflowGoalEventRail({
         <div className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
           {events.map((event) => {
             const runID = goalEventPayloadString(event, "run_id");
+            const nodeKey = goalEventPayloadString(event, "node_key");
             const timestamp = Date.parse(event.created_at);
             return (
               <div
                 className="flex min-w-[158px] max-w-[220px] shrink-0 flex-col rounded-[7px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,var(--primary)_4%,transparent)] px-2 py-1"
                 key={event.id}
-                title={runID ? `Workflow run ${runID}` : "Workflow"}
+                title={nodeKey ? `Workflow node ${nodeKey}` : runID ? `Workflow run ${runID}` : "Workflow"}
               >
                 <div className="truncate text-[10.5px] font-semibold text-(--text-strong)">
                   {workflowGoalEventLabel(event)}
                 </div>
                 <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-[10px] text-(--text-soft)">
-                  <span className="truncate">{runID ? `run ${shortGoalEventID(runID)}` : "workflow"}</span>
+                  <span className="truncate">{workflowGoalEventContext(event)}</span>
                   <span className="shrink-0">
                     {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
                   </span>
