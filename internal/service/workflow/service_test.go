@@ -899,7 +899,6 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 				Input:     map[string]any{"call_key": "v2:audit"},
 				Output: map[string]any{
 					"patch": map[string]any{
-						"status":  "failed",
 						"summary": "evidence missing",
 					},
 				},
@@ -2691,7 +2690,7 @@ return { status: failed.length ? "needs_retry" : "succeeded", failed, work };`,
 			Error:     "verification failed",
 			Input:     map[string]any{"call_key": callKeys["verify"]},
 			Output: map[string]any{
-				"patch": map[string]any{"status": "failed", "summary": "missing evidence"},
+				"patch": map[string]any{"summary": "missing evidence"},
 			},
 		},
 	}
@@ -2707,7 +2706,7 @@ return { status: failed.length ? "needs_retry" : "succeeded", failed, work };`,
 		t.Fatalf("completed parallel result = %+v", result)
 	}
 	failedItem, _ := failed[0].(map[string]any)
-	if failedItem["summary"] != "missing evidence" {
+	if failedItem["status"] != "failed" || failedItem["summary"] != "missing evidence" {
 		t.Fatalf("failed parallel item = %+v", failedItem)
 	}
 }

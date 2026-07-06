@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.
 - Rejected failed, cancelled, or skipped completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
 - Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
+- Added terminal Workflow node status to completed agent results when subagent patches omit it.
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Kept the Goal Workflow activity rail pinned to the latest Workflow events even when event sources return different ordering.

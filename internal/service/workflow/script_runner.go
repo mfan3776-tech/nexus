@@ -301,11 +301,7 @@ func workflowCompletedAgentResultStates(run protocol.WorkflowRun) map[string]wor
 		case protocol.WorkflowNodeRunStatusFailed,
 			protocol.WorkflowNodeRunStatusCancelled,
 			protocol.WorkflowNodeRunStatusSkipped:
-			if patch, ok := workflowNodeRunPatchValue(nodeRun); ok {
-				next.value = patch
-			} else {
-				next.value = nil
-			}
+			next.value = workflowNodeRunTerminalResultValue(nodeRun)
 			next.ready = true
 		}
 		states[callKey] = next
@@ -356,6 +352,24 @@ func workflowNodeRunPatchValue(nodeRun protocol.WorkflowNodeRun) (map[string]any
 		return cloneMap(patch), true
 	}
 	return nil, false
+}
+
+func workflowNodeRunTerminalResultValue(nodeRun protocol.WorkflowNodeRun) map[string]any {
+	status := string(nodeRun.Status)
+	if patch, ok := workflowNodeRunPatchValue(nodeRun); ok {
+		if workflowString(patch["status"]) == "" {
+			patch["status"] = status
+		}
+		if workflowString(patch["error"]) == "" && strings.TrimSpace(nodeRun.Error) != "" {
+			patch["error"] = strings.TrimSpace(nodeRun.Error)
+		}
+		return patch
+	}
+	result := map[string]any{"status": status}
+	if err := strings.TrimSpace(nodeRun.Error); err != "" {
+		result["error"] = err
+	}
+	return result
 }
 
 func workflowNodeRunStructuredContentValue(nodeRun protocol.WorkflowNodeRun) (any, bool) {
