@@ -21,18 +21,18 @@ import {
 
 import {
   WORKFLOW_MUTATED_EVENT,
-  create_workflow_api,
-  create_workflow_run_with_current_goal_api,
-  list_workflow_commands_api,
-  list_workflow_runs_api,
-  list_workflows_api,
-  retry_workflow_node_run_api,
-  update_workflow_api,
+  createWorkflowApi,
+  createWorkflowRunWithCurrentGoalApi,
+  listWorkflowCommandsApi,
+  listWorkflowRunsApi,
+  listWorkflowsApi,
+  retryWorkflowNodeRunApi,
+  updateWorkflowApi,
 } from "@/lib/api/workflow-api";
-import { build_room_shared_session_key } from "@/lib/conversation/session-key";
-import { cn, format_relative_time } from "@/lib/utils";
-import { get_desktop_websocket_protocols } from "@/config/desktop-runtime";
-import { get_agent_ws_url } from "@/config/options";
+import { buildRoomSharedSessionKey } from "@/lib/conversation/session-key";
+import { cn, formatRelativeTime } from "@/lib/utils";
+import { getDesktopWebsocketProtocols } from "@/config/desktop-runtime";
+import { getAgentWsUrl } from "@/config/options";
 import { useAppEventSubscription, useWebSocket } from "@/lib/websocket";
 import { useI18n } from "@/shared/i18n/i18n-context";
 import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/workspace-surface-header";
@@ -52,15 +52,15 @@ import type { EventMessage } from "@/types/conversation/message";
 const WORKFLOW_ACTIVE_REFRESH_INTERVAL_MS = 3000;
 
 interface RoomWorkflowSurfaceProps {
-  room_id: string | null;
-  conversation_id: string | null;
-  header_action?: ReactNode;
+  roomId: string | null;
+  conversationId: string | null;
+  headerAction?: ReactNode;
 }
 
 export function RoomWorkflowSurface({
-  room_id,
-  conversation_id,
-  header_action,
+  roomId,
+  conversationId,
+  headerAction,
 }: RoomWorkflowSurfaceProps) {
   const { t } = useI18n();
   const [definitions, set_definitions] = useState<WorkflowDefinition[]>([]);
@@ -73,7 +73,7 @@ export function RoomWorkflowSurface({
   const [updating_workflow_id, set_updating_workflow_id] = useState<string | null>(null);
   const [retrying_node_run_id, set_retrying_node_run_id] = useState<string | null>(null);
   const [error_message, set_error_message] = useState<string | null>(null);
-  const ws_url = get_agent_ws_url();
+  const ws_url = getAgentWsUrl();
 
   const selected_definition = useMemo(() => {
     if (selected_workflow_id) {
@@ -101,9 +101,9 @@ export function RoomWorkflowSurface({
     }
     try {
       const [definition_list, run_list, command_list] = await Promise.all([
-        list_workflows_api({ room_id }),
-        list_workflow_runs_api({ room_id, conversation_id, limit: 30 }),
-        list_workflow_commands_api({ room_id }),
+        listWorkflowsApi({ room_id: roomId }),
+        listWorkflowRunsApi({ room_id: roomId, conversation_id: conversationId, limit: 30 }),
+        listWorkflowCommandsApi({ room_id: roomId }),
       ]);
       set_definitions(definition_list.items);
       set_runs(run_list.items);
@@ -123,29 +123,29 @@ export function RoomWorkflowSurface({
         set_is_loading(false);
       }
     }
-  }, [conversation_id, room_id, t]);
+  }, [conversationId, roomId, t]);
 
   const handle_realtime_message = useCallback((raw_message: unknown) => {
     const event = raw_message as EventMessage;
     if (event.event_type !== "workflow_changed") {
       return;
     }
-    if (!workflow_event_matches_room(event, room_id, conversation_id)) {
+    if (!workflow_event_matches_room(event, roomId, conversationId)) {
       return;
     }
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       return;
     }
     void reload({ silent: true });
-  }, [conversation_id, reload, room_id]);
+  }, [conversationId, reload, roomId]);
 
   const { send: ws_send, state: ws_state } = useWebSocket({
     url: ws_url,
-    protocols: get_desktop_websocket_protocols(),
-    auto_connect: true,
+    protocols: getDesktopWebsocketProtocols(),
+    autoConnect: true,
     reconnect: true,
-    heartbeat_interval: 30000,
-    on_message: handle_realtime_message,
+    heartbeatInterval: 30000,
+    onMessage: handle_realtime_message,
   });
 
   useAppEventSubscription(ws_send, ws_state);
@@ -162,17 +162,17 @@ export function RoomWorkflowSurface({
       const detail = (event as CustomEvent<Record<string, unknown>>).detail ?? {};
       const event_room_id = typeof detail.room_id === "string" ? detail.room_id : null;
       const event_conversation_id = typeof detail.conversation_id === "string" ? detail.conversation_id : null;
-      if (event_room_id && room_id && event_room_id !== room_id) {
+      if (event_room_id && roomId && event_room_id !== roomId) {
         return;
       }
-      if (event_conversation_id && conversation_id && event_conversation_id !== conversation_id) {
+      if (event_conversation_id && conversationId && event_conversation_id !== conversationId) {
         return;
       }
       void reload({ silent: true });
     };
     window.addEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
     return () => window.removeEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
-  }, [conversation_id, reload, room_id]);
+  }, [conversationId, reload, roomId]);
 
   useEffect(() => {
     if (!has_active_runs || typeof window === "undefined" || ws_state === "connected") {
@@ -188,7 +188,7 @@ export function RoomWorkflowSurface({
   }, [has_active_runs, reload, ws_state]);
 
   const handle_create_workflow = async () => {
-    if (!room_id) {
+    if (!roomId) {
       set_error_message(t("room.workflow_room_required"));
       return;
     }
@@ -196,9 +196,9 @@ export function RoomWorkflowSurface({
     set_error_message(null);
     try {
       const suffix = Date.now().toString(36).slice(-5);
-      const created = await create_workflow_api({
+      const created = await createWorkflowApi({
         scope: "room",
-        room_id,
+        room_id: roomId,
         name: `room-orchestration-${suffix}`,
         title: t("room.workflow_default_title"),
         description: t("room.workflow_default_description"),
@@ -218,10 +218,10 @@ export function RoomWorkflowSurface({
     set_running_workflow_id(workflow.workflow_id);
     set_error_message(null);
     try {
-      await create_workflow_run_with_current_goal_api(workflow.workflow_id, {
-        room_id,
-        conversation_id,
-        session_key: conversation_id ? build_room_shared_session_key(conversation_id) : null,
+      await createWorkflowRunWithCurrentGoalApi(workflow.workflow_id, {
+        room_id: roomId,
+        conversation_id: conversationId,
+        session_key: conversationId ? buildRoomSharedSessionKey(conversationId) : null,
         input: {
           trigger: "room_workflow_surface",
         },
@@ -243,7 +243,7 @@ export function RoomWorkflowSurface({
     set_updating_workflow_id(workflow.workflow_id);
     set_error_message(null);
     try {
-      const updated = await update_workflow_api(workflow.workflow_id, input);
+      const updated = await updateWorkflowApi(workflow.workflow_id, input);
       await reload();
       set_selected_workflow_id(updated.workflow_id);
     } catch (error) {
@@ -259,7 +259,7 @@ export function RoomWorkflowSurface({
     set_retrying_node_run_id(node_run.node_run_id);
     set_error_message(null);
     try {
-      await retry_workflow_node_run_api(run.run_id, node_run.node_run_id, {
+      await retryWorkflowNodeRunApi(run.run_id, node_run.node_run_id, {
         reason: "Retry requested from Room workflow surface.",
       });
       await reload();
@@ -274,9 +274,9 @@ export function RoomWorkflowSurface({
 
   const action = (
     <div className="flex items-center gap-3">
-      {header_action}
+      {headerAction}
       <WorkspaceSurfaceToolbarAction
-        aria_label={t("room.workflow_refresh")}
+        ariaLabel={t("room.workflow_refresh")}
         disabled={is_loading}
         onClick={() => void reload()}
         title={t("room.workflow_refresh")}
@@ -285,7 +285,7 @@ export function RoomWorkflowSurface({
         <span className="hidden xl:inline">{t("room.workflow_refresh")}</span>
       </WorkspaceSurfaceToolbarAction>
       <WorkspaceSurfaceToolbarAction
-        aria_label={t("room.workflow_new")}
+        ariaLabel={t("room.workflow_new")}
         disabled={is_creating}
         onClick={() => void handle_create_workflow()}
         title={t("room.workflow_new")}
@@ -304,12 +304,12 @@ export function RoomWorkflowSurface({
   return (
     <WorkspaceSurfaceView
       action={action}
-      body_class_name="px-3 py-3 sm:px-4 xl:px-5"
-      body_scrollable={false}
-      content_class_name="flex h-full min-h-0 min-w-0 gap-4"
+      bodyClassName="px-3 py-3 sm:px-4 xl:px-5"
+      bodyScrollable={false}
+      contentClassName="flex h-full min-h-0 min-w-0 gap-4"
       eyebrow={t("room.workflows")}
-      max_width_class_name="max-w-none"
-      show_eyebrow={false}
+      maxWidthClassName="max-w-none"
+      showEyebrow={false}
       title={t("room.workflows_title")}
     >
       <aside className="flex w-[290px] min-w-[250px] shrink-0 flex-col border-r border-(--divider-subtle-color) pr-4">
@@ -326,13 +326,13 @@ export function RoomWorkflowSurface({
               definitions.map((definition) => (
                 <WorkflowDefinitionItem
                   definition={definition}
-                  is_active={selected_definition?.workflow_id === definition.workflow_id}
+                  isActive={selected_definition?.workflow_id === definition.workflow_id}
                   key={definition.workflow_id}
-                  on_select={() => set_selected_workflow_id(definition.workflow_id)}
+                  onSelect={() => set_selected_workflow_id(definition.workflow_id)}
                 />
               ))
             ) : (
-              <EmptyWorkflowList is_loading={is_loading} />
+              <EmptyWorkflowList isLoading={is_loading} />
             )}
           </div>
         </div>
@@ -367,18 +367,18 @@ export function RoomWorkflowSurface({
         {selected_definition ? (
           <WorkflowDetail
             definition={selected_definition}
-            is_running={running_workflow_id === selected_definition.workflow_id}
-            is_updating={updating_workflow_id === selected_definition.workflow_id}
-            on_run={() => void handle_run_workflow(selected_definition)}
-            on_update={(input) => handle_update_workflow(selected_definition, input)}
-            on_retry_node_run={(run, node_run) => void handle_retry_node_run(run, node_run)}
-            retrying_node_run_id={retrying_node_run_id}
+            isRunning={running_workflow_id === selected_definition.workflow_id}
+            isUpdating={updating_workflow_id === selected_definition.workflow_id}
+            onRun={() => void handle_run_workflow(selected_definition)}
+            onUpdate={(input) => handle_update_workflow(selected_definition, input)}
+            onRetryNodeRun={(run, node_run) => void handle_retry_node_run(run, node_run)}
+            retryingNodeRunId={retrying_node_run_id}
             runs={selected_runs}
           />
         ) : (
           <WorkflowEmptyState
-            is_creating={is_creating}
-            on_create={() => void handle_create_workflow()}
+            isCreating={is_creating}
+            onCreate={() => void handle_create_workflow()}
           />
         )}
       </section>
@@ -388,22 +388,22 @@ export function RoomWorkflowSurface({
 
 function WorkflowDefinitionItem({
   definition,
-  is_active,
-  on_select,
+  isActive,
+  onSelect,
 }: {
   definition: WorkflowDefinition;
-  is_active: boolean;
-  on_select: () => void;
+  isActive: boolean;
+  onSelect: () => void;
 }) {
   return (
     <button
       className={cn(
         "w-full rounded-[8px] border px-3 py-2.5 text-left transition duration-(--motion-duration-fast) ease-out",
-        is_active
+        isActive
           ? "border-[color:color-mix(in_srgb,#d97757_48%,var(--divider-subtle-color)_52%)] bg-[color:color-mix(in_srgb,#faf9f5_74%,var(--surface-panel-background)_26%)]"
           : "border-(--divider-subtle-color) bg-transparent hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background)",
       )}
-      onClick={on_select}
+      onClick={onSelect}
       type="button"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -442,22 +442,22 @@ function workflow_definition_draft(definition: WorkflowDefinition): WorkflowDefi
 
 function WorkflowDetail({
   definition,
-  is_running,
-  is_updating,
+  isRunning,
+  isUpdating,
   runs,
-  on_run,
-  on_update,
-  on_retry_node_run,
-  retrying_node_run_id,
+  onRun,
+  onUpdate,
+  onRetryNodeRun,
+  retryingNodeRunId,
 }: {
   definition: WorkflowDefinition;
-  is_running: boolean;
-  is_updating: boolean;
+  isRunning: boolean;
+  isUpdating: boolean;
   runs: WorkflowRun[];
-  on_run: () => void;
-  on_update: (input: UpdateWorkflowDefinitionInput) => Promise<void>;
-  on_retry_node_run: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
-  retrying_node_run_id: string | null;
+  onRun: () => void;
+  onUpdate: (input: UpdateWorkflowDefinitionInput) => Promise<void>;
+  onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
+  retryingNodeRunId: string | null;
 }) {
   const { t } = useI18n();
   const nodes = definition.nodes ?? [];
@@ -472,7 +472,7 @@ function WorkflowDetail({
   }, [definition]);
   const save_definition = async () => {
     try {
-      await on_update({
+      await onUpdate({
         title: draft.title.trim() || definition.name,
         description: draft.description.trim(),
         command_name: draft.command_name.trim(),
@@ -501,8 +501,8 @@ function WorkflowDetail({
           {is_editing ? (
             <>
               <WorkspaceSurfaceToolbarAction
-                aria_label={t("room.workflow_cancel_edit")}
-                disabled={is_updating}
+                ariaLabel={t("room.workflow_cancel_edit")}
+                disabled={isUpdating}
                 onClick={() => {
                   set_draft(workflow_definition_draft(definition));
                   set_is_editing(false);
@@ -513,13 +513,13 @@ function WorkflowDetail({
                 {t("room.workflow_cancel_edit")}
               </WorkspaceSurfaceToolbarAction>
               <WorkspaceSurfaceToolbarAction
-                aria_label={t("room.workflow_save")}
-                disabled={is_updating || !draft.script.trim()}
+                ariaLabel={t("room.workflow_save")}
+                disabled={isUpdating || !draft.script.trim()}
                 onClick={() => void save_definition()}
                 title={t("room.workflow_save")}
                 tone="primary"
               >
-                {is_updating ? (
+                {isUpdating ? (
                   <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Save className="h-3.5 w-3.5" />
@@ -531,7 +531,7 @@ function WorkflowDetail({
             <>
               {!is_file_workflow ? (
                 <WorkspaceSurfaceToolbarAction
-                  aria_label={t("room.workflow_edit")}
+                  ariaLabel={t("room.workflow_edit")}
                   onClick={() => set_is_editing(true)}
                   title={t("room.workflow_edit")}
                 >
@@ -540,18 +540,18 @@ function WorkflowDetail({
                 </WorkspaceSurfaceToolbarAction>
               ) : null}
               <WorkspaceSurfaceToolbarAction
-                aria_label={t("room.workflow_run")}
-                disabled={is_running || !can_run}
-                onClick={on_run}
+                ariaLabel={t("room.workflow_run")}
+                disabled={isRunning || !can_run}
+                onClick={onRun}
                 title={can_run ? t("room.workflow_run") : definition.status}
                 tone="primary"
               >
-                {is_running ? (
+                {isRunning ? (
                   <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                {is_running ? t("room.workflow_running") : t("room.workflow_run")}
+                {isRunning ? t("room.workflow_running") : t("room.workflow_run")}
               </WorkspaceSurfaceToolbarAction>
             </>
           )}
@@ -647,8 +647,8 @@ function WorkflowDetail({
               {runs.slice(0, 6).map((run) => (
                 <WorkflowRunItem
                   key={run.run_id}
-                  on_retry_node_run={on_retry_node_run}
-                  retrying_node_run_id={retrying_node_run_id}
+                  onRetryNodeRun={onRetryNodeRun}
+                  retryingNodeRunId={retryingNodeRunId}
                   run={run}
                 />
               ))}
@@ -752,12 +752,12 @@ function workflow_definition_phases(definition: WorkflowDefinition): WorkflowPha
 
 function WorkflowRunItem({
   run,
-  on_retry_node_run,
-  retrying_node_run_id,
+  onRetryNodeRun,
+  retryingNodeRunId,
 }: {
   run: WorkflowRun;
-  on_retry_node_run: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
-  retrying_node_run_id: string | null;
+  onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
+  retryingNodeRunId: string | null;
 }) {
   const { t } = useI18n();
   const label = workflow_run_status_label(run.status);
@@ -777,7 +777,7 @@ function WorkflowRunItem({
           <span className="truncate text-[12.5px] font-semibold text-(--text-strong)">{label}</span>
         </div>
         <span className="shrink-0 text-[10.5px] text-(--text-soft)">
-          {Number.isFinite(timestamp) ? format_relative_time(timestamp) : ""}
+          {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
         </span>
       </div>
       <WorkflowRunEventList events={recent_events} />
@@ -807,13 +807,13 @@ function WorkflowRunItem({
                 {retryable_node_runs.map((node_run) => (
                   <button
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={retrying_node_run_id === node_run.node_run_id}
+                    disabled={retryingNodeRunId === node_run.node_run_id}
                     key={node_run.node_run_id}
-                    onClick={() => on_retry_node_run(run, node_run)}
+                    onClick={() => onRetryNodeRun(run, node_run)}
                     title={`${t("room.workflow_retry_node")}: ${node_run.node_key}`}
                     type="button"
                   >
-                    {retrying_node_run_id === node_run.node_run_id ? (
+                    {retryingNodeRunId === node_run.node_run_id ? (
                       <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
                     ) : (
                       <RefreshCw className="h-3 w-3 shrink-0" />
@@ -828,7 +828,7 @@ function WorkflowRunItem({
             <summary className="cursor-pointer select-none text-[10.5px] font-semibold uppercase text-(--text-soft)">
               {t("room.workflow_run_detail")}
             </summary>
-            <WorkflowNodeRunDetailList node_runs={node_runs} />
+            <WorkflowNodeRunDetailList nodeRuns={node_runs} />
             {(run.events ?? []).length > 3 ? (
               <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
                 <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
@@ -844,11 +844,11 @@ function WorkflowRunItem({
   );
 }
 
-function WorkflowNodeRunDetailList({ node_runs }: { node_runs: WorkflowNodeRun[] }) {
+function WorkflowNodeRunDetailList({ nodeRuns }: { nodeRuns: WorkflowNodeRun[] }) {
   const { t } = useI18n();
   return (
     <div className="mt-2 space-y-1.5">
-      {node_runs.map((node_run) => (
+      {nodeRuns.map((node_run) => (
         <div
           className="rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5"
           key={node_run.node_run_id}
@@ -1079,17 +1079,17 @@ function workflow_run_status_label(status: WorkflowRunStatus): string {
   }
 }
 
-function EmptyWorkflowList({ is_loading }: { is_loading: boolean }) {
+function EmptyWorkflowList({ isLoading }: { isLoading: boolean }) {
   const { t } = useI18n();
   return (
     <div className="rounded-[8px] border border-dashed border-(--divider-subtle-color) px-4 py-7 text-center">
-      {is_loading ? (
+      {isLoading ? (
         <LoaderCircle className="mx-auto h-4 w-4 animate-spin text-(--icon-muted)" />
       ) : (
         <Workflow className="mx-auto h-4 w-4 text-(--icon-muted)" />
       )}
       <p className="mt-3 text-[12px] font-semibold text-(--text-strong)">
-        {is_loading ? t("common.loading") : t("room.workflow_empty_title")}
+        {isLoading ? t("common.loading") : t("room.workflow_empty_title")}
       </p>
       <p className="mt-1 text-[11px] leading-5 text-(--text-soft)">
         {t("room.workflow_empty_description")}
@@ -1099,11 +1099,11 @@ function EmptyWorkflowList({ is_loading }: { is_loading: boolean }) {
 }
 
 function WorkflowEmptyState({
-  is_creating,
-  on_create,
+  isCreating,
+  onCreate,
 }: {
-  is_creating: boolean;
-  on_create: () => void;
+  isCreating: boolean;
+  onCreate: () => void;
 }) {
   const { t } = useI18n();
   return (
@@ -1120,11 +1120,11 @@ function WorkflowEmptyState({
         </p>
         <button
           className="mt-5 inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[color:color-mix(in_srgb,#d97757_52%,var(--divider-subtle-color)_48%)] bg-[color:color-mix(in_srgb,#d97757_10%,var(--surface-panel-background)_90%)] px-3 text-[12px] font-semibold text-(--text-strong) transition hover:border-[#d97757]"
-          disabled={is_creating}
-          onClick={on_create}
+          disabled={isCreating}
+          onClick={onCreate}
           type="button"
         >
-          {is_creating ? (
+          {isCreating ? (
             <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <Plus className="h-3.5 w-3.5" />

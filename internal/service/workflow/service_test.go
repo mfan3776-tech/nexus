@@ -1863,8 +1863,8 @@ func newTestService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00045_workflows.sql")
-	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00046_workflow_node_runs.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00047_workflows.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00048_workflow_node_runs.sql")
 	service := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
 	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
 		return workflowScriptResult{}, nil

@@ -8,10 +8,10 @@ import type {
   PermissionDecisionPayload,
 } from "@/types/conversation/permission";
 import {
-  get_room_agent_round_entry,
-  get_room_base_round_id,
-  get_room_thread_messages,
-  is_agent_round_active,
+  getRoomAgentRoundEntry,
+  getRoomBaseRoundId,
+  getRoomThreadMessages,
+  isAgentRoundActive,
 } from "@/features/conversation/shared/utils";
 import {
   useRoomThreadLiveStore,
@@ -24,93 +24,93 @@ import type {
 } from "../thread/group-thread-state";
 
 interface UseRoomThreadSourceOptions {
-  agent_avatar_map?: Record<string, string | null>;
-  agent_name_map?: Record<string, string>;
-  can_control_session: boolean;
-  conversation_id: string | null;
-  current_user_avatar?: string | null;
-  message_groups: Map<string, Message[]>;
-  observer_read_only_reason: string;
-  on_open_workspace_file?: (path: string) => void;
-  on_stop_message: (msg_id: string) => void;
-  pending_permission_groups: Map<string, PendingPermission[]>;
-  pending_slot_groups: Map<string, RoomPendingAgentSlotState[]>;
-  send_permission_response: (payload: PermissionDecisionPayload) => boolean;
+  agentAvatarMap?: Record<string, string | null>;
+  agentNameMap?: Record<string, string>;
+  canControlSession: boolean;
+  conversationId: string | null;
+  currentUserAvatar?: string | null;
+  messageGroups: Map<string, Message[]>;
+  observerReadOnlyReason: string;
+  onOpenWorkspaceFile?: (path: string) => void;
+  onStopMessage: (msgId: string) => void;
+  pendingPermissionGroups: Map<string, PendingPermission[]>;
+  pendingSlotGroups: Map<string, RoomPendingAgentSlotState[]>;
+  sendPermissionResponse: (payload: PermissionDecisionPayload) => boolean;
 }
 
-function get_thread_pending_permissions(
-  round_id: string,
-  agent_id: string,
-  pending_permissions: PendingPermission[],
+function getThreadPendingPermissions(
+  roundId: string,
+  agentId: string,
+  pendingPermissions: PendingPermission[],
 ): PendingPermission[] {
-  if (pending_permissions.length === 0) {
+  if (pendingPermissions.length === 0) {
     return [];
   }
 
-  return pending_permissions.filter((permission) => {
-    if (permission.agent_id !== agent_id) {
+  return pendingPermissions.filter((permission) => {
+    if (permission.agent_id !== agentId) {
       return false;
     }
     if (!permission.caused_by) {
       return false;
     }
     if (
-      get_room_base_round_id(permission.caused_by, permission.agent_id) !==
-      round_id
+      getRoomBaseRoundId(permission.caused_by, permission.agent_id) !==
+      roundId
     ) {
       return false;
     }
-    // Room 的权限请求在很多场景下绑定的是占位槽位 msg_id，
-    // 不是 assistant 真正的 message_id。Thread 已经按 round_id + agent_id 收口，
-    // 这里不能再按 message_id 二次过滤，否则问答/权限会被错误吞掉。
+    // Room 的权限请求在很多场景下绑定的是占位槽位 msgId，
+    // 不是 assistant 真正的 messageId。Thread 已经按 roundId + agentId 收口，
+    // 这里不能再按 messageId 二次过滤，否则问答/权限会被错误吞掉。
     return true;
   });
 }
 
 /**
- * 由 source（GroupChatPanel 发布的会话切片）+ active_thread 派生出 Thread 面板数据。
+ * 由 source（GroupChatPanel 发布的会话切片）+ activeThread 派生出 Thread 面板数据。
  * 纯函数，无副作用——在消费者 render 内调用，不写回渲染周期。
  */
-export function derive_thread_panel_data(
+function deriveThreadPanelData(
   source: RoomThreadSource | null,
-  active_thread: ThreadTarget | null,
+  activeThread: ThreadTarget | null,
 ): ThreadPanelData | null {
-  if (!source || !active_thread) {
+  if (!source || !activeThread) {
     return null;
   }
 
-  const round_messages = source.message_groups.get(active_thread.round_id) ?? [];
-  const messages = get_room_thread_messages(round_messages, active_thread.agent_id);
-  const entry = get_room_agent_round_entry(
-    round_messages,
-    active_thread.agent_id,
-    source.pending_slot_groups.get(active_thread.round_id) ?? [],
+  const roundMessages = source.message_groups.get(activeThread.roundId) ?? [];
+  const messages = getRoomThreadMessages(roundMessages, activeThread.agentId);
+  const entry = getRoomAgentRoundEntry(
+    roundMessages,
+    activeThread.agentId,
+    source.pending_slot_groups.get(activeThread.roundId) ?? [],
   );
-  const is_loading = Boolean(entry && is_agent_round_active(entry.status));
-  const agent_name = source.agent_name_map
-    ? (source.agent_name_map[active_thread.agent_id] ?? active_thread.agent_id)
+  const isLoading = Boolean(entry && isAgentRoundActive(entry.status));
+  const agentName = source.agent_name_map
+    ? (source.agent_name_map[activeThread.agentId] ?? activeThread.agentId)
     : null;
-  const agent_avatar = source.agent_avatar_map
-    ? (source.agent_avatar_map[active_thread.agent_id] ?? null)
+  const agentAvatar = source.agent_avatar_map
+    ? (source.agent_avatar_map[activeThread.agentId] ?? null)
     : null;
-  const pending_permissions = get_thread_pending_permissions(
-    active_thread.round_id,
-    active_thread.agent_id,
-    source.pending_permission_groups.get(active_thread.round_id) ?? [],
+  const pendingPermissions = getThreadPendingPermissions(
+    activeThread.roundId,
+    activeThread.agentId,
+    source.pending_permission_groups.get(activeThread.roundId) ?? [],
   );
 
   return {
     messages,
-    agent_name,
-    agent_avatar,
-    user_avatar: source.current_user_avatar,
-    is_loading,
-    pending_permissions,
-    on_permission_response: source.on_permission_response,
-    can_respond_to_permissions: source.can_control_session,
-    permission_read_only_reason: source.observer_read_only_reason,
-    on_stop_message: source.can_control_session ? source.on_stop_message : undefined,
-    on_open_workspace_file: source.on_open_workspace_file,
+    agentName,
+    agentAvatar,
+    userAvatar: source.current_user_avatar,
+    isLoading,
+    pendingPermissions,
+    onPermissionResponse: source.on_permission_response,
+    canRespondToPermissions: source.can_control_session,
+    permissionReadOnlyReason: source.observer_read_only_reason,
+    onStopMessage: source.can_control_session ? source.on_stop_message : undefined,
+    onOpenWorkspaceFile: source.on_open_workspace_file,
   };
 }
 
@@ -119,109 +119,109 @@ export function derive_thread_panel_data(
  * 不订阅 store → 写入不会重渲染自己 → 无反馈环。
  */
 export function useRoomThreadSource({
-  agent_avatar_map,
-  agent_name_map,
-  can_control_session,
-  conversation_id,
-  current_user_avatar,
-  message_groups,
-  observer_read_only_reason,
-  on_open_workspace_file,
-  on_stop_message,
-  pending_permission_groups,
-  pending_slot_groups,
-  send_permission_response,
+  agentAvatarMap,
+  agentNameMap,
+  canControlSession,
+  conversationId,
+  currentUserAvatar,
+  messageGroups,
+  observerReadOnlyReason,
+  onOpenWorkspaceFile,
+  onStopMessage,
+  pendingPermissionGroups,
+  pendingSlotGroups,
+  sendPermissionResponse,
 }: UseRoomThreadSourceOptions) {
-  const { close_thread } = useGroupThread();
-  const set_source = useRoomThreadLiveStore((state) => state.set_source);
-  const clear_source = useRoomThreadLiveStore((state) => state.clear_source);
+  const { closeThread } = useGroupThread();
+  const setSource = useRoomThreadLiveStore((state) => state.set_source);
+  const clearSource = useRoomThreadLiveStore((state) => state.clear_source);
 
-  const callbacks_ref = useRef({
-    on_open_workspace_file,
-    on_stop_message,
-    send_permission_response,
+  const callbacksRef = useRef({
+    onOpenWorkspaceFile,
+    onStopMessage,
+    sendPermissionResponse,
   });
   useEffect(() => {
-    callbacks_ref.current = {
-      on_open_workspace_file,
-      on_stop_message,
-      send_permission_response,
+    callbacksRef.current = {
+      onOpenWorkspaceFile,
+      onStopMessage,
+      sendPermissionResponse,
     };
-  }, [on_open_workspace_file, on_stop_message, send_permission_response]);
+  }, [onOpenWorkspaceFile, onStopMessage, sendPermissionResponse]);
 
-  const handle_permission_response = useCallback(
+  const handlePermissionResponse = useCallback(
     (payload: PermissionDecisionPayload) =>
-      callbacks_ref.current.send_permission_response(payload),
+      callbacksRef.current.sendPermissionResponse(payload),
     [],
   );
-  const handle_stop_message = useCallback((msg_id: string) => {
-    callbacks_ref.current.on_stop_message(msg_id);
+  const handleStopMessage = useCallback((msgId: string) => {
+    callbacksRef.current.onStopMessage(msgId);
   }, []);
-  const can_open_workspace_file = Boolean(on_open_workspace_file);
-  const handle_open_workspace_file = useCallback((path: string) => {
-    callbacks_ref.current.on_open_workspace_file?.(path);
+  const canOpenWorkspaceFile = Boolean(onOpenWorkspaceFile);
+  const handleOpenWorkspaceFile = useCallback((path: string) => {
+    callbacksRef.current.onOpenWorkspaceFile?.(path);
   }, []);
 
   // 会话切换时收起 Thread。
   useEffect(() => {
-    close_thread();
-  }, [conversation_id, close_thread]);
+    closeThread();
+  }, [conversationId, closeThread]);
 
   const source = useMemo<RoomThreadSource>(
     () => ({
-      conversation_id,
-      message_groups,
-      pending_permission_groups,
-      pending_slot_groups,
-      agent_name_map,
-      agent_avatar_map,
-      current_user_avatar,
-      can_control_session,
-      observer_read_only_reason,
-      on_permission_response: handle_permission_response,
-      on_stop_message: handle_stop_message,
-      on_open_workspace_file: can_open_workspace_file
-        ? handle_open_workspace_file
+      conversation_id: conversationId,
+      message_groups: messageGroups,
+      pending_permission_groups: pendingPermissionGroups,
+      pending_slot_groups: pendingSlotGroups,
+      agent_name_map: agentNameMap,
+      agent_avatar_map: agentAvatarMap,
+      current_user_avatar: currentUserAvatar,
+      can_control_session: canControlSession,
+      observer_read_only_reason: observerReadOnlyReason,
+      on_permission_response: handlePermissionResponse,
+      on_stop_message: handleStopMessage,
+      on_open_workspace_file: canOpenWorkspaceFile
+        ? handleOpenWorkspaceFile
         : undefined,
     }),
     [
-      agent_avatar_map,
-      agent_name_map,
-      can_control_session,
-      can_open_workspace_file,
-      conversation_id,
-      current_user_avatar,
-      handle_open_workspace_file,
-      handle_permission_response,
-      handle_stop_message,
-      message_groups,
-      observer_read_only_reason,
-      pending_permission_groups,
-      pending_slot_groups,
+      agentAvatarMap,
+      agentNameMap,
+      canControlSession,
+      canOpenWorkspaceFile,
+      conversationId,
+      currentUserAvatar,
+      handleOpenWorkspaceFile,
+      handlePermissionResponse,
+      handleStopMessage,
+      messageGroups,
+      observerReadOnlyReason,
+      pendingPermissionGroups,
+      pendingSlotGroups,
     ],
   );
 
   // 入参（均已 memo / 稳定回调）不变时 source 引用恒定 → 仅真实更新才发布。
   useEffect(() => {
-    set_source(source);
-  }, [source, set_source]);
+    setSource(source);
+  }, [source, setSource]);
 
   // 卸载时清空，避免离开房间后残留陈旧切片。
   useEffect(() => {
     return () => {
-      clear_source();
+      clearSource();
     };
-  }, [clear_source]);
+  }, [clearSource]);
 }
 
 /**
- * 消费者侧：Thread 面板调用，读 active_thread + store source 派生展示数据。
+ * 消费者侧：Thread 面板调用，读 activeThread + store source 派生展示数据。
  */
 export function useRoomThreadPanel(): ThreadPanelData | null {
-  const { active_thread } = useGroupThread();
+  const { activeThread } = useGroupThread();
   const source = useRoomThreadLiveStore((state) => state.source);
   return useMemo(
-    () => derive_thread_panel_data(source, active_thread),
-    [source, active_thread],
+    () => deriveThreadPanelData(source, activeThread),
+    [source, activeThread],
   );
 }

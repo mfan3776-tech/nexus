@@ -12,10 +12,10 @@ import type { SkillMarketplaceController } from "./skills-view-model";
 
 interface SkillsUpdateHighlightProps {
   ctrl: SkillMarketplaceController;
-  on_open_skill: (skill_name: string) => void;
+  onOpenSkill: (skillName: string) => void;
 }
 
-function format_checked_time(value: number | null): string {
+function formatCheckedTime(value: number | null): string {
   if (!value) return "尚未检查";
   return new Date(value).toLocaleString("zh-CN", {
     day: "2-digit",
@@ -25,38 +25,38 @@ function format_checked_time(value: number | null): string {
   });
 }
 
-function status_label(ctrl: SkillMarketplaceController): string {
-  if (ctrl.checking_updates) return "正在检查远端版本...";
-  if (ctrl.check_update_message) return ctrl.check_update_message;
-  return `上次检查 ${format_checked_time(ctrl.last_update_checked_at)}`;
+function statusLabel(ctrl: SkillMarketplaceController): string {
+  if (ctrl.checkingUpdates) return "正在检查远端版本...";
+  if (ctrl.checkUpdateMessage) return ctrl.checkUpdateMessage;
+  return `上次检查 ${formatCheckedTime(ctrl.lastUpdateCheckedAt)}`;
 }
 
 function UpdateSkillRow({
   busy,
-  on_open,
-  on_update,
+  onOpen,
+  onUpdate,
   skill,
 }: {
   busy: boolean;
-  on_open: () => void;
-  on_update: () => void;
+  onOpen: () => void;
+  onUpdate: () => void;
   skill: SkillInfo;
 }) {
   return (
     <UiListRow
-      class_name={cn("min-h-[74px] rounded-[12px] px-2 py-2", busy && "opacity-70")}
+      className={cn("min-h-[74px] rounded-[12px] px-2 py-2", busy && "opacity-70")}
       leading={(
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-(--divider-subtle-color) bg-(--surface-panel-background) text-(--status-info-soft-text)">
           <Puzzle className="h-4 w-4" />
         </span>
       )}
-      on_click={on_open}
+      onClick={onOpen}
       right={(
         <UiButton
           disabled={busy}
           onClick={(event) => {
             event.stopPropagation();
-            on_update();
+            onUpdate();
           }}
           size="sm"
           tone="primary"
@@ -86,12 +86,12 @@ function UpdateSkillRow({
   );
 }
 
-export function SkillsUpdateHighlight({ ctrl, on_open_skill }: SkillsUpdateHighlightProps) {
-  const updates = ctrl.update_available_skills;
-  const has_failure = ctrl.check_update_message?.includes("无法检查") ?? false;
-  const should_show = ctrl.checking_updates || Boolean(ctrl.check_update_message) || updates.length > 0;
+export function SkillsUpdateHighlight({ ctrl, onOpenSkill }: SkillsUpdateHighlightProps) {
+  const updates = ctrl.updateAvailableSkills;
+  const hasFailure = ctrl.checkUpdateMessage?.includes("无法检查") ?? false;
+  const shouldShow = ctrl.checkingUpdates || Boolean(ctrl.checkUpdateMessage) || updates.length > 0;
 
-  if (!should_show) return null;
+  if (!shouldShow) return null;
 
   return (
     <section className="mb-7 rounded-[16px] border border-[color:color-mix(in_srgb,var(--warning)_24%,var(--divider-subtle-color))] bg-[color:color-mix(in_srgb,var(--warning)_5%,transparent)] px-4 py-4">
@@ -104,28 +104,28 @@ export function SkillsUpdateHighlight({ ctrl, on_open_skill }: SkillsUpdateHighl
             {updates.length ? <UiBadge tone="warning">{updates.length} 个可更新</UiBadge> : null}
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-xs text-(--text-muted)">
-            {ctrl.checking_updates ? (
+            {ctrl.checkingUpdates ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : has_failure ? (
+            ) : hasFailure ? (
               <AlertTriangle className="h-3.5 w-3.5 text-(--destructive)" />
             ) : updates.length ? (
               <Clock3 className="h-3.5 w-3.5" />
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5 text-(--success)" />
             )}
-            <span>{status_label(ctrl)}</span>
+            <span>{statusLabel(ctrl)}</span>
           </div>
         </div>
         <UiButton
-          disabled={ctrl.checking_updates}
-          onClick={() => void ctrl.handle_check_updates()}
+          disabled={ctrl.checkingUpdates}
+          onClick={() => void ctrl.handleCheckUpdates()}
           size="sm"
           tone="primary"
           type="button"
           variant="surface"
         >
-          {ctrl.checking_updates ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          {ctrl.checking_updates ? "检查中" : "重新检查"}
+          {ctrl.checkingUpdates ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+          {ctrl.checkingUpdates ? "检查中" : "重新检查"}
         </UiButton>
       </div>
 
@@ -134,9 +134,9 @@ export function SkillsUpdateHighlight({ ctrl, on_open_skill }: SkillsUpdateHighl
           {updates.map((skill) => (
             <UpdateSkillRow
               key={skill.name}
-              busy={ctrl.busy_skill_name === skill.name}
-              on_open={() => on_open_skill(skill.name)}
-              on_update={() => void ctrl.handle_update_single(skill.name)}
+              busy={ctrl.busySkillName === skill.name}
+              onOpen={() => onOpenSkill(skill.name)}
+              onUpdate={() => void ctrl.handleUpdateSingle(skill.name)}
               skill={skill}
             />
           ))}

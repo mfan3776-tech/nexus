@@ -6,6 +6,7 @@ import "strings"
 func (s *Server) mountRoutes() {
 	s.mountCoreRoutes()
 	s.mountProviderRoutes()
+	s.mountAdminRoutes()
 	s.mountAgentRoutes()
 	s.mountRoomRoutes()
 	s.mountCapabilityRoutes()
@@ -13,6 +14,22 @@ func (s *Server) mountRoutes() {
 	s.mountGoalRoutes()
 	s.mountPlaceholderRoutes()
 	s.mountWebAppRoutes()
+}
+
+// mountAdminRoutes 挂载管理员运营接口。
+func (s *Server) mountAdminRoutes() {
+	s.router.Get(s.prefixPath("/admin/subscription/overview"), s.handlers.subscription.HandleOverview)
+	s.router.Post(s.prefixPath("/admin/subscription/plans"), s.handlers.subscription.HandleUpsertPlan)
+	s.router.Put(s.prefixPath("/admin/subscription/plans/{plan_key}"), s.handlers.subscription.HandleUpsertPlan)
+	s.router.Put(s.prefixPath("/admin/subscription/users/{user_id}"), s.handlers.subscription.HandleUpdateUserSubscription)
+	s.router.Get(s.prefixPath("/admin/subscription/providers"), s.handlers.provider.HandleListSubscriptionProviderConfigs)
+	s.router.Post(s.prefixPath("/admin/subscription/providers"), s.handlers.provider.HandleCreateSubscriptionProviderConfig)
+	s.router.Post(s.prefixPath("/admin/subscription/providers/{provider}/models/fetch"), s.handlers.provider.HandleFetchSubscriptionProviderModels)
+	s.router.Put(s.prefixPath("/admin/subscription/providers/{provider}/models/{model_id}"), s.handlers.provider.HandleUpdateSubscriptionProviderModel)
+	s.router.Post(s.prefixPath("/admin/subscription/providers/{provider}/test"), s.handlers.provider.HandleTestSubscriptionProviderConfig)
+	s.router.Post(s.prefixPath("/admin/subscription/providers/{provider}/models/{model_id}/test"), s.handlers.provider.HandleTestSubscriptionProviderModel)
+	s.router.Put(s.prefixPath("/admin/subscription/providers/{provider}"), s.handlers.provider.HandleUpdateSubscriptionProviderConfig)
+	s.router.Delete(s.prefixPath("/admin/subscription/providers/{provider}"), s.handlers.provider.HandleDeleteSubscriptionProviderConfig)
 }
 
 // prefixPath 返回带 config.APIPrefix 前缀的完整路径。
@@ -103,6 +120,7 @@ func (s *Server) mountAgentRoutes() {
 	s.router.Get(s.prefixPath("/sessions"), s.handlers.agent.HandleListSessions)
 	s.router.Post(s.prefixPath("/sessions"), s.handlers.agent.HandleCreateSession)
 	s.router.Get(s.prefixPath("/sessions/messages"), s.handlers.agent.HandleSessionMessagesByQuery)
+	s.router.Get(s.prefixPath("/sessions/rounds"), s.handlers.agent.HandleSessionRoundsByQuery)
 	s.router.Get(s.prefixPath("/sessions/{session_key}/messages"), s.handlers.agent.HandleSessionMessages)
 	s.router.Get(s.prefixPath("/sessions/{session_key}/tasks"), s.handlers.agent.HandleSessionSubagentTasks)
 	s.router.Get(s.prefixPath("/sessions/{session_key}/tasks/{task_id}/messages"), s.handlers.agent.HandleSessionSubagentTaskMessages)

@@ -8,53 +8,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added a Room Workflow workbench with persisted workflow definitions, node DAG metadata, composer slash-command launch, Room runtime dispatch, durable node attempts for resume/retry, run records, and a Claude-style orchestration panel.
-- Added workflow node attempt updates from Room subagent task events so workflow runs retain task ids, status transitions, outputs, errors, and audit events for resume/retry.
-- Added workflow node retry dispatch so failed, cancelled, or skipped node attempts can create a new durable attempt and rerun through Room.
-- Preserved workflow node identifiers on subagent task events so workflow runs can bind tasks to exact node attempts when the runtime provides `node_key` or `node_run_id`.
-- Included workflow node metadata contracts in Room dispatch instructions and default JS templates so subagent tasks can carry exact node identifiers.
-- Added a backend JS workflow runner that executes saved workflow scripts, captures `agent()` and checkpoint calls, dispatches each agent call as a node attempt, and creates dynamic node runs for script fan-out.
-- Added Claude-style workflow file discovery from `.claude/workflows`, `~/.claude/workflows`, and Claude plugin workflow directories, with synced slash commands and `args` support for workflow scripts.
-- Added Claude workflow script API compatibility for `log`, `phase`, `parallel`, multi-step `pipeline`, `budget.remaining`, and agent `phase`/`agentType`/`schema` dispatch metadata.
-- Added Claude workflow `whenToUse` and `phases` metadata preservation, phase display in the Room Workflow panel, and Goal metadata in the default JS template.
-- Added `/workflows` system slash-command handling in Room chat so the published command opens the Workflow orchestration panel instead of being sent as a normal agent message.
-- Added Claude-style Workflow slash-command suggestions in the Room composer so typing `/` exposes reusable workflow commands before launch.
-- Added editing for database-backed Workflow definitions, including script/title/description/slash-command saves from the Room Workflow panel and a backend PATCH API.
-- Added resumable workflow script execution with stable agent call keys, cached node results, pending/yield semantics, and automatic JS resume after Room subagent task completion.
-- Added expandable Workflow run details that expose persisted node attempts, task ids, checkpoints, call keys, output summaries, errors, and the full event timeline for resume/retry inspection.
-- Preserved JS workflow agent call metadata in static DAG node inputs so node retries keep the original call key, checkpoint, phase, and resume contract.
-- Persisted JS agent retry policy on workflow node attempts and automatically retried failed node runs until `retry.maxAttempts` is reached.
-- Treated completed workflow task events with structured failed, cancelled, or skipped patch status as terminal node attempt states so the default JS template can expose retryable nodes.
-- Preserved structured failed node patches for JS resume decisions and mapped `needs_retry` script results to failed workflow runs.
-- Added live Room Workflow refresh with server-side `workflow_changed` WebSocket events and local mutation events so slash-command launches, retries, and JS resume progress are visible without manual refresh.
-- Added Room Goal binding for Workflow runs, including current-goal launch, subagent task metadata, dispatch instructions, live workflow events, and run-card visibility.
-- Added session-scoped Agent SDK provider cache JSONL diagnostics for `nxs` instead of defaulting the runtime diagnostics setting to stderr logs.
-- Added real background subagent task lifecycle support across SDK task events, Nexus indexing, and DM/Room task transcript UI.
-- Added a Background Tasks follow-up composer that queues messages to running subagents and refreshes the subagent transcript.
+
+- Added a Room Workflow workbench with persisted workflow definitions, node DAG metadata, Claude-style JS scripts, slash-command launch, Room runtime dispatch, durable node attempts, run records, and orchestration panel details.
+- Added Claude workflow file discovery from `.claude/workflows`, `~/.claude/workflows`, and Claude plugin workflow directories, including metadata preservation, synced commands, `args` support, and workflow file removal cleanup.
+- Added resumable JS workflow execution with stable agent call keys, cached node results, pending/yield semantics, dynamic fan-out node runs, retry policy metadata, automatic resume after Room task completion, and run definition snapshots.
+- Added `/workflows` and reusable Workflow slash-command handling in Room chat, including composer command suggestions, active-only command publication, current Goal binding, live workflow refresh events, and Room Goal run-card visibility.
 
 ### Fixed
-- Returned Workflow validation errors for duplicate definition names or command names and released command names when a Workflow command is disabled.
-- Disabled the Workflow panel run action for draft or archived definitions so the UI matches the active-only backend run contract.
-- Snapshotted workflow definitions into each run so long-running resume and retry paths keep using the script and DAG that launched the run even after the reusable definition is edited.
-- Reserved the system `/workflows` command so database-backed workflows cannot save it and file-backed workflows with that name sync without publishing a conflicting command.
-- Kept Claude workflow file sync working when a file workflow command collides with an existing database workflow command by preserving the file definition and disabling only the conflicting file command.
-- Kept Workflow slash commands and new runs limited to active definitions, with system `/workflows` taking precedence over colliding workflow commands.
-- Aligned the default workflow template discovery agent label with its DAG node key so generated runs retain the discovery node run id for resume and retry.
-- Hid file-backed workflow definitions and slash commands after their source Claude workflow JS file is removed.
-- Fixed imported Skill updates when the cached `.nexus-skill.json` manifest is missing but the database still has the import metadata.
-- Fixed a flaky reciprocal Room public mention test by waiting for both mention rounds to finish before cleanup.
-- Fixed a Room `RunningSubagents` data race by making the post-round subagent wait flag atomic.
-- Fixed subagent task progress status inference so incomplete or negated completion text is not marked completed.
-- Made Skill update checks surface available updates at the top of the library and added clearer busy states for update and import actions.
-- Changed Skill library updates to first check imported skill sources and only show per-skill update actions when a newer remote version is detected.
-- Refined desktop window chrome on macOS and Windows so native title bars align with the shared Nexus surface palette.
-- Tightened the desktop sidebar brand header and chat/contact list density.
-- Resumed DM and Room Goal continuations after background subagent terminal notifications instead of suppressing waiting rounds as empty progress.
-- Preserved SDK terminal `errors` text in round failure summaries instead of falling back to a generic runtime failure message.
-- Restored the scroll-to-bottom affordance inside Room Thread detail panels.
-- Fixed Room Goal auto-continuation from background contexts so missing request ownership no longer makes active Room Goals disappear.
-- Clarified conversation connection error copy and provider retry UI so runtime stalls are not presented as a stopped backend service.
-- Preserved runtime `compact_boundary` system events so context compaction is visible in conversation history.
+
+- Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
+- Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.
+- Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.
+
+## [0.1.25] - 2026-07-05
+
+### Changed
+
+- Rebuilt desktop releases against the refreshed stable `nxs` runtime channel so packaged apps include `nxs-v0.1.11` with the bundled `rg` sidecar.
+
+## [0.1.24] - 2026-07-05
+
+### Changed
+
+- Streamlined runtime startup success logging, Goal runtime usage test logging, and PNPM command selection.
+- Limited the KingHwa font override to chat output so the rest of the UI keeps the standard typography.
+
+### Fixed
+
+- Kept the Agent tool available in runtime allowed-tool lists.
+- Propagated submit interrupt reasons through the SDK bridge and classified SDK abort stream closes as intentional interrupts instead of generic runtime failures.
+
+## [0.1.23] - 2026-07-04
+
+### Added
+
+- Added session-scoped provider diagnostics for `nxs` and surfaced background subagent task lifecycle events across indexing, DM, and Room transcripts.
+- Added Background Tasks follow-up messaging, conversation session navigation, subscription operations, and Room Goal loop/title improvements.
+
+### Changed
+
+- Refined Skill update discovery, update/import busy states, desktop window chrome, sidebar density, runtime retry copy, and frontend camelCase module boundaries.
+- Updated bridge/runtime integration for subagent tasks and provider diagnostics while reducing noisy SDK stderr output.
+
+### Fixed
+
+- Fixed imported Skill update recovery, partial Skill redeploy failure reporting, title generation, room conversation sorting, GLM runtime ToolSearch behavior, and spreadsheet preview dependency regressions.
+- Fixed subagent and Goal continuation regressions, Room thread scrolling, WebSocket recovery, compact-boundary visibility, terminal error summaries, and several Room runtime data races.
+- Renumbered post-merge sqlite/postgres migrations so versions 44, 45, and 46 apply without duplicate Goose migration versions.
+
+### Security
+
+- Cleared frontend audit findings by overriding vulnerable transitive `js-yaml` and `@babel/core` versions.
 
 ## [0.1.22] - 2026-06-22
 

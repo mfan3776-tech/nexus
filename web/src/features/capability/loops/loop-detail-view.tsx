@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Copy } from "lucide-react";
 
-import { get_loop_api } from "@/lib/api/loop-api";
-import { write_text_to_clipboard } from "@/hooks/ui/clipboard";
+import { getLoopApi } from "@/lib/api/loop-api";
+import { writeTextToClipboard } from "@/hooks/ui/clipboard";
+import { useResettableState } from "@/hooks/ui/use-resettable-state";
 import { useI18n } from "@/shared/i18n/i18n-context";
 import { UiButton } from "@/shared/ui/button";
 import { WorkspaceSurfaceScaffold } from "@/shared/ui/workspace/surface/workspace-surface-scaffold";
@@ -12,55 +13,60 @@ import type { LoopCatalogItem } from "@/types/capability/loop";
 
 interface LoopDetailViewProps {
   slug: string;
-  on_back: () => void;
+  onBack: () => void;
 }
 
-export function LoopDetailView({ slug, on_back }: LoopDetailViewProps) {
+interface LoopDetailState {
+  error: string | null;
+  loading: boolean;
+  loop: LoopCatalogItem | null;
+}
+
+export function LoopDetailView({ slug, onBack: onBack }: LoopDetailViewProps) {
   const { locale, t } = useI18n();
-  const [loop, set_loop] = useState<LoopCatalogItem | null>(null);
-  const [loading, set_loading] = useState(true);
-  const [error, set_error] = useState<string | null>(null);
-  const [copied, set_copied] = useState(false);
+  const [state, setState] = useResettableState<LoopDetailState>(
+    { error: null, loading: true, loop: null },
+    `${slug}\x1f${locale}`,
+  );
+  const [copied, setCopied] = useState(false);
+  const { error, loading, loop } = state;
 
   useEffect(() => {
     let cancelled = false;
-    set_loading(true);
-    set_error(null);
-    get_loop_api(slug, locale)
+    getLoopApi(slug, locale)
       .then((item) => {
         if (!cancelled) {
-          set_loop(item);
+          setState({ error: null, loading: false, loop: item });
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          set_error(err instanceof Error ? err.message : t("capability.loops_loading_failed"));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          set_loading(false);
+          setState({
+            error: err instanceof Error ? err.message : t("capability.loops_loading_failed"),
+            loading: false,
+            loop: null,
+          });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [locale, slug, t]);
+  }, [locale, setState, slug, t]);
 
-  const copy_prompt = async () => {
+  const copyPrompt = async () => {
     if (!loop) {
       return;
     }
-    if (await write_text_to_clipboard(loop.kickoff_prompt)) {
-      set_copied(true);
-      window.setTimeout(() => set_copied(false), 1800);
+    if (await writeTextToClipboard(loop.kickoff_prompt)) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
     }
   };
 
   return (
-    <WorkspaceSurfaceScaffold body_scrollable stable_gutter>
+    <WorkspaceSurfaceScaffold bodyScrollable stableGutter>
       <div className="mx-auto w-full max-w-[960px] px-4 py-5 sm:px-6 lg:px-8">
-        <UiButton size="sm" variant="text" onClick={on_back}>
+        <UiButton size="sm" variant="text" onClick={onBack}>
           <ArrowLeft className="h-4 w-4" />
           {t("common.back")}
         </UiButton>
@@ -95,7 +101,7 @@ export function LoopDetailView({ slug, on_back }: LoopDetailViewProps) {
                     {loop.description}
                   </p>
                 </div>
-                <UiButton class_name="shrink-0" size="sm" onClick={() => void copy_prompt()}>
+                <UiButton className="shrink-0" size="sm" onClick={() => void copyPrompt()}>
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   {t("capability.loops_copy_prompt")}
                 </UiButton>
@@ -157,7 +163,7 @@ export function LoopDetailView({ slug, on_back }: LoopDetailViewProps) {
             <section>
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 className="text-[18px] font-semibold text-(--text-strong)">{t("capability.loops_kickoff_prompt")}</h2>
-                <UiButton size="sm" variant="surface" onClick={() => void copy_prompt()}>
+                <UiButton size="sm" variant="surface" onClick={() => void copyPrompt()}>
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   {t("capability.loops_copy_prompt")}
                 </UiButton>

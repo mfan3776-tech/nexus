@@ -12,18 +12,18 @@ import {
   CapabilityPageLayout,
   CapabilitySectionHeader,
 } from "@/features/capability/shared/capability-page-layout";
-import { list_loops_api } from "@/lib/api/loop-api";
+import { listLoopsApi } from "@/lib/api/loop-api";
 import { useI18n } from "@/shared/i18n/i18n-context";
 import { UiIconButton } from "@/shared/ui/button";
 import { WorkspaceSurfaceScaffold } from "@/shared/ui/workspace/surface/workspace-surface-scaffold";
 import type { LoopCatalogItem } from "@/types/capability/loop";
-import { write_text_to_clipboard } from "@/hooks/ui/clipboard";
+import { writeTextToClipboard } from "@/hooks/ui/clipboard";
 
 import { LoopDetailView } from "./loop-detail-view";
 
 const ALL_CATEGORIES = "__all__";
 
-function matches_loop(loop: LoopCatalogItem, query: string): boolean {
+function matchesLoop(loop: LoopCatalogItem, query: string): boolean {
   if (!query) {
     return true;
   }
@@ -42,31 +42,31 @@ export function LoopsDirectory() {
   const { locale, t } = useI18n();
   const navigate = useNavigate();
   const { slug } = useParams<{ slug?: string }>();
-  const [loops, set_loops] = useState<LoopCatalogItem[]>([]);
-  const [query, set_query] = useState("");
-  const [category, set_category] = useState(ALL_CATEGORIES);
-  const [loading, set_loading] = useState(true);
-  const [error, set_error] = useState<string | null>(null);
-  const [copied_slug, set_copied_slug] = useState<string | null>(null);
+  const [loops, setLoops] = useState<LoopCatalogItem[]>([]);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState(ALL_CATEGORIES);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    set_loading(true);
-    set_error(null);
-    list_loops_api(locale)
+    setLoading(true);
+    setError(null);
+    listLoopsApi(locale)
       .then((items) => {
         if (!cancelled) {
-          set_loops(items);
+          setLoops(items);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          set_error(err instanceof Error ? err.message : t("capability.loops_loading_failed"));
+          setError(err instanceof Error ? err.message : t("capability.loops_loading_failed"));
         }
       })
       .finally(() => {
         if (!cancelled) {
-          set_loading(false);
+          setLoading(false);
         }
       });
     return () => {
@@ -74,7 +74,7 @@ export function LoopsDirectory() {
     };
   }, [locale, t]);
 
-  const category_options = useMemo(() => {
+  const categoryOptions = useMemo(() => {
     const categories = Array.from(new Set(loops.map((loop) => loop.category))).sort();
     return [
       { value: ALL_CATEGORIES, label: t("capability.category_all") },
@@ -82,51 +82,51 @@ export function LoopsDirectory() {
     ];
   }, [loops, t]);
 
-  const filtered_loops = useMemo(() => {
-    const normalized_query = query.trim().toLowerCase();
+  const filteredLoops = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
     return loops.filter((loop) =>
       (category === ALL_CATEGORIES || loop.category === category) &&
-      matches_loop(loop, normalized_query),
+      matchesLoop(loop, normalizedQuery),
     );
   }, [category, loops, query]);
 
-  const copy_prompt = async (loop: LoopCatalogItem) => {
-    await write_text_to_clipboard(loop.kickoff_prompt);
-    set_copied_slug(loop.slug);
-    window.setTimeout(() => set_copied_slug((current) => current === loop.slug ? null : current), 1800);
+  const copyPrompt = async (loop: LoopCatalogItem) => {
+    await writeTextToClipboard(loop.kickoff_prompt);
+    setCopiedSlug(loop.slug);
+    window.setTimeout(() => setCopiedSlug((current) => current === loop.slug ? null : current), 1800);
   };
 
   if (slug) {
     return (
       <LoopDetailView
         slug={slug}
-        on_back={() => navigate(AppRouteBuilders.loops())}
+        onBack={() => navigate(AppRouteBuilders.loops())}
       />
     );
   }
 
   return (
-    <WorkspaceSurfaceScaffold body_scrollable stable_gutter>
+    <WorkspaceSurfaceScaffold bodyScrollable stableGutter>
       <CapabilityPageLayout
         description={t("capability.loops_intro_description")}
         title={t("capability.loops_intro_title")}
       >
         <CapabilityFilterBar>
           <CapabilityFilterSearchInput
-            on_change={set_query}
+            onChange={setQuery}
             placeholder={t("capability.loops_search_placeholder")}
             value={query}
           />
           <CapabilityFilterSelect
-            aria_label={t("capability.loops_filter_aria")}
-            on_change={set_category}
-            options={category_options}
+            ariaLabel={t("capability.loops_filter_aria")}
+            onChange={setCategory}
+            options={categoryOptions}
             value={category}
           />
         </CapabilityFilterBar>
 
         <CapabilitySectionHeader
-          count={t("capability.loops_badge", { count: filtered_loops.length })}
+          count={t("capability.loops_badge", { count: filteredLoops.length })}
           title={t("capability.loops")}
         />
 
@@ -134,19 +134,19 @@ export function LoopsDirectory() {
           <div className="py-10 text-[13px] text-(--text-muted)">{t("capability.connectors_loading")}</div>
         ) : error ? (
           <div className="py-10 text-[13px] text-(--destructive)">{error}</div>
-        ) : filtered_loops.length === 0 ? (
+        ) : filteredLoops.length === 0 ? (
           <div className="py-10 text-[13px] text-(--text-muted)">{t("capability.loops_empty")}</div>
         ) : (
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {filtered_loops.map((loop) => (
+            {filteredLoops.map((loop) => (
               <div
                 className="cursor-pointer rounded-[8px] border border-(--divider-subtle-color) bg-(--surface-raised-background) p-4 transition-colors hover:bg-(--surface-interactive-hover-background)"
                 key={loop.slug}
-                onClick={() => navigate(AppRouteBuilders.loop_detail(loop.slug))}
+                onClick={() => navigate(AppRouteBuilders.loopDetail(loop.slug))}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    navigate(AppRouteBuilders.loop_detail(loop.slug));
+                    navigate(AppRouteBuilders.loopDetail(loop.slug));
                   }
                 }}
                 role="button"
@@ -169,15 +169,15 @@ export function LoopsDirectory() {
                   </div>
                   <UiIconButton
                     aria-label={t("capability.loops_copy_prompt")}
-                    class_name="shrink-0"
+                    className="shrink-0"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void copy_prompt(loop);
+                      void copyPrompt(loop);
                     }}
                     size="md"
                     variant="ghost"
                   >
-                    {copied_slug === loop.slug ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {copiedSlug === loop.slug ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </UiIconButton>
                 </div>
 
