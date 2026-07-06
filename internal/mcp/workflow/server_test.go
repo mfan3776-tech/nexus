@@ -74,6 +74,27 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
 		},
+		Events: []protocol.WorkflowEvent{
+			{
+				EventID:   "event-1",
+				RunID:     runID,
+				EventType: "script_waiting",
+				Message:   "Workflow waiting for agent calls.",
+				Payload: map[string]any{
+					"latest_phase": "Verify",
+					"checkpoints":  []any{map[string]any{"name": "Verify"}},
+				},
+			},
+		},
+		Artifacts: []protocol.WorkflowArtifact{
+			{
+				ArtifactID: "artifact-1",
+				RunID:      runID,
+				Kind:       "markdown",
+				Title:      "Synthesis",
+				Content:    "verified summary",
+			},
+		},
 	}, nil
 }
 
@@ -285,6 +306,19 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	}
 	if svc.getRunID != "run-1" {
 		t.Fatalf("get run id = %s", svc.getRunID)
+	}
+	var getPayload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &getPayload); err != nil {
+		t.Fatalf("get output 不是 JSON: %v", err)
+	}
+	getRun := getPayload["run"].(map[string]any)
+	events := getRun["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["event_type"] != "script_waiting" {
+		t.Fatalf("run events 未输出: %+v", getRun["events"])
+	}
+	artifacts := getRun["artifacts"].([]any)
+	if len(artifacts) != 1 || artifacts[0].(map[string]any)["content"] != "verified summary" {
+		t.Fatalf("run artifacts 未输出: %+v", getRun["artifacts"])
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "pause_workflow", map[string]any{"run_id": "run-1", "reason": "review checkpoint"})

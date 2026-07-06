@@ -123,8 +123,8 @@ func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool
 func getWorkflowRun(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
 	return sdktool.Tool{
 		Name:        "get_workflow_run",
-		Description: "Get one workflow run in this Room conversation, including active task ids and node attempt ids needed for workflow control and retry_workflow_node.",
-		SearchHint:  "workflow run details node_run_id status error pause cancel retry resume get",
+		Description: "Get one workflow run in this Room conversation, including node attempts, events, and artifacts needed for workflow recovery.",
+		SearchHint:  "workflow run details node_run_id status error events artifacts checkpoint logs pause cancel retry resume get",
 		AlwaysLoad:  true,
 		InputSchema: objectSchema(map[string]any{
 			"run_id": stringSchema("Workflow run id."),
@@ -399,6 +399,8 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["summary"] = run.Summary
 	item["error"] = run.Error
 	item["node_runs"] = workflowNodeRunOutputs(run.NodeRuns)
+	item["events"] = workflowEventOutputs(run.Events)
+	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
 	return item
 }
 
@@ -443,6 +445,37 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 		"started_at":    item.StartedAt,
 		"finished_at":   item.FinishedAt,
 	}
+}
+
+func workflowEventOutputs(items []protocol.WorkflowEvent) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, map[string]any{
+			"event_id":   item.EventID,
+			"event_type": item.EventType,
+			"node_id":    item.NodeID,
+			"message":    item.Message,
+			"payload":    item.Payload,
+			"created_at": item.CreatedAt,
+		})
+	}
+	return result
+}
+
+func workflowArtifactOutputs(items []protocol.WorkflowArtifact) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, map[string]any{
+			"artifact_id": item.ArtifactID,
+			"node_id":     item.NodeID,
+			"kind":        item.Kind,
+			"title":       item.Title,
+			"uri":         item.URI,
+			"content":     item.Content,
+			"created_at":  item.CreatedAt,
+		})
+	}
+	return result
 }
 
 func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
