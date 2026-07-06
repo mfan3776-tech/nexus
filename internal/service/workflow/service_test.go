@@ -418,6 +418,129 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	}
 }
 
+func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-target-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-worker"},
+			},
+			MemberAgents: []protocol.Agent{
+				{AgentID: "agent-host", Name: "host"},
+				{AgentID: "agent-worker", Name: "Legacy Analyst", VibeTags: []string{"legacy-analyst"}},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:       "v2:legacy-audit",
+				Prompt:    "audit legacy system",
+				Label:     "audit",
+				AgentType: "code-modernization:legacy-analyst",
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "target-flow",
+		Title:       "Target flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "audit", Title: "Audit", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	firstRequest := room.requests[0]
+	if len(firstRequest.TargetAgentIDs) != 1 || firstRequest.TargetAgentIDs[0] != "agent-worker" {
+		t.Fatalf("first target agent ids = %+v", firstRequest.TargetAgentIDs)
+	}
+	if firstRequest.InputOptions.Metadata["workflow_agent_type"] != "code-modernization:legacy-analyst" ||
+		firstRequest.InputOptions.Metadata["target_agent_ids"] != "agent-worker" {
+		t.Fatalf("first metadata = %+v", firstRequest.InputOptions.Metadata)
+	}
+	firstRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-target-original",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 10, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	firstRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-target-original",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 10, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+	failedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed ||
+		workflowString(failedRun.NodeRuns[0].Input["agent_type"]) != "code-modernization:legacy-analyst" {
+		t.Fatalf("failed node run = %+v", failedRun.NodeRuns[0])
+	}
+
+	if _, err = service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "retry same target",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after retry = %d, want 2", len(room.requests))
+	}
+	retryRequest := room.requests[1]
+	if len(retryRequest.TargetAgentIDs) != 1 || retryRequest.TargetAgentIDs[0] != "agent-worker" {
+		t.Fatalf("retry target agent ids = %+v", retryRequest.TargetAgentIDs)
+	}
+	if retryRequest.InputOptions.Metadata["workflow_agent_type"] != "code-modernization:legacy-analyst" ||
+		retryRequest.InputOptions.Metadata["target_agent_ids"] != "agent-worker" {
+		t.Fatalf("retry metadata = %+v", retryRequest.InputOptions.Metadata)
+	}
+}
+
 func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

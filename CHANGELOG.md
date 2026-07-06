@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Workflow active run recovery scans on Room surfaces and server startup so persisted, resumable runs can continue after reconnects or restarts without reopening each run manually.
 - Added persisted Workflow script artifacts so JS workflows can record reusable run outputs that remain visible in Room Workflow run details after resume or reload.
 - Added Workflow run pause and cancel controls so long-running Room workflows can stop automatic continuation, resume manually, or terminate active node attempts.
+- Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 
 ### Changed
 

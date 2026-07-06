@@ -183,11 +183,16 @@ func (s *Service) dispatchRetriedNodeRun(
 	previous protocol.WorkflowNodeRun,
 	retry protocol.WorkflowNodeRun,
 ) (*protocol.WorkflowRun, error) {
-	targetAgentIDs, err := s.resolveRoomRunTargets(ctx, run.ConversationID)
+	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
+	if err != nil {
+		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
+	}
+	targetAgentIDs, err := workflowNodeRunTargetAgentIDs(contextValue, defaultTargetAgentIDs, retry)
 	if err != nil {
 		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
 	}
 	metadata := retryNodeMetadata(definition, run, previous, retry)
+	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
 	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,

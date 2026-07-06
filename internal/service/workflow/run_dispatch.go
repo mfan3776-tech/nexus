@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -16,6 +17,21 @@ import (
 type roomRunner interface {
 	HandleChat(context.Context, roomsvc.ChatRequest) error
 	GetConversationContext(context.Context, string) (*protocol.ConversationContextAggregate, error)
+}
+
+var workflowTargetRefKeys = []string{
+	"target_agent_ids",
+	"targetAgentIds",
+	"target_agent_id",
+	"targetAgentId",
+	"agent_id",
+	"agentId",
+	"target_agent",
+	"targetAgent",
+	"target_agent_name",
+	"targetAgentName",
+	"agent_name",
+	"agentName",
 }
 
 func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.WorkflowDefinition, run *protocol.WorkflowRun) (*protocol.WorkflowRun, error) {
@@ -45,7 +61,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	run protocol.WorkflowRun,
 	scriptResult workflowScriptResult,
 ) (*protocol.WorkflowRun, error) {
-	targetAgentIDs, err := s.resolveRoomRunTargets(ctx, run.ConversationID)
+	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
 	if err != nil {
 		return s.recordRunDispatchFailure(ctx, run, err)
 	}
@@ -70,6 +86,10 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		}
 		current = nextRun
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
+		targetAgentIDs, err := workflowAgentCallTargetAgentIDs(contextValue, defaultTargetAgentIDs, selected, call)
+		if err != nil {
+			return s.recordRunDispatchFailure(ctx, current, err)
+		}
 		updatedRun, err := s.dispatchWorkflowNodeAgentCall(ctx, definition, current, selected, call, index, targetAgentIDs)
 		if err != nil {
 			return updatedRun, err
@@ -90,17 +110,24 @@ func (s *Service) shouldDispatchRoomRun(run *protocol.WorkflowRun) bool {
 		strings.TrimSpace(run.SessionKey) != ""
 }
 
-func (s *Service) resolveRoomRunTargets(ctx context.Context, conversationID string) ([]string, error) {
+func (s *Service) resolveRoomRunContextAndDefaultTargets(ctx context.Context, conversationID string) (*protocol.ConversationContextAggregate, []string, error) {
 	contextValue, err := s.room.GetConversationContext(ctx, strings.TrimSpace(conversationID))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if contextValue == nil {
-		return nil, fmt.Errorf("workflow room conversation not found: %s", strings.TrimSpace(conversationID))
+		return nil, nil, fmt.Errorf("workflow room conversation not found: %s", strings.TrimSpace(conversationID))
+	}
+	return contextValue, workflowDefaultTargetAgentIDs(contextValue), nil
+}
+
+func workflowDefaultTargetAgentIDs(contextValue *protocol.ConversationContextAggregate) []string {
+	if contextValue == nil {
+		return nil
 	}
 	hostAgentID := strings.TrimSpace(contextValue.Room.HostAgentID)
 	if hostAgentID != "" && isRoomMemberAgent(contextValue.Members, hostAgentID) {
-		return []string{hostAgentID}, nil
+		return []string{hostAgentID}
 	}
 	agentIDs := make([]string, 0, 1)
 	for _, member := range contextValue.Members {
@@ -114,9 +141,9 @@ func (s *Service) resolveRoomRunTargets(ctx context.Context, conversationID stri
 		agentIDs = append(agentIDs, agentID)
 	}
 	if len(agentIDs) == 1 {
-		return agentIDs, nil
+		return agentIDs
 	}
-	return nil, nil
+	return nil
 }
 
 func isRoomMemberAgent(members []protocol.MemberRecord, agentID string) bool {
@@ -131,6 +158,232 @@ func isRoomMemberAgent(members []protocol.MemberRecord, agentID string) bool {
 		}
 	}
 	return false
+}
+
+func workflowAgentCallTargetAgentIDs(
+	contextValue *protocol.ConversationContextAggregate,
+	defaultTargetAgentIDs []string,
+	nodeRun protocol.WorkflowNodeRun,
+	call workflowScriptAgentCall,
+) ([]string, error) {
+	if refs := workflowNodeRunTargetRefs(nodeRun, call); len(refs) > 0 {
+		return workflowTargetAgentIDsForRefs(contextValue, refs)
+	}
+	if targets := workflowAgentIDsForType(contextValue, call.AgentType); len(targets) > 0 {
+		return targets, nil
+	}
+	return append([]string(nil), defaultTargetAgentIDs...), nil
+}
+
+func workflowNodeRunTargetAgentIDs(
+	contextValue *protocol.ConversationContextAggregate,
+	defaultTargetAgentIDs []string,
+	nodeRun protocol.WorkflowNodeRun,
+) ([]string, error) {
+	if refs := workflowNodeRunInputTargetRefs(nodeRun); len(refs) > 0 {
+		return workflowTargetAgentIDsForRefs(contextValue, refs)
+	}
+	if targets := workflowAgentIDsForType(contextValue, workflowFirstNonEmpty(
+		workflowString(nodeRun.Input["agent_type"]),
+		workflowString(nodeRun.Input["workflow_agent_type"]),
+	)); len(targets) > 0 {
+		return targets, nil
+	}
+	return append([]string(nil), defaultTargetAgentIDs...), nil
+}
+
+func workflowNodeRunTargetRefs(nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) []string {
+	refs := workflowMetadataTargetRefs(call.Metadata)
+	if len(refs) == 0 {
+		refs = appendWorkflowTargetRefs(refs, workflowNodeRunExecutorRefTarget(nodeRun))
+	}
+	return refs
+}
+
+func workflowNodeRunInputTargetRefs(nodeRun protocol.WorkflowNodeRun) []string {
+	refs := workflowInputTargetRefs(nodeRun.Input)
+	if len(refs) == 0 {
+		refs = appendWorkflowTargetRefs(refs, workflowNodeRunExecutorRefTarget(nodeRun))
+	}
+	return refs
+}
+
+func workflowNodeRunExecutorRefTarget(nodeRun protocol.WorkflowNodeRun) string {
+	if nodeRun.ExecutorType != "" && nodeRun.ExecutorType != protocol.WorkflowExecutorTypeAgent {
+		return ""
+	}
+	return strings.TrimSpace(nodeRun.ExecutorRef)
+}
+
+func workflowMetadataTargetRefs(metadata map[string]string) []string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, 2)
+	for _, key := range workflowTargetRefKeys {
+		refs = appendWorkflowTargetRefs(refs, metadata[key])
+	}
+	return refs
+}
+
+func workflowInputTargetRefs(input map[string]any) []string {
+	if len(input) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, 2)
+	for _, key := range workflowTargetRefKeys {
+		refs = appendWorkflowTargetRefs(refs, workflowString(input[key]))
+	}
+	if metadata, ok := workflowMap(input["metadata"]); ok {
+		for _, key := range workflowTargetRefKeys {
+			refs = appendWorkflowTargetRefs(refs, workflowString(metadata[key]))
+		}
+	}
+	return refs
+}
+
+func appendWorkflowTargetRefs(refs []string, value string) []string {
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t'
+	}) {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			refs = append(refs, part)
+		}
+	}
+	return refs
+}
+
+func workflowTargetAgentIDsForRefs(contextValue *protocol.ConversationContextAggregate, refs []string) ([]string, error) {
+	targets := make([]string, 0, len(refs))
+	seen := map[string]struct{}{}
+	for _, ref := range refs {
+		agentID := workflowAgentIDForRef(contextValue, ref)
+		if agentID == "" {
+			return nil, fmt.Errorf("workflow target agent is not a room member: %s", strings.TrimSpace(ref))
+		}
+		if _, exists := seen[agentID]; exists {
+			continue
+		}
+		seen[agentID] = struct{}{}
+		targets = append(targets, agentID)
+	}
+	return targets, nil
+}
+
+func workflowAgentIDForRef(contextValue *protocol.ConversationContextAggregate, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || contextValue == nil {
+		return ""
+	}
+	if isRoomMemberAgent(contextValue.Members, ref) {
+		return ref
+	}
+	refKey := workflowAgentTargetKey(ref)
+	for _, agent := range contextValue.MemberAgents {
+		if !isRoomMemberAgent(contextValue.Members, agent.AgentID) {
+			continue
+		}
+		if workflowAgentMatchesTargetKey(agent, refKey) {
+			return strings.TrimSpace(agent.AgentID)
+		}
+	}
+	return ""
+}
+
+func workflowAgentIDsForType(contextValue *protocol.ConversationContextAggregate, agentType string) []string {
+	keys := workflowAgentTypeKeys(agentType)
+	if len(keys) == 0 || contextValue == nil {
+		return nil
+	}
+	for _, agent := range contextValue.MemberAgents {
+		if !isRoomMemberAgent(contextValue.Members, agent.AgentID) {
+			continue
+		}
+		for _, key := range keys {
+			if workflowAgentMatchesTargetKey(agent, key) {
+				return []string{strings.TrimSpace(agent.AgentID)}
+			}
+		}
+	}
+	for _, member := range contextValue.Members {
+		agentID := strings.TrimSpace(member.MemberAgentID)
+		if strings.TrimSpace(member.MemberType) != protocol.MemberTypeAgent || agentID == "" {
+			continue
+		}
+		for _, key := range keys {
+			if workflowAgentTargetKey(agentID) == key {
+				return []string{agentID}
+			}
+		}
+	}
+	return nil
+}
+
+func workflowAgentTypeKeys(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	keys := []string{workflowAgentTargetKey(value)}
+	if index := strings.LastIndexAny(value, ":/"); index >= 0 && index+1 < len(value) {
+		keys = append(keys, workflowAgentTargetKey(value[index+1:]))
+	}
+	result := make([]string, 0, len(keys))
+	seen := map[string]struct{}{}
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, key)
+	}
+	return result
+}
+
+func workflowAgentMatchesTargetKey(agent protocol.Agent, key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, value := range []string{agent.AgentID, agent.Name, agent.DisplayName, agent.Headline} {
+		if workflowAgentTargetKey(value) == key {
+			return true
+		}
+	}
+	for _, tag := range agent.VibeTags {
+		if workflowAgentTargetKey(tag) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowAgentTargetKey(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var builder strings.Builder
+	lastDash := false
+	for _, item := range value {
+		if unicode.IsLetter(item) || unicode.IsDigit(item) {
+			builder.WriteRune(item)
+			lastDash = false
+			continue
+		}
+		if !lastDash && builder.Len() > 0 {
+			builder.WriteRune('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(builder.String(), "-")
+}
+
+func workflowAddTargetAgentMetadata(metadata map[string]string, targetAgentIDs []string) {
+	if len(targetAgentIDs) == 0 {
+		return
+	}
+	metadata["target_agent_ids"] = strings.Join(targetAgentIDs, ",")
 }
 
 func (s *Service) recordRunDispatched(ctx context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun, targetAgentIDs []string) (*protocol.WorkflowRun, error) {
@@ -278,6 +531,7 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		}
 	}
 	metadata := workflowNodeCallMetadata(definition, run, nodeRun, call)
+	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
 	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,

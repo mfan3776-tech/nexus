@@ -32,7 +32,7 @@ const runContext = globalThis.run ?? {};
 const nodeRuns = globalThis.nodeRuns ?? globalThis.node_runs ?? [];
 const nodeRunByKey = Object.fromEntries(nodeRuns.map(node => [node.node_key ?? node.label, node]));
 
-function workflowMetadata(label) {
+function workflowMetadata(label, task = {}) {
   const nodeRun = nodeRunByKey[label] ?? {};
   return {
     workflow_id: workflowContext.workflow_id ?? workflowContext.id,
@@ -41,6 +41,9 @@ function workflowMetadata(label) {
     goal_task_id: runContext.goal_task_id,
     node_key: label,
     node_run_id: nodeRun.node_run_id ?? nodeRun.id,
+    target_agent_id: task.targetAgentId ?? task.target_agent_id,
+    target_agent_ids: task.targetAgentIds ?? task.target_agent_ids,
+    target_agent_name: task.targetAgentName ?? task.target_agent_name,
   };
 }
 
@@ -66,7 +69,8 @@ const work = await pipeline(tasks, task =>
   agent(task.prompt ?? String(task), {
     label: task.label ?? "workflow-node",
     checkpoint: "node:" + (task.label ?? "workflow-node"),
-    metadata: workflowMetadata(task.label ?? "workflow-node"),
+    agentType: task.agentType ?? task.agent_type,
+    metadata: workflowMetadata(task.label ?? "workflow-node", task),
     retry: { maxAttempts: meta.maxRetries },
   }),
   {
