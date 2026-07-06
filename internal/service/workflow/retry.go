@@ -167,7 +167,7 @@ func retryNodeInput(previous protocol.WorkflowNodeRun, request protocol.RetryWor
 	if input == nil {
 		input = map[string]any{}
 	}
-	input["retry"] = map[string]any{
+	input["retry_request"] = map[string]any{
 		"retry_of_node_run_id": previous.NodeRunID,
 		"previous_attempt":     previous.Attempt,
 		"reason":               strings.TrimSpace(request.Reason),

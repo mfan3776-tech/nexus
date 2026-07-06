@@ -566,7 +566,7 @@ func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
 				Key:    "v2:auto-retry",
 				Prompt: "audit",
 				Label:  "audit",
-				Retry:  map[string]any{"maxAttempts": 2},
+				Retry:  map[string]any{"maxAttempts": 3},
 				Metadata: map[string]string{
 					"node_key":    "audit",
 					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
@@ -600,7 +600,7 @@ func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
 		t.Fatalf("room requests = %d, want 1", len(room.requests))
 	}
 	originalRequest := room.requests[0]
-	if retry, ok := workflowMap(run.NodeRuns[0].Input["retry"]); !ok || workflowRetryMaxAttempts(retry) != 2 {
+	if retry, ok := workflowMap(run.NodeRuns[0].Input["retry"]); !ok || workflowRetryMaxAttempts(retry) != 3 {
 		t.Fatalf("node retry policy = %+v", run.NodeRuns[0].Input)
 	}
 	originalRequest.EventObserver(ctx, protocol.EventMessage{
@@ -640,6 +640,13 @@ func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
 		workflowNodeRunCallKey(afterRetry.NodeRuns[1]) != "v2:auto-retry" {
 		t.Fatalf("run after auto retry = %+v", afterRetry.NodeRuns)
 	}
+	if retry, ok := workflowMap(afterRetry.NodeRuns[1].Input["retry"]); !ok || workflowRetryMaxAttempts(retry) != 3 {
+		t.Fatalf("retry policy after auto retry = %+v", afterRetry.NodeRuns[1].Input)
+	}
+	if retryRequestInput, ok := workflowMap(afterRetry.NodeRuns[1].Input["retry_request"]); !ok ||
+		workflowString(retryRequestInput["retry_of_node_run_id"]) != afterRetry.NodeRuns[0].NodeRunID {
+		t.Fatalf("retry request after auto retry = %+v", afterRetry.NodeRuns[1].Input)
+	}
 
 	retryRequest := room.requests[1]
 	retryRequest.EventObserver(ctx, protocol.EventMessage{
@@ -665,8 +672,19 @@ func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
 		},
 		Timestamp: time.Date(2026, 7, 3, 16, 29, 0, 0, time.UTC).UnixMilli(),
 	})
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after max attempts = %d, want 2", len(room.requests))
+	if len(room.requests) != 3 {
+		t.Fatalf("room requests after second auto retry = %d, want 3", len(room.requests))
+	}
+	afterSecondRetry, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterSecondRetry.NodeRuns) != 3 ||
+		afterSecondRetry.NodeRuns[1].Status != protocol.WorkflowNodeRunStatusFailed ||
+		afterSecondRetry.NodeRuns[2].Status != protocol.WorkflowNodeRunStatusRunning ||
+		afterSecondRetry.NodeRuns[2].Attempt != 3 ||
+		workflowNodeRunCallKey(afterSecondRetry.NodeRuns[2]) != "v2:auto-retry" {
+		t.Fatalf("run after second auto retry = %+v", afterSecondRetry.NodeRuns)
 	}
 }
 
