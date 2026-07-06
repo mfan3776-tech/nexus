@@ -187,9 +187,12 @@ export function GroupChatPanel({
       if (eventType.startsWith("goal_")) {
         refreshGoalPanel();
       }
+      if (eventType === "workflow_changed") {
+        void refreshWorkflowSlashCommands();
+      }
       onRoomEvent?.(eventType, data);
     },
-    [onRoomEvent, refreshGoalPanel],
+    [onRoomEvent, refreshGoalPanel, refreshWorkflowSlashCommands],
   );
   const sessionIdentity = useMemo<AgentConversationIdentity | null>(() => {
     if (!conversationId) {

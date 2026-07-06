@@ -264,6 +264,7 @@ export function handleAgentConversationWebSocketMessage({
     event.event_type === "room_deleted" ||
     event.event_type === "room_directed_message" ||
     event.event_type === "room_directed_message_consumed" ||
+    event.event_type === "workflow_changed" ||
     event.event_type === "room_resync_required" ||
     event.event_type === "session_resync_required"
   ) {
