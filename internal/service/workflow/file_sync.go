@@ -142,7 +142,188 @@ func workflowFilePhases(script string) any {
 	if err := json.Unmarshal([]byte(raw), &phases); err == nil {
 		return phases
 	}
+	if phases := workflowFileObjectLiteralPhases(raw); len(phases) > 0 {
+		return phases
+	}
 	return raw
+}
+
+func workflowFileObjectLiteralPhases(raw string) []map[string]any {
+	objects := workflowFilePhaseObjects(raw)
+	if len(objects) == 0 {
+		return nil
+	}
+	phases := make([]map[string]any, 0, len(objects))
+	for _, object := range objects {
+		title := workflowPhaseStringField(object, "title")
+		if title == "" {
+			continue
+		}
+		phase := map[string]any{"title": title}
+		if detail := workflowPhaseStringField(object, "detail"); detail != "" {
+			phase["detail"] = detail
+		}
+		phases = append(phases, phase)
+	}
+	return phases
+}
+
+func workflowFilePhaseObjects(raw string) []string {
+	var objects []string
+	start := -1
+	depth := 0
+	for index := 0; index < len(raw); index++ {
+		switch raw[index] {
+		case '\'', '"', '`':
+			if _, next, ok := workflowReadJSString(raw, index); ok {
+				index = next - 1
+			}
+		case '{':
+			if depth == 0 {
+				start = index
+			}
+			depth++
+		case '}':
+			if depth == 0 {
+				continue
+			}
+			depth--
+			if depth == 0 && start >= 0 {
+				objects = append(objects, raw[start:index+1])
+				start = -1
+			}
+		}
+	}
+	return objects
+}
+
+func workflowPhaseStringField(object string, key string) string {
+	for index := 0; index < len(object); {
+		index = workflowSkipJSFieldGap(object, index)
+		if index >= len(object) {
+			return ""
+		}
+		var name string
+		if object[index] == '\'' || object[index] == '"' || object[index] == '`' {
+			value, next, ok := workflowReadJSString(object, index)
+			if !ok {
+				return ""
+			}
+			name = value
+			index = next
+		} else {
+			if !workflowJSIdentifierByte(object[index]) {
+				index++
+				continue
+			}
+			start := index
+			for index < len(object) && workflowJSIdentifierByte(object[index]) {
+				index++
+			}
+			name = object[start:index]
+		}
+		index = workflowSkipJSSpace(object, index)
+		if index >= len(object) || object[index] != ':' {
+			continue
+		}
+		index = workflowSkipJSSpace(object, index+1)
+		if name == key {
+			value, _, ok := workflowReadJSString(object, index)
+			if !ok {
+				return ""
+			}
+			return value
+		}
+		index = workflowSkipJSValue(object, index)
+	}
+	return ""
+}
+
+func workflowReadJSString(source string, start int) (string, int, bool) {
+	if start >= len(source) {
+		return "", start, false
+	}
+	quote := source[start]
+	if quote != '\'' && quote != '"' && quote != '`' {
+		return "", start, false
+	}
+	var builder strings.Builder
+	escaped := false
+	for index := start + 1; index < len(source); index++ {
+		character := source[index]
+		if escaped {
+			switch character {
+			case 'n':
+				builder.WriteByte('\n')
+			case 'r':
+				builder.WriteByte('\r')
+			case 't':
+				builder.WriteByte('\t')
+			case '\n', '\r':
+			default:
+				builder.WriteByte(character)
+			}
+			escaped = false
+			continue
+		}
+		if character == '\\' {
+			escaped = true
+			continue
+		}
+		if character == quote {
+			return strings.TrimSpace(builder.String()), index + 1, true
+		}
+		builder.WriteByte(character)
+	}
+	return "", start, false
+}
+
+func workflowSkipJSFieldGap(source string, index int) int {
+	for index < len(source) {
+		if source[index] != '{' && source[index] != '}' && source[index] != ',' && !strings.ContainsRune(" \n\r\t", rune(source[index])) {
+			break
+		}
+		index++
+	}
+	return index
+}
+
+func workflowSkipJSSpace(source string, index int) int {
+	for index < len(source) && strings.ContainsRune(" \n\r\t", rune(source[index])) {
+		index++
+	}
+	return index
+}
+
+func workflowSkipJSValue(source string, start int) int {
+	depth := 0
+	for index := start; index < len(source); index++ {
+		switch source[index] {
+		case '\'', '"', '`':
+			if _, next, ok := workflowReadJSString(source, index); ok {
+				index = next - 1
+			}
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				return index
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return index + 1
+			}
+		}
+	}
+	return len(source)
+}
+
+func workflowJSIdentifierByte(character byte) bool {
+	return character == '_' || character == '$' ||
+		character >= 'a' && character <= 'z' ||
+		character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9'
 }
 
 func workflowFilePhasesRaw(script string) string {

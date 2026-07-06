@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
+- Parsed Claude-style object-literal Workflow `meta.phases` as structured phase cards when syncing file workflows.
 - Kept the Goal Workflow activity rail pinned to the latest Workflow events even when event sources return different ordering.
 - Refreshed Room Workflow slash-command suggestions when workflow changes arrive over websocket events.
 - Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.

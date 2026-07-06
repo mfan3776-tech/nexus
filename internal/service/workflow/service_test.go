@@ -2761,7 +2761,10 @@ func TestListCommandsSyncsClaudeWorkflowFiles(t *testing.T) {
   name: 'deep-research',
   description: 'Deep research harness',
   whenToUse: 'Use for deep research',
-  phases: [{"title":"Scope","detail":"Clarify question"},{"title":"Search","detail":"Parallel search"}],
+  phases: [
+    { title: 'Scope', detail: 'Clarify question' },
+    { title: 'Search', detail: 'Parallel search' },
+  ],
 }
 const question = (typeof args === "string" && args.trim()) || ""
 if (!question) throw new Error("question required")
@@ -2822,6 +2825,13 @@ return await agent("assess " + args, { label: "survey" })
 	}
 	if phases, ok := definition.Metadata["phases"].([]any); !ok || len(phases) != 2 {
 		t.Fatalf("file definition phases = %+v", definition.Metadata["phases"])
+	} else {
+		first, _ := phases[0].(map[string]any)
+		second, _ := phases[1].(map[string]any)
+		if first["title"] != "Scope" || first["detail"] != "Clarify question" ||
+			second["title"] != "Search" || second["detail"] != "Parallel search" {
+			t.Fatalf("file definition phase metadata = %+v", phases)
+		}
 	}
 	replacement := "Edited file workflow"
 	_, err = service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
