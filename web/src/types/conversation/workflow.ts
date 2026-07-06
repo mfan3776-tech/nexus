@@ -117,6 +117,7 @@ export interface WorkflowCommand {
   command_name: string;
   title: string;
   description?: string;
+  when_to_use?: string;
   source: string;
   workflow_id?: string;
   enabled: boolean;

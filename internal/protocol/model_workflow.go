@@ -167,6 +167,7 @@ type WorkflowCommand struct {
 	CommandName string `json:"command_name"`
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
+	WhenToUse   string `json:"when_to_use,omitempty"`
 	Source      string `json:"source"`
 	WorkflowID  string `json:"workflow_id,omitempty"`
 	Enabled     bool   `json:"enabled"`

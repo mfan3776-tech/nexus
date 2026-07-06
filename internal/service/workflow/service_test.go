@@ -2829,6 +2829,9 @@ return await agent("assess " + args, { label: "survey" })
 	if command.Description != "Use for deep research" {
 		t.Fatalf("workflow command description = %q", command.Description)
 	}
+	if command.WhenToUse != "Use for deep research" {
+		t.Fatalf("workflow command when_to_use = %q", command.WhenToUse)
+	}
 	var pluginCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
 		if item.CommandName == "modernize-assess" {

@@ -349,12 +349,16 @@ func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 		if item.Source != "workflow" || !item.Enabled {
 			continue
 		}
-		result = append(result, map[string]any{
+		output := map[string]any{
 			"name":        item.CommandName,
 			"title":       item.Title,
 			"description": item.Description,
 			"workflow_id": item.WorkflowID,
-		})
+		}
+		if strings.TrimSpace(item.WhenToUse) != "" {
+			output["when_to_use"] = item.WhenToUse
+		}
+		result = append(result, output)
 	}
 	return result
 }

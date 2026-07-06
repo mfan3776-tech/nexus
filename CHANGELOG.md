@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Surfaced Workflow DAG node keys and retry attempts in Goal progress events and the Goal workflow activity rail.
 - Surfaced the latest Workflow script phase in Goal progress events and the Goal workflow activity rail.
+- Surfaced Claude Workflow `whenToUse` as structured `when_to_use` data in workflow command catalogs and model-visible Workflow MCP listings.
 - Show Workflow definition source and synced file paths in the Room Workflow surface so Claude-compatible file workflows remain traceable after import.
 - Show Claude Workflow `whenToUse` text in slash-command suggestions when synced workflows provide it.
 - Show Workflow script checkpoints, logs, agent calls, and completion values in Room run event details so long-running runs are easier to audit after resume or retry.

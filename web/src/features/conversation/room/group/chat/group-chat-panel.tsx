@@ -146,7 +146,7 @@ export function GroupChatPanel({
         .map((item) => ({
           commandName: item.command_name,
           title: item.title,
-          description: item.description,
+          description: item.when_to_use || item.description,
           source: item.source,
         })));
     } catch (error) {

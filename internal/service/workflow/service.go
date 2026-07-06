@@ -445,6 +445,7 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 			CommandName: commandName,
 			Title:       definition.Title,
 			Description: workflowCommandDescription(definition),
+			WhenToUse:   workflowString(definition.Metadata["when_to_use"]),
 			Source:      "workflow",
 			WorkflowID:  definition.WorkflowID,
 			Enabled:     definition.CommandEnabled,

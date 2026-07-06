@@ -172,7 +172,7 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
 		{CommandName: "workflows", Title: "Workflows", Source: "system", Enabled: true},
 		{CommandName: "draft-flow", Title: "Draft", Source: "workflow", WorkflowID: "wf-draft", Enabled: false},
-		{CommandName: "launch-flow", Title: "Launch", Description: "Run launch", Source: "workflow", WorkflowID: "wf-1", Enabled: true},
+		{CommandName: "launch-flow", Title: "Launch", Description: "Run launch", WhenToUse: "Use when launching a coordinated Room workflow.", Source: "workflow", WorkflowID: "wf-1", Enabled: true},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflows", nil)
 	if isError {
@@ -188,6 +188,9 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 	items := payload["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["name"] != "launch-flow" {
 		t.Fatalf("workflow command 过滤不正确: %+v", payload["items"])
+	}
+	if items[0].(map[string]any)["when_to_use"] != "Use when launching a coordinated Room workflow." {
+		t.Fatalf("workflow when_to_use 未输出: %+v", items[0])
 	}
 }
 
