@@ -589,6 +589,7 @@ func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 				Label:      "audit",
 				Checkpoint: "node:audit",
 				Phase:      "Audit",
+				Schema:     map[string]any{"type": "object", "properties": map[string]any{"summary": map[string]any{"type": "string"}}},
 				Metadata: map[string]string{
 					"node_key":    "audit",
 					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
@@ -681,7 +682,10 @@ func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 	if !strings.Contains(retryRequest.Content, "Retry this workflow node") ||
 		!strings.Contains(retryRequest.Content, "Attempt: 2") ||
 		!strings.Contains(retryRequest.Content, `"node_run_id": "wfnr-retry"`) ||
-		!strings.Contains(retryRequest.Content, `"workflow_call_key": "v2:audit"`) {
+		!strings.Contains(retryRequest.Content, `"workflow_call_key": "v2:audit"`) ||
+		!strings.Contains(retryRequest.Content, "Structured output schema:") ||
+		!strings.Contains(retryRequest.Content, `"summary"`) ||
+		!strings.Contains(retryRequest.Content, "Workflow node prompt:\naudit") {
 		t.Fatalf("retry content = %q", retryRequest.Content)
 	}
 	if len(retriedRun.NodeRuns) != 2 || retriedRun.NodeRuns[1].NodeRunID != "wfnr-retry" ||

@@ -323,6 +323,18 @@ func renderRoomNodeRetryInstruction(definition protocol.WorkflowDefinition, run 
 		builder.Write(encoded)
 	}
 	builder.WriteString("\n```\n\n")
+	if schema, ok := workflowMap(retry.Input["schema"]); ok && len(schema) > 0 {
+		if encoded, err := json.MarshalIndent(schema, "", "  "); err == nil {
+			builder.WriteString("Structured output schema:\n```json\n")
+			builder.Write(encoded)
+			builder.WriteString("\n```\n\n")
+		}
+	}
+	if prompt := strings.TrimSpace(workflowString(retry.Input["prompt"])); prompt != "" {
+		builder.WriteString("Workflow node prompt:\n")
+		builder.WriteString(prompt)
+		builder.WriteString("\n\n")
+	}
 	builder.WriteString("Execute only this node attempt. Preserve evidence, report the node result back to the Room, and do not rerun unrelated workflow nodes unless explicitly needed to recover this retry.")
 	return builder.String()
 }
