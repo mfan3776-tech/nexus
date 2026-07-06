@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -26,6 +26,7 @@ import {
   listWorkflowCommandsApi,
   listWorkflowRunsApi,
   listWorkflowsApi,
+  resumeActiveWorkflowRunsApi,
   resumeWorkflowRunApi,
   retryWorkflowNodeRunApi,
   updateWorkflowApi,
@@ -75,6 +76,7 @@ export function RoomWorkflowSurface({
   const [resuming_run_id, set_resuming_run_id] = useState<string | null>(null);
   const [retrying_node_run_id, set_retrying_node_run_id] = useState<string | null>(null);
   const [error_message, set_error_message] = useState<string | null>(null);
+  const resume_scan_key_ref = useRef<string | null>(null);
   const ws_url = getAgentWsUrl();
 
   const selected_definition = useMemo(() => {
@@ -96,12 +98,25 @@ export function RoomWorkflowSurface({
 
   const has_active_runs = useMemo(() => runs.some(is_workflow_run_active), [runs]);
 
-  const reload = useCallback(async (options?: { silent?: boolean }) => {
+  const reload = useCallback(async (options?: { silent?: boolean; resumeActive?: boolean }) => {
     if (!options?.silent) {
       set_is_loading(true);
       set_error_message(null);
     }
+    let resume_error: unknown = null;
     try {
+      if (options?.resumeActive && roomId && conversationId) {
+        try {
+          await resumeActiveWorkflowRunsApi({
+            room_id: roomId,
+            conversation_id: conversationId,
+            limit: 30,
+            reason: "Room workflow surface recovery scan.",
+          });
+        } catch (error) {
+          resume_error = error;
+        }
+      }
       const [definition_list, run_list, command_list] = await Promise.all([
         listWorkflowsApi({ room_id: roomId }),
         listWorkflowRunsApi({ room_id: roomId, conversation_id: conversationId, limit: 30 }),
@@ -116,6 +131,9 @@ export function RoomWorkflowSurface({
         }
         return definition_list.items[0]?.workflow_id ?? null;
       });
+      if (resume_error && !options?.silent) {
+        set_error_message(resume_error instanceof Error ? resume_error.message : t("common.request_failed"));
+      }
     } catch (error) {
       if (!options?.silent) {
         set_error_message(error instanceof Error ? error.message : t("common.request_failed"));
@@ -153,8 +171,11 @@ export function RoomWorkflowSurface({
   useAppEventSubscription(ws_send, ws_state);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    const resume_scan_key = `${roomId ?? ""}:${conversationId ?? ""}`;
+    const should_resume = Boolean(roomId && conversationId && resume_scan_key_ref.current !== resume_scan_key);
+    resume_scan_key_ref.current = resume_scan_key;
+    void reload({ resumeActive: should_resume });
+  }, [conversationId, reload, roomId]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -297,7 +318,7 @@ export function RoomWorkflowSurface({
       <WorkspaceSurfaceToolbarAction
         ariaLabel={t("room.workflow_refresh")}
         disabled={is_loading}
-        onClick={() => void reload()}
+        onClick={() => void reload({ resumeActive: true })}
         title={t("room.workflow_refresh")}
       >
         <RefreshCw className={cn("h-3.5 w-3.5", is_loading && "animate-spin")} />

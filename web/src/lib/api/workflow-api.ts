@@ -5,6 +5,7 @@ import type {
   CreateWorkflowDefinitionInput,
   CreateWorkflowRunInput,
   ResumeWorkflowRunInput,
+  ResumeWorkflowRunsInput,
   RetryWorkflowNodeRunInput,
   UpdateWorkflowDefinitionInput,
   WorkflowCommandList,
@@ -218,6 +219,21 @@ export async function resumeWorkflowRunApi(
   );
   notifyWorkflowMutated({ workflow_id: result.workflow_id, run_id: result.run_id, room_id: result.room_id ?? null });
   return result;
+}
+
+export async function resumeActiveWorkflowRunsApi(
+  input: ResumeWorkflowRunsInput = {},
+): Promise<WorkflowRunList> {
+  return requestApi<WorkflowRunList>(`${AGENT_API_BASE_URL}/workflow-runs/resume-active`, {
+    method: "POST",
+    body: {
+      workflow_id: input.workflow_id ?? null,
+      room_id: input.room_id ?? null,
+      conversation_id: input.conversation_id ?? null,
+      limit: input.limit,
+      reason: input.reason,
+    },
+  });
 }
 
 export async function retryWorkflowNodeRunApi(

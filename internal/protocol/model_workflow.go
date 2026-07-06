@@ -244,6 +244,16 @@ type ResumeWorkflowRunRequest struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
+// ResumeWorkflowRunsRequest 表示批量恢复 workflow run 的请求。
+type ResumeWorkflowRunsRequest struct {
+	OwnerUserID    string `json:"-"`
+	WorkflowID     string `json:"workflow_id,omitempty"`
+	RoomID         string `json:"room_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
 // RetryWorkflowNodeRunRequest 表示重试 workflow 节点执行尝试的请求。
 type RetryWorkflowNodeRunRequest struct {
 	OwnerUserID string         `json:"-"`

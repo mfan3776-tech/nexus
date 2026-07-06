@@ -167,6 +167,21 @@ func (h *Handlers) HandleResumeRun(writer http.ResponseWriter, request *http.Req
 	h.api.WriteSuccess(writer, item)
 }
 
+// HandleResumeActiveRuns 恢复匹配范围内仍可推进的 workflow runs。
+func (h *Handlers) HandleResumeActiveRuns(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.ResumeWorkflowRunsRequest
+	if !h.api.BindJSONAllowEmpty(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	items, err := h.workflows.ResumeActiveRuns(request.Context(), input)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, items)
+}
+
 // HandleRetryNodeRun 重试 workflow 节点执行尝试。
 func (h *Handlers) HandleRetryNodeRun(writer http.ResponseWriter, request *http.Request) {
 	var input protocol.RetryWorkflowNodeRunRequest

@@ -181,6 +181,14 @@ export interface ResumeWorkflowRunInput {
   reason?: string;
 }
 
+export interface ResumeWorkflowRunsInput {
+  workflow_id?: string | null;
+  room_id?: string | null;
+  conversation_id?: string | null;
+  limit?: number;
+  reason?: string;
+}
+
 export interface RetryWorkflowNodeRunInput {
   reason?: string;
   input?: Record<string, unknown>;

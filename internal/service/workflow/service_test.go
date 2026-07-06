@@ -1576,6 +1576,84 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after idempotent resume = %d, want 2", len(room.requests))
 	}
+
+	batchRun, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 3 {
+		t.Fatalf("room requests after batch run create = %d, want 3", len(room.requests))
+	}
+	if len(batchRun.NodeRuns) != 1 {
+		t.Fatalf("batch node runs = %+v", batchRun.NodeRuns)
+	}
+	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+		RunID:      batchRun.RunID,
+		TaskID:     "task-batch-first",
+		SessionKey: batchRun.SessionKey,
+		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		Output: map[string]any{
+			"workflow_call_key": "resume:first",
+			"patch":             map[string]any{"summary": "batch facts"},
+		},
+		StartedAt:          &finishedAt,
+		FinishedAt:         &finishedAt,
+		PreferredNodeRunID: batchRun.NodeRuns[0].NodeRunID,
+		Event: protocol.WorkflowEvent{
+			EventID:   service.idFactory("wfe"),
+			RunID:     batchRun.RunID,
+			NodeID:    batchRun.NodeRuns[0].NodeID,
+			EventType: "node_task_succeeded",
+			Message:   "Workflow node task succeeded outside the live observer.",
+			CreatedAt: finishedAt,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	activeRuns, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Limit:          30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 4 {
+		t.Fatalf("room requests after active resume = %d, want 4", len(room.requests))
+	}
+	batchRequest := room.requests[3]
+	if batchRequest.InputOptions.Metadata["workflow_call_key"] != "resume:second" ||
+		!strings.Contains(batchRequest.Content, "write batch facts") {
+		t.Fatalf("batch resume request = %+v\n%s", batchRequest.InputOptions.Metadata, batchRequest.Content)
+	}
+	if !workflowRunListContainsNodeRunCount(activeRuns.Items, batchRun.RunID, 2) {
+		t.Fatalf("active resumed runs = %+v", activeRuns.Items)
+	}
+	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Limit:          30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 4 {
+		t.Fatalf("room requests after idempotent active resume = %d, want 4", len(room.requests))
+	}
+}
+
+func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID string, count int) bool {
+	for _, run := range runs {
+		if run.RunID == runID && len(run.NodeRuns) == count {
+			return true
+		}
+	}
+	return false
 }
 
 func TestExecuteWorkflowScriptWithNodeYieldsAndResumesAgentCalls(t *testing.T) {
