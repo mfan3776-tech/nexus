@@ -119,6 +119,11 @@ func (r *Repository) UpsertFileDefinition(ctx context.Context, item protocol.Wor
 			return nil, err
 		}
 		if !available {
+			if item.Metadata == nil {
+				item.Metadata = map[string]any{}
+			}
+			item.Metadata["requested_command_name"] = strings.TrimSpace(item.CommandName)
+			item.Metadata["command_disabled_reason"] = "command_name_conflict"
 			item.CommandName = ""
 			item.CommandEnabled = false
 		}

@@ -2089,6 +2089,10 @@ return { status: "succeeded" }
 			if item.CommandEnabled || item.CommandName != "" {
 				t.Fatalf("conflicting file workflow command = %+v", item)
 			}
+			if workflowString(item.Metadata["requested_command_name"]) != "deep-research" ||
+				workflowString(item.Metadata["command_disabled_reason"]) != "command_name_conflict" {
+				t.Fatalf("conflicting file workflow metadata = %+v", item.Metadata)
+			}
 		}
 	}
 	if !foundFileDefinition {

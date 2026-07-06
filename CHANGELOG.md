@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
 - Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.
+- Kept file Workflow slash-command conflict reasons visible when a synced Claude-compatible workflow cannot publish its requested command.
 - Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.
 
 ## [0.1.25] - 2026-07-05

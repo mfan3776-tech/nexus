@@ -442,6 +442,9 @@ function WorkflowDefinitionItem({
     file: t("room.workflow_source_file"),
     saved: t("room.workflow_source_saved"),
   });
+  const command_warning = workflow_definition_command_warning(definition, (command) =>
+    t("room.workflow_command_conflict", { command }),
+  );
   return (
     <button
       className={cn(
@@ -467,6 +470,13 @@ function WorkflowDefinitionItem({
         <code className="mt-2 inline-flex max-w-full items-center rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
           /{definition.command_name}
         </code>
+      ) : command_warning ? (
+        <span
+          className="mt-2 inline-flex max-w-full truncate rounded-[5px] bg-[color:color-mix(in_srgb,#d97757_10%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#b65f3b]"
+          title={command_warning}
+        >
+          {command_warning}
+        </span>
       ) : null}
     </button>
   );
@@ -520,6 +530,9 @@ function WorkflowDetail({
     file: t("room.workflow_source_file"),
     saved: t("room.workflow_source_saved"),
   });
+  const command_warning = workflow_definition_command_warning(definition, (command) =>
+    t("room.workflow_command_conflict", { command }),
+  );
   const is_file_workflow = definition.metadata?.source === "file";
   const can_run = definition.status === "active";
   const [is_editing, set_is_editing] = useState(false);
@@ -568,6 +581,14 @@ function WorkflowDetail({
               <code className="rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
                 /{definition.command_name}
               </code>
+            ) : null}
+            {command_warning ? (
+              <span
+                className="rounded-[5px] bg-[color:color-mix(in_srgb,#d97757_10%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#b65f3b]"
+                title={command_warning}
+              >
+                {command_warning}
+              </span>
             ) : null}
           </div>
         </div>
@@ -847,6 +868,17 @@ function workflow_definition_source(
 function workflow_metadata_string(definition: WorkflowDefinition, key: string): string {
   const value = definition.metadata?.[key];
   return typeof value === "string" ? value.trim() : "";
+}
+
+function workflow_definition_command_warning(
+  definition: WorkflowDefinition,
+  formatConflict: (command: string) => string,
+): string {
+  if (workflow_metadata_string(definition, "command_disabled_reason") !== "command_name_conflict") {
+    return "";
+  }
+  const command = workflow_metadata_string(definition, "requested_command_name") || definition.name;
+  return formatConflict(`/${command}`);
 }
 
 function WorkflowSourcePill({ label, title }: { label: string; title?: string }) {
