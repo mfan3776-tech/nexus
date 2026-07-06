@@ -605,6 +605,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "room.workflow_edit": "Edit",
   "room.workflow_save": "Save",
   "room.workflow_cancel_edit": "Cancel",
+  "room.workflow_resume": "Resume",
   "room.workflow_field_title": "Title",
   "room.workflow_field_command": "Slash command",
   "room.workflow_field_description": "Description",

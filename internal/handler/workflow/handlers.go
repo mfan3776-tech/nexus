@@ -133,6 +133,21 @@ func (h *Handlers) HandleGetRun(writer http.ResponseWriter, request *http.Reques
 	h.api.WriteSuccess(writer, item)
 }
 
+// HandleResumeRun 恢复 workflow run。
+func (h *Handlers) HandleResumeRun(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.ResumeWorkflowRunRequest
+	if !h.api.BindJSONAllowEmpty(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	item, err := h.workflows.ResumeRun(request.Context(), chi.URLParam(request, "run_id"), input)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, item)
+}
+
 // HandleRetryNodeRun 重试 workflow 节点执行尝试。
 func (h *Handlers) HandleRetryNodeRun(writer http.ResponseWriter, request *http.Request) {
 	var input protocol.RetryWorkflowNodeRunRequest

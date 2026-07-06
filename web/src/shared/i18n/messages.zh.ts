@@ -603,6 +603,7 @@ export const zhMessages = {
   "room.workflow_edit": "编辑",
   "room.workflow_save": "保存",
   "room.workflow_cancel_edit": "取消",
+  "room.workflow_resume": "恢复",
   "room.workflow_field_title": "标题",
   "room.workflow_field_command": "斜杠命令",
   "room.workflow_field_description": "描述",

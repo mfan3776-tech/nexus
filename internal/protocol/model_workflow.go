@@ -238,6 +238,12 @@ type CreateWorkflowRunRequest struct {
 	Decision       map[string]any `json:"decision,omitempty"`
 }
 
+// ResumeWorkflowRunRequest 表示恢复 workflow run 的请求。
+type ResumeWorkflowRunRequest struct {
+	OwnerUserID string `json:"-"`
+	Reason      string `json:"reason,omitempty"`
+}
+
 // RetryWorkflowNodeRunRequest 表示重试 workflow 节点执行尝试的请求。
 type RetryWorkflowNodeRunRequest struct {
 	OwnerUserID string         `json:"-"`

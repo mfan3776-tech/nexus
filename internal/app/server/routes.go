@@ -250,6 +250,7 @@ func (s *Server) mountWorkflowRoutes() {
 	s.router.Post(s.prefixPath("/workflows/{workflow_id}/runs"), s.handlers.workflow.HandleCreateRun)
 	s.router.Get(s.prefixPath("/workflow-runs"), s.handlers.workflow.HandleListRuns)
 	s.router.Get(s.prefixPath("/workflow-runs/{run_id}"), s.handlers.workflow.HandleGetRun)
+	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/resume"), s.handlers.workflow.HandleResumeRun)
 	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/node-runs/{node_run_id}/retry"), s.handlers.workflow.HandleRetryNodeRun)
 	s.router.Get(s.prefixPath("/workflow-commands"), s.handlers.workflow.HandleListCommands)
 }

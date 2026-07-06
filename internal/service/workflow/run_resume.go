@@ -7,6 +7,11 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
+// ResumeRun 恢复一个可继续推进的 Room workflow run。
+func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return s.resumeWorkflowRun(ctx, request.OwnerUserID, runID)
+}
+
 func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrRunNotFound
@@ -14,11 +19,14 @@ func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, run
 	s.resumeMu.Lock()
 	defer s.resumeMu.Unlock()
 
-	run, err := s.GetRun(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(runID))
+	run, err := s.repo.GetRun(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(runID))
 	if err != nil {
 		return nil, err
 	}
-	if run == nil || !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status) {
+	if run == nil {
+		return nil, ErrRunNotFound
+	}
+	if !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status) {
 		return run, nil
 	}
 	definition, err := s.definitionForRun(ctx, *run)

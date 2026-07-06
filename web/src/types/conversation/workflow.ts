@@ -177,6 +177,10 @@ export interface CreateWorkflowRunInput {
   decision?: Record<string, unknown>;
 }
 
+export interface ResumeWorkflowRunInput {
+  reason?: string;
+}
+
 export interface RetryWorkflowNodeRunInput {
   reason?: string;
   input?: Record<string, unknown>;
