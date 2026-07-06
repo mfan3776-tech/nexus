@@ -256,6 +256,18 @@ type ResumeWorkflowRunsRequest struct {
 	Reason         string `json:"reason,omitempty"`
 }
 
+// PauseWorkflowRunRequest 表示暂停 workflow run 的请求。
+type PauseWorkflowRunRequest struct {
+	OwnerUserID string `json:"-"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// CancelWorkflowRunRequest 表示取消 workflow run 的请求。
+type CancelWorkflowRunRequest struct {
+	OwnerUserID string `json:"-"`
+	Reason      string `json:"reason,omitempty"`
+}
+
 // RetryWorkflowNodeRunRequest 表示重试 workflow 节点执行尝试的请求。
 type RetryWorkflowNodeRunRequest struct {
 	OwnerUserID string         `json:"-"`

@@ -41,6 +41,10 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 		if !workflowRoomTaskEventMatchesRun(run, taskEvent, preferred) {
 			return
 		}
+		currentRun, err := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
+		if err != nil || currentRun == nil || currentRun.Status == protocol.WorkflowRunStatusCancelled {
+			return
+		}
 		startedAt := taskEvent.EventTime
 		var finishedAt *time.Time
 		if workflowNodeRunStatusTerminal(taskEvent.Status) {
@@ -71,11 +75,14 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 			(strings.TrimSpace(updatedNodeRun.NodeRunID) != "") {
 			s.notifyWorkflowNodeRunChanged(ctx, workflowNodeTaskEventType(updatedNodeRun.Status), run, *updatedNodeRun)
 			if workflowNodeRunStatusTerminal(updatedNodeRun.Status) {
+				if !workflowRunStatusAutoResumable(currentRun.Status) {
+					return
+				}
 				if s.autoRetryWorkflowNodeRun(ctx, run.OwnerUserID, run.RunID, *updatedNodeRun) {
 					return
 				}
 				if workflowNodeRunCallKey(*updatedNodeRun) != "" {
-					_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID)
+					_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, false)
 				}
 			}
 		}

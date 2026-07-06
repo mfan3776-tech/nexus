@@ -4,6 +4,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "re
 import {
   AlertCircle,
   ArrowRight,
+  Ban,
   CheckCircle2,
   CircleDot,
   Code2,
@@ -11,6 +12,7 @@ import {
   FileText,
   GitBranch,
   LoaderCircle,
+  PauseCircle,
   Pencil,
   Play,
   Plus,
@@ -22,10 +24,12 @@ import {
 
 import {
   WORKFLOW_MUTATED_EVENT,
+  cancelWorkflowRunApi,
   createWorkflowApi,
   createWorkflowRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
   listWorkflowRunsApi,
+  pauseWorkflowRunApi,
   listWorkflowsApi,
   resumeActiveWorkflowRunsApi,
   resumeWorkflowRunApi,
@@ -76,6 +80,8 @@ export function RoomWorkflowSurface({
   const [running_workflow_id, set_running_workflow_id] = useState<string | null>(null);
   const [updating_workflow_id, set_updating_workflow_id] = useState<string | null>(null);
   const [resuming_run_id, set_resuming_run_id] = useState<string | null>(null);
+  const [pausing_run_id, set_pausing_run_id] = useState<string | null>(null);
+  const [cancelling_run_id, set_cancelling_run_id] = useState<string | null>(null);
   const [retrying_node_run_id, set_retrying_node_run_id] = useState<string | null>(null);
   const [error_message, set_error_message] = useState<string | null>(null);
   const resume_scan_key_ref = useRef<string | null>(null);
@@ -314,6 +320,40 @@ export function RoomWorkflowSurface({
     }
   };
 
+  const handle_pause_run = async (run: WorkflowRun) => {
+    set_pausing_run_id(run.run_id);
+    set_error_message(null);
+    try {
+      await pauseWorkflowRunApi(run.run_id, {
+        reason: "Pause requested from Room workflow surface.",
+      });
+      await reload();
+      set_selected_workflow_id(run.workflow_id);
+    } catch (error) {
+      set_error_message(error instanceof Error ? error.message : t("common.request_failed"));
+      await reload();
+    } finally {
+      set_pausing_run_id(null);
+    }
+  };
+
+  const handle_cancel_run = async (run: WorkflowRun) => {
+    set_cancelling_run_id(run.run_id);
+    set_error_message(null);
+    try {
+      await cancelWorkflowRunApi(run.run_id, {
+        reason: "Cancel requested from Room workflow surface.",
+      });
+      await reload();
+      set_selected_workflow_id(run.workflow_id);
+    } catch (error) {
+      set_error_message(error instanceof Error ? error.message : t("common.request_failed"));
+      await reload();
+    } finally {
+      set_cancelling_run_id(null);
+    }
+  };
+
   const action = (
     <div className="flex items-center gap-3">
       {headerAction}
@@ -414,8 +454,12 @@ export function RoomWorkflowSurface({
             onRun={() => void handle_run_workflow(selected_definition)}
             onUpdate={(input) => handle_update_workflow(selected_definition, input)}
             onResumeRun={(run) => void handle_resume_run(run)}
+            onPauseRun={(run) => void handle_pause_run(run)}
+            onCancelRun={(run) => void handle_cancel_run(run)}
             onRetryNodeRun={(run, node_run) => void handle_retry_node_run(run, node_run)}
             resumingRunId={resuming_run_id}
+            pausingRunId={pausing_run_id}
+            cancellingRunId={cancelling_run_id}
             retryingNodeRunId={retrying_node_run_id}
             runs={selected_runs}
           />
@@ -510,8 +554,12 @@ function WorkflowDetail({
   onRun,
   onUpdate,
   onResumeRun,
+  onPauseRun,
+  onCancelRun,
   onRetryNodeRun,
   resumingRunId,
+  pausingRunId,
+  cancellingRunId,
   retryingNodeRunId,
 }: {
   definition: WorkflowDefinition;
@@ -521,8 +569,12 @@ function WorkflowDetail({
   onRun: () => void;
   onUpdate: (input: UpdateWorkflowDefinitionInput) => Promise<void>;
   onResumeRun: (run: WorkflowRun) => void;
+  onPauseRun: (run: WorkflowRun) => void;
+  onCancelRun: (run: WorkflowRun) => void;
   onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
   resumingRunId: string | null;
+  pausingRunId: string | null;
+  cancellingRunId: string | null;
   retryingNodeRunId: string | null;
 }) {
   const { t } = useI18n();
@@ -744,8 +796,12 @@ function WorkflowDetail({
               {runs.slice(0, 6).map((run) => (
                 <WorkflowRunItem
                   key={run.run_id}
+                  cancellingRunId={cancellingRunId}
+                  onCancelRun={onCancelRun}
+                  onPauseRun={onPauseRun}
                   onResumeRun={onResumeRun}
                   onRetryNodeRun={onRetryNodeRun}
+                  pausingRunId={pausingRunId}
                   resumingRunId={resumingRunId}
                   retryingNodeRunId={retryingNodeRunId}
                   run={run}
@@ -897,14 +953,22 @@ function WorkflowSourcePill({ label, title }: { label: string; title?: string })
 function WorkflowRunItem({
   run,
   onResumeRun,
+  onPauseRun,
+  onCancelRun,
   onRetryNodeRun,
   resumingRunId,
+  pausingRunId,
+  cancellingRunId,
   retryingNodeRunId,
 }: {
   run: WorkflowRun;
   onResumeRun: (run: WorkflowRun) => void;
+  onPauseRun: (run: WorkflowRun) => void;
+  onCancelRun: (run: WorkflowRun) => void;
   onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
   resumingRunId: string | null;
+  pausingRunId: string | null;
+  cancellingRunId: string | null;
   retryingNodeRunId: string | null;
 }) {
   const { t } = useI18n();
@@ -918,7 +982,9 @@ function WorkflowRunItem({
   ).length;
   const failed_node_count = node_runs.filter((node_run) => node_run.status === "failed").length;
   const retryable_node_runs = latest_retryable_node_runs(node_runs);
-  const can_resume = is_workflow_run_active(run);
+  const can_resume = run.status === "paused";
+  const can_pause = run.status === "queued" || run.status === "running";
+  const can_cancel = is_workflow_run_active(run);
   return (
     <div className="rounded-[8px] border border-(--divider-subtle-color) px-3 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -952,8 +1018,24 @@ function WorkflowRunItem({
                 })}
               </span>
             </div>
-            {can_resume || retryable_node_runs.length > 0 ? (
+            {can_resume || can_pause || can_cancel || retryable_node_runs.length > 0 ? (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                {can_pause ? (
+                  <button
+                    className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={pausingRunId === run.run_id}
+                    onClick={() => onPauseRun(run)}
+                    title={t("room.workflow_pause")}
+                    type="button"
+                  >
+                    {pausingRunId === run.run_id ? (
+                      <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+                    ) : (
+                      <PauseCircle className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate">{t("room.workflow_pause")}</span>
+                  </button>
+                ) : null}
                 {can_resume ? (
                   <button
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
@@ -968,6 +1050,22 @@ function WorkflowRunItem({
                       <RefreshCw className="h-3 w-3 shrink-0" />
                     )}
                     <span className="truncate">{t("room.workflow_resume")}</span>
+                  </button>
+                ) : null}
+                {can_cancel ? (
+                  <button
+                    className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-[color:color-mix(in_srgb,#d97757_36%,var(--divider-subtle-color)_64%)] px-2 text-[10.5px] font-semibold text-[#b45f48] transition hover:bg-[color:color-mix(in_srgb,#d97757_8%,transparent)] disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={cancellingRunId === run.run_id}
+                    onClick={() => onCancelRun(run)}
+                    title={t("room.workflow_cancel_run")}
+                    type="button"
+                  >
+                    {cancellingRunId === run.run_id ? (
+                      <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+                    ) : (
+                      <Ban className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate">{t("room.workflow_cancel_run")}</span>
                   </button>
                 ) : null}
                 {retryable_node_runs.map((node_run) => (

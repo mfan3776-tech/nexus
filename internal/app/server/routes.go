@@ -253,6 +253,8 @@ func (s *Server) mountWorkflowRoutes() {
 	s.router.Post(s.prefixPath("/workflow-runs/resume-active"), s.handlers.workflow.HandleResumeActiveRuns)
 	s.router.Get(s.prefixPath("/workflow-runs/{run_id}"), s.handlers.workflow.HandleGetRun)
 	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/resume"), s.handlers.workflow.HandleResumeRun)
+	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/pause"), s.handlers.workflow.HandlePauseRun)
+	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/cancel"), s.handlers.workflow.HandleCancelRun)
 	s.router.Post(s.prefixPath("/workflow-runs/{run_id}/node-runs/{node_run_id}/retry"), s.handlers.workflow.HandleRetryNodeRun)
 	s.router.Get(s.prefixPath("/workflow-commands"), s.handlers.workflow.HandleListCommands)
 }

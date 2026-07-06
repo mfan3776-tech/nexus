@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `/workflows` and reusable Workflow slash-command handling in Room chat, including composer command suggestions, active-only command publication, current Goal binding, live workflow refresh events, and Room Goal run-card visibility.
 - Added Workflow active run recovery scans on Room surfaces and server startup so persisted, resumable runs can continue after reconnects or restarts without reopening each run manually.
 - Added persisted Workflow script artifacts so JS workflows can record reusable run outputs that remain visible in Room Workflow run details after resume or reload.
+- Added Workflow run pause and cancel controls so long-running Room workflows can stop automatic continuation, resume manually, or terminate active node attempts.
 
 ### Changed
 

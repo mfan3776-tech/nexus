@@ -182,6 +182,36 @@ func (h *Handlers) HandleResumeActiveRuns(writer http.ResponseWriter, request *h
 	h.api.WriteSuccess(writer, items)
 }
 
+// HandlePauseRun 暂停 workflow run。
+func (h *Handlers) HandlePauseRun(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.PauseWorkflowRunRequest
+	if !h.api.BindJSONAllowEmpty(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	item, err := h.workflows.PauseRun(request.Context(), chi.URLParam(request, "run_id"), input)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, item)
+}
+
+// HandleCancelRun 取消 workflow run。
+func (h *Handlers) HandleCancelRun(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.CancelWorkflowRunRequest
+	if !h.api.BindJSONAllowEmpty(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	item, err := h.workflows.CancelRun(request.Context(), chi.URLParam(request, "run_id"), input)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, item)
+}
+
 // HandleRetryNodeRun 重试 workflow 节点执行尝试。
 func (h *Handlers) HandleRetryNodeRun(writer http.ResponseWriter, request *http.Request) {
 	var input protocol.RetryWorkflowNodeRunRequest

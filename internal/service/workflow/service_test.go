@@ -1798,6 +1798,160 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 }
 
+func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("pause:first", "pause:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "pause-resume-flow",
+		Title:       "Pause resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	paused, err := service.PauseRun(ctx, run.RunID, protocol.PauseWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "wait for review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != protocol.WorkflowRunStatusPaused {
+		t.Fatalf("paused run = %+v", paused)
+	}
+
+	finishedAt := time.Date(2026, 7, 4, 10, 1, 0, 0, time.UTC)
+	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+		RunID:      run.RunID,
+		TaskID:     "task-pause-first",
+		SessionKey: run.SessionKey,
+		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		Output: map[string]any{
+			"workflow_call_key": "pause:first",
+			"patch":             map[string]any{"summary": "paused facts"},
+		},
+		StartedAt:          &finishedAt,
+		FinishedAt:         &finishedAt,
+		PreferredNodeRunID: run.NodeRuns[0].NodeRunID,
+		Event: protocol.WorkflowEvent{
+			EventID:   service.idFactory("wfe"),
+			RunID:     run.RunID,
+			NodeID:    run.NodeRuns[0].NodeID,
+			EventType: "node_task_succeeded",
+			Message:   "Workflow node task succeeded while paused.",
+			CreatedAt: finishedAt,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after automatic resume scan = %d, want 1", len(room.requests))
+	}
+
+	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{OwnerUserID: "owner-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 2 {
+		t.Fatalf("manual resumed run = %+v requests=%d", resumed, len(room.requests))
+	}
+	if room.requests[1].InputOptions.Metadata["workflow_call_key"] != "pause:second" {
+		t.Fatalf("manual resume request metadata = %+v", room.requests[1].InputOptions.Metadata)
+	}
+}
+
+func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 11, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("cancel:first", "cancel:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "cancel-flow",
+		Title:       "Cancel flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := service.CancelRun(ctx, run.RunID, protocol.CancelWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "stop requested",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != protocol.WorkflowRunStatusCancelled ||
+		cancelled.Error != "stop requested" ||
+		len(cancelled.NodeRuns) != 1 ||
+		cancelled.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled {
+		t.Fatalf("cancelled run = %+v", cancelled)
+	}
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{OwnerUserID: "owner-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after cancelled resume = %d, want 1", len(room.requests))
+	}
+}
+
 func twoStepResumeScript(firstKey string, secondKey string) workflowScriptExecutor {
 	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
 		results := workflowCompletedAgentResults(run)

@@ -189,6 +189,14 @@ export interface ResumeWorkflowRunsInput {
   reason?: string;
 }
 
+export interface PauseWorkflowRunInput {
+  reason?: string;
+}
+
+export interface CancelWorkflowRunInput {
+  reason?: string;
+}
+
 export interface RetryWorkflowNodeRunInput {
   reason?: string;
   input?: Record<string, unknown>;

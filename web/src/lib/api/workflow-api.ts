@@ -4,6 +4,8 @@ import { requestApi } from "@/lib/api/http";
 import type {
   CreateWorkflowDefinitionInput,
   CreateWorkflowRunInput,
+  CancelWorkflowRunInput,
+  PauseWorkflowRunInput,
   ResumeWorkflowRunInput,
   ResumeWorkflowRunsInput,
   RetryWorkflowNodeRunInput,
@@ -234,6 +236,40 @@ export async function resumeActiveWorkflowRunsApi(
       reason: input.reason,
     },
   });
+}
+
+export async function pauseWorkflowRunApi(
+  run_id: string,
+  input: PauseWorkflowRunInput = {},
+): Promise<WorkflowRun> {
+  const result = await requestApi<WorkflowRun>(
+    `${AGENT_API_BASE_URL}/workflow-runs/${encodeURIComponent(run_id)}/pause`,
+    {
+      method: "POST",
+      body: {
+        reason: input.reason,
+      },
+    },
+  );
+  notifyWorkflowMutated({ workflow_id: result.workflow_id, run_id: result.run_id, room_id: result.room_id ?? null });
+  return result;
+}
+
+export async function cancelWorkflowRunApi(
+  run_id: string,
+  input: CancelWorkflowRunInput = {},
+): Promise<WorkflowRun> {
+  const result = await requestApi<WorkflowRun>(
+    `${AGENT_API_BASE_URL}/workflow-runs/${encodeURIComponent(run_id)}/cancel`,
+    {
+      method: "POST",
+      body: {
+        reason: input.reason,
+      },
+    },
+  );
+  notifyWorkflowMutated({ workflow_id: result.workflow_id, run_id: result.run_id, room_id: result.room_id ?? null });
+  return result;
 }
 
 export async function retryWorkflowNodeRunApi(

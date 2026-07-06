@@ -138,6 +138,86 @@ WHERE owner_user_id = ` + r.bind(7) + ` AND run_id = ` + r.bind(8)
 	return r.GetRun(ctx, ownerUserID, runID)
 }
 
+// UpdateRunControlStatus 更新用户控制产生的 run 状态。
+func (r *Repository) UpdateRunControlStatus(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	status protocol.WorkflowRunStatus,
+	reason string,
+	finishedAt *time.Time,
+	cancelActiveNodes bool,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	updatedAt := time.Now().UTC()
+	runQuery := `UPDATE workflow_runs SET
+    status = ` + r.bind(1) + `,
+    error = COALESCE(NULLIF(` + r.bind(2) + `, ''), error),
+    finished_at = COALESCE(` + r.bind(3) + `, finished_at),
+    updated_at = ` + r.bind(4) + `
+WHERE owner_user_id = ` + r.bind(5) + ` AND run_id = ` + r.bind(6)
+	if _, err := tx.ExecContext(
+		ctx,
+		runQuery,
+		status,
+		strings.TrimSpace(reason),
+		nullableTime(finishedAt),
+		updatedAt,
+		strings.TrimSpace(ownerUserID),
+		strings.TrimSpace(runID),
+	); err != nil {
+		return nil, err
+	}
+	if cancelActiveNodes {
+		nodeQuery := `UPDATE workflow_node_runs SET
+    status = ` + r.bind(1) + `,
+    error = COALESCE(NULLIF(` + r.bind(2) + `, ''), error),
+    finished_at = COALESCE(finished_at, ` + r.bind(3) + `),
+    updated_at = ` + r.bind(4) + `
+WHERE run_id = ` + r.bind(5) + ` AND status IN (` + r.bind(6) + `, ` + r.bind(7) + `)`
+		if _, err := tx.ExecContext(
+			ctx,
+			nodeQuery,
+			protocol.WorkflowNodeRunStatusCancelled,
+			strings.TrimSpace(reason),
+			nullableTime(finishedAt),
+			updatedAt,
+			strings.TrimSpace(runID),
+			protocol.WorkflowNodeRunStatusPending,
+			protocol.WorkflowNodeRunStatusRunning,
+		); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(event.EventID) != "" {
+		if strings.TrimSpace(event.RunID) == "" {
+			event.RunID = runID
+		}
+		if event.CreatedAt.IsZero() {
+			event.CreatedAt = updatedAt
+		}
+		if err := r.insertEvent(ctx, tx, event); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	committed = true
+	return r.GetRun(ctx, ownerUserID, runID)
+}
+
 // ListRuns 返回 workflow run 列表。
 func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol.WorkflowRun, error) {
 	filter.OwnerUserID = strings.TrimSpace(filter.OwnerUserID)
@@ -200,13 +280,12 @@ func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protoc
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	where := "status IN (" + r.bind(1) + ", " + r.bind(2) + ", " + r.bind(3) + ") ORDER BY updated_at ASC, run_id ASC LIMIT " + r.bind(4)
+	where := "status IN (" + r.bind(1) + ", " + r.bind(2) + ") ORDER BY updated_at ASC, run_id ASC LIMIT " + r.bind(3)
 	rows, err := r.db.QueryContext(
 		ctx,
 		runSelectQuery(where),
 		protocol.WorkflowRunStatusQueued,
 		protocol.WorkflowRunStatusRunning,
-		protocol.WorkflowRunStatusPaused,
 		limit,
 	)
 	if err != nil {
