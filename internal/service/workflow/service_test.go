@@ -2585,15 +2585,15 @@ return { status: "succeeded", summary: result.status };`,
 	}
 }
 
-func TestExecuteWorkflowScriptWithNodeRejectsFailedAgentForUserCatch(t *testing.T) {
+func TestExecuteWorkflowScriptWithNodeRejectsTerminalAgentForUserCatch(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
 	}
 	ctx := context.Background()
 	definition := protocol.WorkflowDefinition{
-		WorkflowID: "wf-failed-catch",
-		Name:       "failed-catch-flow",
-		Title:      "Failed catch flow",
+		WorkflowID: "wf-terminal-catch",
+		Name:       "terminal-catch-flow",
+		Title:      "Terminal catch flow",
 		Script: `const result = await agent("fetch source", { label: "fetch" })
   .then(value => ({ status: "resolved", value }))
   .catch(error => ({
@@ -2603,36 +2603,46 @@ func TestExecuteWorkflowScriptWithNodeRejectsFailedAgentForUserCatch(t *testing.
   }));
 return result;`,
 	}
-	run := protocol.WorkflowRun{RunID: "run-failed-catch"}
-	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Pending || len(result.AgentCalls) != 1 {
-		t.Fatalf("pending failed catch result = %+v", result)
-	}
-	run.NodeRuns = []protocol.WorkflowNodeRun{
-		{
-			NodeRunID: "nr-fetch",
-			NodeKey:   "fetch",
-			Status:    protocol.WorkflowNodeRunStatusFailed,
-			Error:     "fetch failed",
-			Input:     map[string]any{"call_key": result.AgentCalls[0].Key},
-			Output: map[string]any{
-				"patch": map[string]any{"summary": "source unavailable"},
+
+	for _, item := range []struct {
+		status  protocol.WorkflowNodeRunStatus
+		summary string
+	}{
+		{status: protocol.WorkflowNodeRunStatusFailed, summary: "source unavailable"},
+		{status: protocol.WorkflowNodeRunStatusCancelled, summary: "source cancelled"},
+		{status: protocol.WorkflowNodeRunStatusSkipped, summary: "source skipped"},
+	} {
+		run := protocol.WorkflowRun{RunID: "run-terminal-catch"}
+		result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.Pending || len(result.AgentCalls) != 1 {
+			t.Fatalf("pending terminal catch result = %+v", result)
+		}
+		run.NodeRuns = []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "nr-fetch",
+				NodeKey:   "fetch",
+				Status:    item.status,
+				Error:     "fetch " + string(item.status),
+				Input:     map[string]any{"call_key": result.AgentCalls[0].Key},
+				Output: map[string]any{
+					"patch": map[string]any{"summary": item.summary},
+				},
 			},
-		},
-	}
-	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, ok := result.Value.(map[string]any)
-	if result.Pending || !ok ||
-		value["status"] != "recovered" ||
-		value["nodeStatus"] != "failed" ||
-		value["summary"] != "source unavailable" {
-		t.Fatalf("recovered failed catch result = %+v", result)
+		}
+		result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, ok := result.Value.(map[string]any)
+		if result.Pending || !ok ||
+			value["status"] != "recovered" ||
+			value["nodeStatus"] != string(item.status) ||
+			value["summary"] != item.summary {
+			t.Fatalf("recovered %s catch result = %+v", item.status, result)
+		}
 	}
 }
 

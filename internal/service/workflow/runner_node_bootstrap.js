@@ -162,6 +162,10 @@ function completed_agent_error(result) {
   return error;
 }
 
+function completed_agent_rejected(result) {
+  return ["failed", "cancelled", "canceled", "skipped"].includes(String(result.status || "").toLowerCase());
+}
+
 function failed_parallel_result(error) {
   if (error && error.workflowAgentValue !== undefined) {
     return error.workflowAgentValue;
@@ -210,7 +214,7 @@ async function main() {
     if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
       const completed = completed_agent_results[call.key];
       if (completed_agent_result(completed)) {
-        if (completed.status === "failed" || completed.status === "cancelled") {
+        if (completed_agent_rejected(completed)) {
           return Promise.reject(completed_agent_error(completed));
         }
         return Promise.resolve(completed.value ?? null);
