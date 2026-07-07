@@ -1,11 +1,6 @@
 import AppKit
 
 final class DesktopWindowSurface: NSView {
-  private enum Layout {
-    static let dragRegionHeight: CGFloat = 34
-    static let trafficLightReservedWidth: CGFloat = 84
-  }
-
   private let effectView = NSVisualEffectView()
   private let dragRegionView = DesktopWindowDragRegionView()
   private let webContentView: NSView
@@ -60,10 +55,10 @@ final class DesktopWindowSurface: NSView {
       webContentView.trailingAnchor.constraint(equalTo: trailingAnchor),
       webContentView.topAnchor.constraint(equalTo: topAnchor),
       webContentView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      dragRegionView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.trafficLightReservedWidth),
+      dragRegionView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DesktopWindowMetrics.trafficLightReservedWidth),
       dragRegionView.trailingAnchor.constraint(equalTo: trailingAnchor),
       dragRegionView.topAnchor.constraint(equalTo: topAnchor),
-      dragRegionView.heightAnchor.constraint(equalToConstant: Layout.dragRegionHeight),
+      dragRegionView.heightAnchor.constraint(equalToConstant: DesktopWindowMetrics.dragRegionHeight),
     ])
   }
 }
