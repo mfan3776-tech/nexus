@@ -89,7 +89,11 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		return s.recordRunDispatchFailure(ctx, run, err)
 	}
 	current := run
-	mayDispatch := workflowAgentCallsMayDispatch(current.NodeRuns, scriptResult.AgentCalls, options.RedispatchActiveCalls)
+	resumeSource := ""
+	if options.ResumeEvent != nil {
+		resumeSource = strings.TrimSpace(options.ResumeEvent.Source)
+	}
+	mayDispatch := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options.RedispatchActiveCalls)
 	if options.ResumeEvent != nil && (mayDispatch || current.Status == protocol.WorkflowRunStatusPaused) {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
 		if err != nil {
@@ -113,8 +117,12 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	for index, call := range scriptResult.AgentCalls {
 		selected, selectedTracked := workflowTrackedAgentCallNodeRun(current.NodeRuns, call.Key, usedNodeRuns)
 		nextRun := current
+		redispatchSource := ""
+		if resumeSource == "startup_recovery" {
+			redispatchSource = resumeSource
+		}
 		if selectedTracked {
-			if !options.RedispatchActiveCalls || !workflowNodeRunStartupRedispatchable(selected) {
+			if !options.RedispatchActiveCalls || !workflowNodeRunStartupRedispatchable(current.Events, selected) {
 				continue
 			}
 		} else {
@@ -140,7 +148,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 			}
 			options.ResumeEvent = nil
 		}
-		updatedRun, err := s.dispatchWorkflowNodeAgentCall(ctx, definition, current, selected, call, index, targetAgentIDs)
+		updatedRun, err := s.dispatchWorkflowNodeAgentCall(ctx, definition, current, selected, call, index, targetAgentIDs, redispatchSource)
 		if err != nil {
 			return updatedRun, err
 		}
@@ -151,15 +159,15 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	return &current, nil
 }
 
-func workflowAgentCallsMayDispatch(nodeRuns []protocol.WorkflowNodeRun, calls []workflowScriptAgentCall, redispatchActiveCalls bool) bool {
+func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptAgentCall, redispatchActiveCalls bool) bool {
 	usedNodeRuns := map[string]struct{}{}
 	for _, call := range calls {
-		selected, selectedTracked := workflowTrackedAgentCallNodeRun(nodeRuns, call.Key, usedNodeRuns)
+		selected, selectedTracked := workflowTrackedAgentCallNodeRun(run.NodeRuns, call.Key, usedNodeRuns)
 		if !selectedTracked {
 			return true
 		}
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
-		if redispatchActiveCalls && workflowNodeRunStartupRedispatchable(selected) {
+		if redispatchActiveCalls && workflowNodeRunStartupRedispatchable(run.Events, selected) {
 			return true
 		}
 	}
@@ -627,6 +635,7 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 	call workflowScriptAgentCall,
 	callIndex int,
 	targetAgentIDs []string,
+	redispatchSource string,
 ) (*protocol.WorkflowRun, error) {
 	nodeRun = workflowNodeRunWithAgentCallInput(nodeRun, call)
 	persistedRun, err := s.repo.UpdateNodeRunInput(ctx, run.OwnerUserID, run.RunID, nodeRun.NodeRunID, nodeRun.Input)
@@ -661,21 +670,25 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		return s.recordNodeDispatchFailure(ctx, run, nodeRun, call, err)
 	}
 	now := s.nowFn()
+	payload := map[string]any{
+		"node_run_id":      nodeRun.NodeRunID,
+		"node_key":         nodeRun.NodeKey,
+		"call_key":         call.Key,
+		"call_index":       callIndex,
+		"label":            call.Label,
+		"checkpoint":       call.Checkpoint,
+		"target_agent_ids": targetAgentIDs,
+	}
+	if redispatchSource != "" {
+		payload["redispatch_source"] = redispatchSource
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		NodeID:    nodeRun.NodeID,
 		EventType: "node_dispatch_started",
 		Message:   "Workflow node dispatched to the Room runtime.",
-		Payload: map[string]any{
-			"node_run_id":      nodeRun.NodeRunID,
-			"node_key":         nodeRun.NodeKey,
-			"call_key":         call.Key,
-			"call_index":       callIndex,
-			"label":            call.Label,
-			"checkpoint":       call.Checkpoint,
-			"target_agent_ids": targetAgentIDs,
-		},
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	updatedRun, err := s.repo.UpdateNodeRunStatus(
@@ -1301,15 +1314,52 @@ func workflowTrackedAgentCallNodeRun(nodeRuns []protocol.WorkflowNodeRun, callKe
 	return selected, true
 }
 
-func workflowNodeRunStartupRedispatchable(nodeRun protocol.WorkflowNodeRun) bool {
+func workflowNodeRunStartupRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun) bool {
+	if workflowNodeRunHasRedispatch(events, nodeRun.NodeRunID) {
+		return false
+	}
+	if workflowNodeDispatchStartedCount(events, nodeRun.NodeRunID) > 1 {
+		return false
+	}
 	switch nodeRun.Status {
 	case protocol.WorkflowNodeRunStatusPending:
 		return strings.TrimSpace(nodeRun.TaskID) == ""
 	case protocol.WorkflowNodeRunStatusRunning:
-		return strings.TrimSpace(nodeRun.TaskID) != ""
+		return true
 	default:
 		return false
 	}
+}
+
+func workflowNodeRunHasRedispatch(events []protocol.WorkflowEvent, nodeRunID string) bool {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	if nodeRunID == "" {
+		return false
+	}
+	for _, event := range events {
+		if event.EventType != "node_dispatch_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+			continue
+		}
+		if workflowString(event.Payload["redispatch_source"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowNodeDispatchStartedCount(events []protocol.WorkflowEvent, nodeRunID string) int {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	if nodeRunID == "" {
+		return 0
+	}
+	count := 0
+	for _, event := range events {
+		if event.EventType != "node_dispatch_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID string) (protocol.WorkflowNodeRun, bool) {
