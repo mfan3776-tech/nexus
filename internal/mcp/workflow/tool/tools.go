@@ -297,7 +297,6 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	input := map[string]any{
 		"trigger":      "workflow_tool",
 		"command_name": commandName,
-		"raw":          workflowRawCall(commandName, args),
 	}
 	if rawArgs, ok := args["args"]; ok {
 		input["args"] = rawArgs
@@ -311,16 +310,17 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	if correlationID := strings.TrimSpace(stringValue(args["correlation_id"])); correlationID != "" {
 		input["correlation_id"] = correlationID
 	}
+	input["raw"] = workflowRawCall(commandName, input["args"])
 	if len(sctx.GoalBudget) > 0 {
 		input["goal_budget"] = sctx.GoalBudget
 	}
 	return input
 }
 
-func workflowRawCall(commandName string, args map[string]any) string {
+func workflowRawCall(commandName string, args any) string {
 	payload, _ := json.Marshal(map[string]any{
 		"name": commandName,
-		"args": args["args"],
+		"args": args,
 	})
 	return "Workflow(" + string(payload) + ")"
 }

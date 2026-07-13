@@ -267,6 +267,9 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	if args["topic"] != "workflow design" {
 		t.Fatalf("structured args 未保留: %+v", request.Input["args"])
 	}
+	if raw := request.Input["raw"].(string); !strings.Contains(raw, `"args":{"topic":"workflow design"}`) {
+		t.Fatalf("workflow raw call 未记录结构化 args: %s", raw)
+	}
 	budget := request.Input["goal_budget"].(map[string]int64)
 	if budget["total"] != 1000 || budget["used"] != 250 || budget["remaining"] != 750 {
 		t.Fatalf("goal budget 未注入: %+v", budget)
@@ -278,6 +281,18 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["run_id"] != "run-1" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"name":   "launch-flow",
+		"prompt": "research workflow design",
+	})
+	if isError {
+		t.Fatalf("prompt-only start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if request := svc.createRequest; request.Input["args"] != "research workflow design" ||
+		!strings.Contains(request.Input["raw"].(string), `"args":"research workflow design"`) {
+		t.Fatalf("prompt-only workflow input = %+v", request.Input)
 	}
 }
 
