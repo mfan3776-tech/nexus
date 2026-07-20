@@ -3379,6 +3379,12 @@ Workflow({
 		len(workflowDefinitionCommandAliases(*pluginDefinition)) != 1 {
 		t.Fatalf("plugin workflow definition metadata = %+v", pluginDefinition)
 	}
+	aliases := workflowDefinitionCommandAliases(*pluginDefinition)
+	if aliases[0].CommandName != "modernize-assess" ||
+		aliases[0].Description != "Full discovery & portfolio analysis of a legacy system" ||
+		!strings.Contains(aliases[0].CommandBody, "Workflow({") {
+		t.Fatalf("plugin workflow command aliases = %+v", aliases)
+	}
 	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
 	if err != nil {
 		t.Fatal(err)
@@ -3501,8 +3507,19 @@ Workflow({
 		workflowString(run.Input["command_args_raw"]) != "--show-secrets billing" {
 		t.Fatalf("run input = %+v", run.Input)
 	}
+	commandContext, ok := workflowMap(run.Input["command_context"])
+	if !ok ||
+		workflowString(commandContext["command_name"]) != "modernize-harden" ||
+		workflowString(commandContext["description"]) != "Security vulnerability scan with a reviewable remediation patch" ||
+		!strings.Contains(workflowString(commandContext["command_body"]), "scriptPath: \"${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js\"") {
+		t.Fatalf("run command context = %+v", run.Input["command_context"])
+	}
 	if len(room.requests) != 1 ||
-		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing") {
+		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing") ||
+		!strings.Contains(room.requests[0].Content, "Claude slash command context:") ||
+		!strings.Contains(room.requests[0].Content, "Command: /modernize-harden") ||
+		!strings.Contains(room.requests[0].Content, "Command markdown:") ||
+		!strings.Contains(room.requests[0].Content, "Security vulnerability scan with a reviewable remediation patch") {
 		t.Fatalf("room requests = %+v run=%+v", room.requests, run)
 	}
 	if room.requests[0].InputOptions.Metadata["workflow_call_label"] != "scan" {

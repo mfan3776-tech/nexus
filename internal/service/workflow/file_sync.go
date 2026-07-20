@@ -23,6 +23,7 @@ type workflowCommandAlias struct {
 	Description     string
 	ArgumentHint    string
 	CommandFilePath string
+	CommandBody     string
 	ArgsTemplate    map[string]any
 }
 
@@ -162,6 +163,7 @@ func workflowFileCommandAliases(path string, primaryCommandName string) []workfl
 			Description:     metadata["description"],
 			ArgumentHint:    metadata["argument-hint"],
 			CommandFilePath: commandPath,
+			CommandBody:     source,
 			ArgsTemplate:    workflowCommandArgsTemplate(source, workflowFileName),
 		}
 		aliases = append(aliases, alias)
@@ -184,6 +186,9 @@ func workflowCommandAliasesMetadata(aliases []workflowCommandAlias) []map[string
 		}
 		if alias.ArgumentHint != "" {
 			item["argument_hint"] = alias.ArgumentHint
+		}
+		if alias.CommandBody != "" {
+			item["command_body"] = alias.CommandBody
 		}
 		if len(alias.ArgsTemplate) > 0 {
 			item["args_template"] = alias.ArgsTemplate

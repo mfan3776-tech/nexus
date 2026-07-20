@@ -59,6 +59,7 @@ func workflowCommandAliasFromMap(item map[string]any) (workflowCommandAlias, boo
 		Description:     workflowString(item["description"]),
 		ArgumentHint:    workflowString(item["argument_hint"]),
 		CommandFilePath: workflowString(item["command_file_path"]),
+		CommandBody:     workflowString(item["command_body"]),
 		ArgsTemplate:    workflowCommandAliasArgsTemplate(item["args_template"]),
 	}
 	return alias, true
@@ -86,26 +87,56 @@ func workflowCommandAliasArgsTemplate(raw any) map[string]any {
 }
 
 func applyWorkflowCommandAliasArgs(input map[string]any, alias workflowCommandAlias) map[string]any {
+	next := cloneMap(input)
+	next = applyWorkflowCommandAliasContext(next, alias)
 	if len(alias.ArgsTemplate) == 0 {
-		return input
+		return next
 	}
 	if _, ok := input["args"].(map[string]any); ok {
-		return input
+		return next
 	}
 	if _, ok := input["args"].([]any); ok {
-		return input
+		return next
 	}
 	rawArgs := workflowString(input["args"])
 	rendered := renderWorkflowCommandAliasArgs(alias.ArgsTemplate, rawArgs)
 	if len(rendered) == 0 {
-		return input
+		return next
 	}
-	next := cloneMap(input)
 	next["args"] = rendered
 	if rawArgs != "" {
 		next["command_args_raw"] = rawArgs
 	}
 	return next
+}
+
+func applyWorkflowCommandAliasContext(input map[string]any, alias workflowCommandAlias) map[string]any {
+	if alias.CommandName == "" {
+		return input
+	}
+	if input == nil {
+		input = map[string]any{}
+	}
+	context := map[string]any{
+		"command_name": alias.CommandName,
+	}
+	if alias.Description != "" {
+		context["description"] = alias.Description
+	}
+	if alias.ArgumentHint != "" {
+		context["argument_hint"] = alias.ArgumentHint
+	}
+	if alias.CommandFilePath != "" {
+		context["command_file_path"] = alias.CommandFilePath
+	}
+	if alias.CommandBody != "" {
+		context["command_body"] = alias.CommandBody
+	}
+	if len(alias.ArgsTemplate) > 0 {
+		context["args_template"] = cloneMap(alias.ArgsTemplate)
+	}
+	input["command_context"] = context
+	return input
 }
 
 func renderWorkflowCommandAliasArgs(template map[string]any, rawArgs string) map[string]any {

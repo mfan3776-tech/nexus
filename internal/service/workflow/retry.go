@@ -310,6 +310,8 @@ func renderRoomNodeRetryInstruction(definition protocol.WorkflowDefinition, run 
 	}
 	builder.WriteString("\n```\n")
 	builder.WriteString("When launching the retry subagent or task, pass these metadata fields. If the task tool has no metadata field, include this JSON in the subagent prompt.\n")
+	builder.WriteString("\n")
+	workflowWriteCommandContext(&builder, run)
 	if previous.TaskID != "" {
 		builder.WriteString("\nPrevious task ID: ")
 		builder.WriteString(previous.TaskID)

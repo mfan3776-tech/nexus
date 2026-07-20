@@ -950,6 +950,7 @@ func renderRoomNodeInstruction(
 	}
 	builder.WriteString("\n```\n")
 	builder.WriteString("When launching a subagent or task for this node, pass these metadata fields. If the task tool has no metadata field, include this JSON in the subagent prompt.\n\n")
+	workflowWriteCommandContext(&builder, run)
 	if len(nodeRun.Input) > 0 {
 		if encoded, err := json.MarshalIndent(nodeRun.Input, "", "  "); err == nil {
 			builder.WriteString("Node input:\n```json\n")
@@ -968,6 +969,52 @@ func renderRoomNodeInstruction(
 	builder.WriteString(call.Prompt)
 	builder.WriteString("\n\nExecute only this node attempt, preserve evidence, and report progress or completion back to the Room.")
 	return builder.String()
+}
+
+func workflowWriteCommandContext(builder *strings.Builder, run protocol.WorkflowRun) {
+	if builder == nil {
+		return
+	}
+	contextValue, ok := workflowMap(run.Input["command_context"])
+	if !ok || len(contextValue) == 0 {
+		return
+	}
+	commandName := workflowString(contextValue["command_name"])
+	description := workflowString(contextValue["description"])
+	argumentHint := workflowString(contextValue["argument_hint"])
+	commandFilePath := workflowString(contextValue["command_file_path"])
+	commandBody := workflowString(contextValue["command_body"])
+	builder.WriteString("Claude slash command context:\n")
+	if commandName != "" {
+		builder.WriteString("Command: /")
+		builder.WriteString(commandName)
+		builder.WriteString("\n")
+	}
+	if description != "" {
+		builder.WriteString("Description: ")
+		builder.WriteString(description)
+		builder.WriteString("\n")
+	}
+	if argumentHint != "" {
+		builder.WriteString("Argument hint: ")
+		builder.WriteString(argumentHint)
+		builder.WriteString("\n")
+	}
+	if commandFilePath != "" {
+		builder.WriteString("Command file: ")
+		builder.WriteString(commandFilePath)
+		builder.WriteString("\n")
+	}
+	if commandBody != "" {
+		builder.WriteString("Command markdown:\n````markdown\n")
+		builder.WriteString(commandBody)
+		builder.WriteString("\n````\n")
+	} else if encoded, err := json.MarshalIndent(contextValue, "", "  "); err == nil {
+		builder.WriteString("Command metadata:\n```json\n")
+		builder.Write(encoded)
+		builder.WriteString("\n```\n")
+	}
+	builder.WriteString("\n")
 }
 
 func workflowNodeRunManifest(definition protocol.WorkflowDefinition, run protocol.WorkflowRun) []map[string]string {
