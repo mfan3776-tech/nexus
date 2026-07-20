@@ -6208,6 +6208,23 @@ return await agent("research " + args, { label: "research" })
 	if err := os.WriteFile(tracePath, []byte(trace), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	subagentDir := filepath.Join(filepath.Dir(projectWorkflowDir), "subagents", "workflows", "wf_123")
+	if err := os.MkdirAll(subagentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	subagentMetaPath := filepath.Join(subagentDir, "agent-a1.meta.json")
+	if err := os.WriteFile(subagentMetaPath, []byte(`{"agentType":"workflow-subagent","spawnDepth":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subagentTranscriptPath := filepath.Join(subagentDir, "agent-a1.jsonl")
+	subagentTranscript := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-07-06T16:30:00.000Z","message":{"role":"user","content":"prompt"}}`,
+		`{"type":"assistant","timestamp":"2026-07-06T16:30:01.000Z","message":{"role":"assistant","stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":3,"cache_creation_input_tokens":2},"content":[{"type":"tool_use","id":"toolu_1","name":"WebSearch"}]}}`,
+		`{"type":"user","timestamp":"2026-07-06T16:30:02.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1"}]}}`,
+	}, "\n")
+	if err := os.WriteFile(subagentTranscriptPath, []byte(subagentTranscript), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	service.SetWorkflowFileDirs(DefaultWorkflowFileDirs(workspace, nil))
 
 	commands, err := service.ListCommands(ctx, "owner-1", "")
@@ -6244,6 +6261,26 @@ return await agent("research " + args, { label: "research" })
 	if !ok || len(phases) != 1 {
 		t.Fatalf("definition phases = %+v", definition.Metadata["phases"])
 	}
+	subagents, ok := workflowMap(traceMetadata["subagents"])
+	if !ok {
+		t.Fatalf("trace subagents = %+v", traceMetadata["subagents"])
+	}
+	agentTypes, ok := workflowMap(subagents["agent_types"])
+	if !ok {
+		t.Fatalf("subagent types = %+v", subagents["agent_types"])
+	}
+	agents, ok := subagents["agents"].([]any)
+	if !ok || len(agents) != 1 {
+		t.Fatalf("subagent summaries = %+v", subagents["agents"])
+	}
+	agent, ok := workflowMap(agents[0])
+	if !ok {
+		t.Fatalf("subagent summary = %+v", agents[0])
+	}
+	stopReasons, ok := workflowMap(agent["stop_reasons"])
+	if !ok {
+		t.Fatalf("subagent stop reasons = %+v", agent["stop_reasons"])
+	}
 	if definition.Name != "deep-research" ||
 		definition.Description != "Current script from Claude project trace" ||
 		!strings.Contains(definition.Script, "Current script from Claude project trace") ||
@@ -6260,7 +6297,27 @@ return await agent("research " + args, { label: "research" })
 		workflowString(traceMetadata["total_tokens"]) != "12345" ||
 		workflowString(traceMetadata["total_tool_calls"]) != "7" ||
 		workflowString(traceMetadata["logs_count"]) != "2" ||
-		workflowString(args["question"]) != "workflow parity" {
+		workflowString(args["question"]) != "workflow parity" ||
+		workflowString(subagents["agent_count"]) != "1" ||
+		workflowString(subagents["meta_count"]) != "1" ||
+		workflowString(subagents["transcript_count"]) != "1" ||
+		workflowString(subagents["message_count"]) != "3" ||
+		workflowString(subagents["tool_use_block_count"]) != "1" ||
+		workflowString(subagents["tool_result_block_count"]) != "1" ||
+		workflowString(subagents["input_tokens"]) != "10" ||
+		workflowString(subagents["output_tokens"]) != "4" ||
+		workflowString(subagents["cache_read_input_tokens"]) != "3" ||
+		workflowString(subagents["cache_creation_input_tokens"]) != "2" ||
+		workflowString(subagents["max_spawn_depth"]) != "2" ||
+		workflowString(agentTypes["workflow-subagent"]) != "1" ||
+		workflowString(agent["agent_id"]) != "agent-a1" ||
+		workflowString(agent["agent_type"]) != "workflow-subagent" ||
+		workflowString(agent["spawn_depth"]) != "2" ||
+		workflowString(agent["meta_path"]) != subagentMetaPath ||
+		workflowString(agent["transcript_path"]) != subagentTranscriptPath ||
+		workflowString(agent["first_timestamp"]) != "2026-07-06T16:30:00.000Z" ||
+		workflowString(agent["last_timestamp"]) != "2026-07-06T16:30:02.000Z" ||
+		workflowString(stopReasons["tool_use"]) != "1" {
 		t.Fatalf("project workflow trace definition = %+v", definition)
 	}
 }
