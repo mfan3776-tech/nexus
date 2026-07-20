@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Included Workflow run node progress and retryable-node counts in workflow change events so Goal workflow activity can render current run snapshots instead of inferring progress from sparse event history.
 - Parsed Claude-style Workflow phase arrays and phase checkpoints in model-visible Workflow run summaries so Room agents can inspect the current script stage before choosing resume, wait, or retry actions.
 - Surfaced latest-attempt Workflow progress snapshots in model-visible Workflow run summaries so Room agents can compare active, completed, failed, and retryable nodes without replaying every node attempt.
+- Show latest-attempt Workflow progress in the Room Workflow surface while preserving full node-attempt history in run details.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
@@ -85,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
 - Counted Workflow run progress and retryable-node snapshots from each node's latest attempt so stale failed attempts no longer keep Goal or model-visible recovery state in retry mode after a retry succeeds.
+- Kept stale Workflow node attempts from hiding Room resume controls or surfacing obsolete retry buttons after a later attempt succeeds.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
 - Kept duplicate Workflow JS `agent(...)` calls distinct across yield and resume so repeated parallel or looped subagent work does not collapse into one node.
 - Failed Workflow node dispatch and retry when an explicit JS `agentType` has no matching Room member instead of silently falling back to the host agent.

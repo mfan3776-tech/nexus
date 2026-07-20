@@ -6,6 +6,16 @@
 
 import type { WorkflowNodeRun, WorkflowRun } from "@/types/conversation/workflow";
 
+export interface WorkflowRunProgress {
+  activeNodeCount: number;
+  completedNodeCount: number;
+  failedNodeCount: number;
+  nodeCount: number;
+  nodeRunCount: number;
+  retryableNodeRuns: WorkflowNodeRun[];
+  runningNodeCount: number;
+}
+
 export function isWorkflowRunActive(run: WorkflowRun): boolean {
   return run.status === "queued" || run.status === "running" || run.status === "paused";
 }
@@ -22,7 +32,39 @@ export function workflowRunNeedsManualResume(run: WorkflowRun): boolean {
 }
 
 export function workflowRunHasActiveNode(run: WorkflowRun): boolean {
-  return (run.node_runs ?? []).some(workflowNodeRunIsActive);
+  return latestWorkflowNodeRunAttempts(run.node_runs ?? []).some(workflowNodeRunIsActive);
+}
+
+export function workflowRunProgressFromSurface(run: WorkflowRun): WorkflowRunProgress {
+  const latestNodeRuns = latestWorkflowNodeRunAttempts(run.node_runs ?? []);
+  const retryableNodeRuns = latestNodeRuns.filter(workflowNodeRunIsRetryable);
+  return {
+    activeNodeCount: latestNodeRuns.filter(workflowNodeRunIsActiveStatus).length,
+    completedNodeCount: latestNodeRuns.filter(workflowNodeRunIsTerminal).length,
+    failedNodeCount: latestNodeRuns.filter((nodeRun) => nodeRun.status === "failed").length,
+    nodeCount: latestNodeRuns.length,
+    nodeRunCount: run.node_runs?.length ?? 0,
+    retryableNodeRuns,
+    runningNodeCount: latestNodeRuns.filter((nodeRun) => nodeRun.status === "running").length,
+  };
+}
+
+export function latestWorkflowNodeRunAttempts(nodeRuns: WorkflowNodeRun[]): WorkflowNodeRun[] {
+  const orderedKeys: string[] = [];
+  const latestByKey = new Map<string, WorkflowNodeRun>();
+  nodeRuns.forEach((nodeRun, index) => {
+    const key = workflowNodeRunAttemptKey(nodeRun, index);
+    const current = latestByKey.get(key);
+    if (!current) {
+      orderedKeys.push(key);
+      latestByKey.set(key, nodeRun);
+      return;
+    }
+    if (nodeRun.attempt >= current.attempt) {
+      latestByKey.set(key, nodeRun);
+    }
+  });
+  return orderedKeys.map((key) => latestByKey.get(key)).filter((nodeRun): nodeRun is WorkflowNodeRun => Boolean(nodeRun));
 }
 
 function workflowNodeRunIsActive(node_run: WorkflowNodeRun): boolean {
@@ -30,6 +72,18 @@ function workflowNodeRunIsActive(node_run: WorkflowNodeRun): boolean {
     return false;
   }
   return Boolean(node_run.task_id || workflowNodeRunHasActiveChild(node_run));
+}
+
+function workflowNodeRunIsActiveStatus(nodeRun: WorkflowNodeRun): boolean {
+  return nodeRun.status === "pending" || nodeRun.status === "running";
+}
+
+function workflowNodeRunIsTerminal(nodeRun: WorkflowNodeRun): boolean {
+  return ["succeeded", "failed", "skipped", "cancelled"].includes(nodeRun.status);
+}
+
+function workflowNodeRunIsRetryable(nodeRun: WorkflowNodeRun): boolean {
+  return ["failed", "cancelled", "skipped"].includes(nodeRun.status);
 }
 
 function workflowNodeRunHasActiveChild(node_run: WorkflowNodeRun): boolean {
@@ -44,6 +98,19 @@ function workflowNodeRunHasActiveChild(node_run: WorkflowNodeRun): boolean {
 
 function workflowNodeRunField(node_run: WorkflowNodeRun, key: string): string {
   return workflowMapString(node_run.output, key) || workflowMapString(node_run.input, key);
+}
+
+function workflowNodeRunAttemptKey(nodeRun: WorkflowNodeRun, index: number): string {
+  if (nodeRun.node_key.trim()) {
+    return `node_key:${nodeRun.node_key.trim()}`;
+  }
+  if (nodeRun.node_id?.trim()) {
+    return `node_id:${nodeRun.node_id.trim()}`;
+  }
+  if (nodeRun.node_run_id.trim()) {
+    return `node_run_id:${nodeRun.node_run_id.trim()}`;
+  }
+  return `index:${index}`;
 }
 
 function workflowMapString(source: Record<string, unknown> | undefined, key: string): string {

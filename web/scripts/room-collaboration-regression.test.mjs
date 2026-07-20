@@ -48,6 +48,7 @@ test("Room mention Markdown keeps the internal URL for the avatar chip", async (
 
 test("Room Workflow recovery controls expose missing-task checkpoints only", async () => {
   const {
+    workflowRunProgressFromSurface,
     workflowRunCanResumeFromSurface: canResume,
     workflowRunNeedsManualResume: needsManualResume,
     workflowRunHasActiveNode: hasActiveNode,
@@ -90,6 +91,60 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
   assert.equal(canResume(activeTaskRun), false);
   assert.equal(needsManualResume(activeTaskRun), false);
   assert.equal(hasActiveNode(activeTaskRun), true);
+
+  const staleActiveAttemptRun = {
+    ...baseRun,
+    node_runs: [
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-stale-running",
+        attempt: 1,
+        task_id: "task-stale",
+      },
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-succeeded",
+        attempt: 2,
+        status: "succeeded",
+      },
+    ],
+  };
+  assert.equal(hasActiveNode(staleActiveAttemptRun), false);
+  assert.equal(canResume(staleActiveAttemptRun), true);
+
+  const retriedNodeRun = {
+    ...baseRun,
+    status: "failed",
+    node_runs: [
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-stale-failed",
+        node_key: "prepare",
+        attempt: 1,
+        status: "failed",
+      },
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-succeeded",
+        node_key: "prepare",
+        attempt: 2,
+        status: "succeeded",
+      },
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-failed",
+        node_key: "verify",
+        attempt: 1,
+        status: "failed",
+      },
+    ],
+  };
+  const progress = workflowRunProgressFromSurface(retriedNodeRun);
+  assert.equal(progress.nodeCount, 2);
+  assert.equal(progress.nodeRunCount, 3);
+  assert.equal(progress.completedNodeCount, 2);
+  assert.equal(progress.failedNodeCount, 1);
+  assert.deepEqual(progress.retryableNodeRuns.map((nodeRun) => nodeRun.node_run_id), ["node-failed"]);
 
   const activeChildWorkflowRun = {
     ...baseRun,

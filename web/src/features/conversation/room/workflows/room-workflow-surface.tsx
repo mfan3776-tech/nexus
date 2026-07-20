@@ -54,6 +54,7 @@ import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-su
 import {
   isWorkflowRunActive,
   workflowRunCanResumeFromSurface,
+  workflowRunProgressFromSurface,
 } from "./room-workflow-recovery-model";
 import type {
   UpdateWorkflowDefinitionInput,
@@ -1035,12 +1036,7 @@ function WorkflowRunItem({
   const node_runs = run.node_runs ?? [];
   const artifacts = run.artifacts ?? [];
   const recent_events = (run.events ?? []).slice(-3).reverse();
-  const completed_node_count = node_runs.filter((node_run) =>
-    ["succeeded", "failed", "skipped", "cancelled"].includes(node_run.status),
-  ).length;
-  const failed_node_count = node_runs.filter((node_run) => node_run.status === "failed").length;
-  const running_node_count = node_runs.filter((node_run) => node_run.status === "running").length;
-  const retryable_node_runs = latest_retryable_node_runs(node_runs);
+  const progress = workflowRunProgressFromSurface(run);
   const can_resume = workflowRunCanResumeFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = run.status === "queued" || run.status === "running";
@@ -1072,14 +1068,14 @@ function WorkflowRunItem({
               <GitBranch className="h-3 w-3 shrink-0 text-(--icon-muted)" />
               <span className="truncate">
                 {t("room.workflow_node_attempts", {
-                  completed: completed_node_count,
-                  total: node_runs.length,
-                  failed: failed_node_count,
-                  running: running_node_count,
+                  completed: progress.completedNodeCount,
+                  total: progress.nodeCount,
+                  failed: progress.failedNodeCount,
+                  running: progress.runningNodeCount,
                 })}
               </span>
             </div>
-            {can_resume || can_pause || can_cancel || retryable_node_runs.length > 0 ? (
+            {can_resume || can_pause || can_cancel || progress.retryableNodeRuns.length > 0 ? (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
                 {can_pause ? (
                   <button
@@ -1129,7 +1125,7 @@ function WorkflowRunItem({
                     <span className="truncate">{t("room.workflow_cancel_run")}</span>
                   </button>
                 ) : null}
-                {retryable_node_runs.map((node_run) => (
+                {progress.retryableNodeRuns.map((node_run) => (
                   <button
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
                     disabled={retryingNodeRunId === node_run.node_run_id}
@@ -1486,19 +1482,6 @@ function workflow_event_value_label(value: unknown): string {
     return `${status}: ${summary}`;
   }
   return summary || status;
-}
-
-function latest_retryable_node_runs(node_runs: WorkflowNodeRun[]): WorkflowNodeRun[] {
-  const by_node_key = new Map<string, WorkflowNodeRun>();
-  for (const node_run of node_runs) {
-    const current = by_node_key.get(node_run.node_key);
-    if (!current || node_run.attempt > current.attempt) {
-      by_node_key.set(node_run.node_key, node_run);
-    }
-  }
-  return Array.from(by_node_key.values()).filter((node_run) =>
-    ["failed", "cancelled", "skipped"].includes(node_run.status),
-  );
 }
 
 function workflow_child_run_for_node(
