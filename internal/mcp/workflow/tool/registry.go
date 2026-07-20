@@ -10,8 +10,10 @@ import (
 // BuildAll 汇集 Room runtime 可见的 Workflow 工具。
 func BuildAll(svc contract.Service, sctx contract.ServerContext) []sdktool.Tool {
 	return []sdktool.Tool{
+		listWorkflowTemplates(svc, sctx),
 		listWorkflows(svc, sctx),
 		getWorkflowDefinition(svc, sctx),
+		createWorkflow(svc, sctx),
 		startWorkflow(svc, sctx),
 		listWorkflowRuns(svc, sctx),
 		getWorkflowRun(svc, sctx),

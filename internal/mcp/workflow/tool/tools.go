@@ -15,6 +15,33 @@ import (
 
 var errWorkflowServiceMissing = errors.New("nexus_workflow service is not configured")
 
+func listWorkflowTemplates(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "list_workflow_templates",
+		Description: "List built-in reusable workflow templates that can be saved with create_workflow. Use this before creating a new Room workflow from scratch.",
+		SearchHint:  "workflow templates create_workflow dynamic workflows reusable JS DAG subagent human tool",
+		AlwaysLoad:  true,
+		InputSchema: objectSchema(map[string]any{}),
+		Annotations: &sdktool.ToolAnnotations{
+			ReadOnlyHint: true,
+			ReadOnly:     true,
+		},
+		Handler: func(_ context.Context, _ map[string]any) (sdktool.ToolResult, error) {
+			if svc == nil {
+				return errorResult(errWorkflowServiceMissing), nil
+			}
+			if _, _, _, err := requireWorkflowScope(sctx); err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain": "workflow",
+				"action": "list_workflow_templates",
+				"items":  workflowTemplateOutputs(svc.ListTemplates().Items),
+			}), nil
+		},
+	}
+}
+
 func listWorkflows(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
 	return sdktool.Tool{
 		Name:        "list_workflows",
@@ -83,6 +110,51 @@ func getWorkflowDefinition(svc contract.Service, sctx contract.ServerContext) sd
 					boolArg(args, "include_script", true),
 					boolArg(args, "include_command_body", false),
 				),
+			}), nil
+		},
+	}
+}
+
+func createWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "create_workflow",
+		Description: "Create and save a reusable Nexus workflow definition in this Room. Use a template_id from list_workflow_templates when possible; pass script only when the workflow needs custom JS orchestration.",
+		SearchHint:  "create workflow reusable JS workflow template dynamic workflows DAG subagent slash command room goal",
+		AlwaysLoad:  true,
+		InputSchema: createWorkflowSchema(),
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			if svc == nil {
+				return errorResult(errWorkflowServiceMissing), nil
+			}
+			ownerUserID, roomID, _, err := requireWorkflowScope(sctx)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			commandEnabled := boolArg(args, "command_enabled", true)
+			request := protocol.CreateWorkflowDefinitionRequest{
+				OwnerUserID:    ownerUserID,
+				Scope:          workflowCreateScope(args),
+				RoomID:         roomID,
+				Name:           stringValue(args["name"]),
+				Title:          stringValue(args["title"]),
+				Description:    stringValue(args["description"]),
+				TemplateID:     stringValue(args["template_id"]),
+				CommandName:    workflowNameArg(map[string]any{"name": args["command_name"]}),
+				CommandEnabled: &commandEnabled,
+				Script:         stringValue(args["script"]),
+				Nodes:          workflowCreateNodesArg(args["nodes"]),
+				Metadata:       workflowCreateMetadataArg(args, sctx),
+			}
+			definition, err := svc.CreateDefinition(scopedToolContext(ctx, sctx), request)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain":              "workflow",
+				"action":              "create_workflow",
+				"definition":          workflowDefinitionOutput(definition, true, false),
+				"command":             workflowDefinitionCommandOutput(definition),
+				"suggested_next_tool": workflowStartWorkflowSuggestion(definition),
 			}), nil
 		},
 	}
@@ -503,6 +575,35 @@ func workflowCommandOutput(item protocol.WorkflowCommand) map[string]any {
 	return output
 }
 
+func workflowTemplateOutputs(items []protocol.WorkflowTemplate) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, workflowTemplateOutput(item))
+	}
+	return result
+}
+
+func workflowTemplateOutput(item protocol.WorkflowTemplate) map[string]any {
+	output := map[string]any{
+		"template_id": item.TemplateID,
+		"title":       item.Title,
+		"description": item.Description,
+	}
+	if strings.TrimSpace(item.WhenToUse) != "" {
+		output["when_to_use"] = item.WhenToUse
+	}
+	if strings.TrimSpace(item.CommandName) != "" {
+		output["command_name"] = item.CommandName
+	}
+	if len(item.Capabilities) > 0 {
+		output["capabilities"] = item.Capabilities
+	}
+	if len(item.Phases) > 0 {
+		output["phases"] = item.Phases
+	}
+	return output
+}
+
 func visibleWorkflowCommand(ctx context.Context, svc contract.Service, sctx contract.ServerContext, args map[string]any) (protocol.WorkflowCommand, error) {
 	ownerUserID, roomID, _, err := requireWorkflowScope(sctx)
 	if err != nil {
@@ -564,6 +665,34 @@ func workflowDefinitionOutput(definition *protocol.WorkflowDefinition, includeSc
 		}
 	}
 	return output
+}
+
+func workflowDefinitionCommandOutput(definition *protocol.WorkflowDefinition) map[string]any {
+	if definition == nil || !definition.CommandEnabled || strings.TrimSpace(definition.CommandName) == "" {
+		return nil
+	}
+	return map[string]any{
+		"name":        definition.CommandName,
+		"title":       definition.Title,
+		"description": definition.Description,
+		"workflow_id": definition.WorkflowID,
+	}
+}
+
+func workflowStartWorkflowSuggestion(definition *protocol.WorkflowDefinition) map[string]any {
+	if definition == nil {
+		return nil
+	}
+	args := map[string]any{
+		"workflow_id": definition.WorkflowID,
+	}
+	if definition.CommandEnabled && strings.TrimSpace(definition.CommandName) != "" {
+		args["name"] = definition.CommandName
+	}
+	return map[string]any{
+		"name": "start_workflow",
+		"args": args,
+	}
 }
 
 func workflowDefinitionMetadataOutput(metadata map[string]any, includeCommandBody bool) map[string]any {
@@ -1325,6 +1454,108 @@ func objectArg(args map[string]any, key string) map[string]any {
 	return nil
 }
 
+func workflowCreateScope(args map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(stringValue(args["scope"]))) {
+	case "user", "project", "room":
+		return strings.ToLower(strings.TrimSpace(stringValue(args["scope"])))
+	default:
+		return "room"
+	}
+}
+
+func workflowCreateMetadataArg(args map[string]any, sctx contract.ServerContext) map[string]any {
+	metadata := cloneWorkflowPayloadMap(objectArg(args, "metadata"))
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metadata["created_from"] = "nexus_workflow.create_workflow"
+	if label := strings.TrimSpace(sctx.SourceContextLabel); label != "" {
+		metadata["source_context_label"] = label
+	}
+	if agentID := strings.TrimSpace(sctx.CurrentAgentID); agentID != "" {
+		metadata["creator_agent_id"] = agentID
+	}
+	return metadata
+}
+
+func workflowCreateNodesArg(value any) []protocol.CreateWorkflowNodeRequest {
+	values, ok := value.([]any)
+	if !ok || len(values) == 0 {
+		return nil
+	}
+	result := make([]protocol.CreateWorkflowNodeRequest, 0, len(values))
+	for _, raw := range values {
+		item, ok := workflowPayloadMap(raw)
+		if !ok {
+			continue
+		}
+		nodeKey := strings.TrimSpace(firstStringArg(item, "node_key", "key", "name"))
+		title := strings.TrimSpace(firstStringArg(item, "title", "label", "node_key", "key", "name"))
+		if nodeKey == "" || title == "" {
+			continue
+		}
+		result = append(result, protocol.CreateWorkflowNodeRequest{
+			NodeKey:      nodeKey,
+			Title:        title,
+			Description:  stringValue(item["description"]),
+			ExecutorType: workflowCreateNodeExecutorType(item),
+			ExecutorRef:  stringValue(item["executor_ref"]),
+			DependsOn:    workflowStringSlice(item["depends_on"]),
+			InputSchema:  objectArg(item, "input_schema"),
+			OutputSchema: objectArg(item, "output_schema"),
+			Position:     objectArg(item, "position"),
+		})
+	}
+	return result
+}
+
+func workflowCreateNodeExecutorType(item map[string]any) protocol.WorkflowExecutorType {
+	value := strings.ToLower(strings.TrimSpace(firstStringArg(item, "executor_type", "executor")))
+	switch protocol.WorkflowExecutorType(value) {
+	case protocol.WorkflowExecutorTypeAgent,
+		protocol.WorkflowExecutorTypeWorkflow,
+		protocol.WorkflowExecutorTypeHuman,
+		protocol.WorkflowExecutorTypeTool,
+		protocol.WorkflowExecutorTypeRoom:
+		return protocol.WorkflowExecutorType(value)
+	default:
+		return protocol.WorkflowExecutorTypeAgent
+	}
+}
+
+func workflowStringSlice(value any) []string {
+	switch typed := value.(type) {
+	case []any:
+		result := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := strings.TrimSpace(stringValue(item)); text != "" {
+				result = append(result, text)
+			}
+		}
+		return result
+	case []string:
+		result := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := strings.TrimSpace(item); text != "" {
+				result = append(result, text)
+			}
+		}
+		return result
+	case string:
+		result := []string{}
+		for _, part := range strings.FieldsFunc(typed, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t'
+		}) {
+			if text := strings.TrimSpace(part); text != "" {
+				result = append(result, text)
+			}
+		}
+		return result
+	default:
+		return nil
+	}
+}
+
 func workflowRunLimit(args map[string]any) int {
 	limit := intArg(args, "limit")
 	if limit <= 0 {
@@ -1512,6 +1743,66 @@ func getWorkflowDefinitionSchema() map[string]any {
 			"description": "Include raw Claude command markdown bodies for aliases. Defaults to false.",
 		},
 	})
+}
+
+func createWorkflowSchema() map[string]any {
+	return objectSchema(map[string]any{
+		"template_id": map[string]any{
+			"type":        "string",
+			"description": "Built-in template id from list_workflow_templates. When script is omitted, the service generates JS from this template.",
+		},
+		"name": map[string]any{
+			"type":        "string",
+			"description": "Stable workflow name. The service normalizes it into a slug.",
+		},
+		"title": map[string]any{
+			"type":        "string",
+			"description": "Human-readable title. Defaults from name when omitted.",
+		},
+		"description": map[string]any{
+			"type":        "string",
+			"description": "Short purpose statement for command discovery.",
+		},
+		"command_name": map[string]any{
+			"type":        "string",
+			"description": "Optional slash command name without leading slash. Defaults to the workflow name when command_enabled is true.",
+		},
+		"command_enabled": map[string]any{
+			"type":        "boolean",
+			"description": "Whether this definition should be exposed as a workflow slash command. Defaults to true.",
+		},
+		"scope": map[string]any{
+			"type":        "string",
+			"description": "Definition scope. Defaults to room for model-created workflows.",
+			"enum":        []string{"room", "user", "project"},
+		},
+		"script": map[string]any{
+			"type":        "string",
+			"description": "Optional reusable JS workflow script. Omit to generate from template_id.",
+		},
+		"nodes": map[string]any{
+			"type":        "array",
+			"description": "Optional static DAG nodes shown in UI and used for stable node retry semantics.",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"node_key":      stringSchema("Stable node key."),
+					"title":         stringSchema("Node title."),
+					"description":   stringSchema("Node description."),
+					"executor_type": map[string]any{"type": "string", "enum": []string{"agent", "workflow", "human", "tool", "room"}},
+					"executor_ref":  stringSchema("Optional executor reference, such as a target agent id/name or workflow id."),
+					"depends_on":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"input_schema":  map[string]any{"type": "object"},
+					"output_schema": map[string]any{"type": "object"},
+					"position":      map[string]any{"type": "object"},
+				},
+			},
+		},
+		"metadata": map[string]any{
+			"type":        "object",
+			"description": "Optional JSON metadata stored with the workflow definition.",
+		},
+	}, "name")
 }
 
 func listWorkflowRunsSchema() map[string]any {

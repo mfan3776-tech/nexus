@@ -15,11 +15,19 @@ import (
 
 type stubWorkflowMCPAppService struct{}
 
+func (stubWorkflowMCPAppService) ListTemplates() protocol.WorkflowTemplateList {
+	return protocol.WorkflowTemplateList{}
+}
+
 func (stubWorkflowMCPAppService) ListCommands(context.Context, string, string) (protocol.WorkflowCommandList, error) {
 	return protocol.WorkflowCommandList{}, nil
 }
 
 func (stubWorkflowMCPAppService) GetDefinition(context.Context, string, string) (*protocol.WorkflowDefinition, error) {
+	return &protocol.WorkflowDefinition{}, nil
+}
+
+func (stubWorkflowMCPAppService) CreateDefinition(context.Context, protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error) {
 	return &protocol.WorkflowDefinition{}, nil
 }
 

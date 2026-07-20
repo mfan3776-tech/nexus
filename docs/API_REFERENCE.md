@@ -483,6 +483,8 @@ Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Ro
 
 `CreateWorkflowRunInput` 字段：`room_id`、`conversation_id`、`session_key`、`goal_id`、`goal_task_id`、`input`、`decision`。前端 `createWorkflowRunWithCurrentGoalApi` 和 `createWorkflowCommandRunWithCurrentGoalApi` 会读取当前 Goal，并把 token budget 快照写入 `input.goal_budget`。
 
+Room runtime 内建 `nexus_workflow` MCP server 暴露给模型的工具包括：`list_workflow_templates`、`create_workflow`、`list_workflows`、`get_workflow_definition`、`start_workflow`、`list_workflow_runs`、`get_workflow_run`、`pause_workflow`、`cancel_workflow`、`resume_workflow`、`retry_workflow_node`。
+
 ---
 
 ## 17. Admin 订阅管理

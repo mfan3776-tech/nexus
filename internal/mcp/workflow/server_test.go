@@ -12,6 +12,7 @@ import (
 )
 
 type stubWorkflowMCPService struct {
+	templates  protocol.WorkflowTemplateList
 	commands   protocol.WorkflowCommandList
 	definition *protocol.WorkflowDefinition
 	runs       protocol.WorkflowRunList
@@ -31,6 +32,9 @@ type stubWorkflowMCPService struct {
 	createRequest     protocol.CreateWorkflowRunRequest
 	createAuthUserID  string
 
+	createDefinitionRequest    protocol.CreateWorkflowDefinitionRequest
+	createDefinitionAuthUserID string
+
 	getOwnerUserID string
 	getRunID       string
 
@@ -49,6 +53,10 @@ type stubWorkflowMCPService struct {
 	retryRunID     string
 	retryNodeRunID string
 	retryRequest   protocol.RetryWorkflowNodeRunRequest
+}
+
+func (s *stubWorkflowMCPService) ListTemplates() protocol.WorkflowTemplateList {
+	return s.templates
 }
 
 func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error) {
@@ -76,6 +84,33 @@ func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID st
 		CommandEnabled: true,
 		Status:         protocol.WorkflowDefinitionStatusActive,
 		Script:         "return await agent(\"launch\")",
+	}, nil
+}
+
+func (s *stubWorkflowMCPService) CreateDefinition(ctx context.Context, request protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error) {
+	s.createDefinitionRequest = request
+	s.createDefinitionAuthUserID, _ = authctx.CurrentUserID(ctx)
+	return &protocol.WorkflowDefinition{
+		WorkflowID:     "wf-created",
+		OwnerUserID:    request.OwnerUserID,
+		Scope:          request.Scope,
+		RoomID:         request.RoomID,
+		Name:           "generated-flow",
+		Title:          request.Title,
+		Description:    request.Description,
+		CommandName:    "generated-flow",
+		CommandEnabled: request.CommandEnabled == nil || *request.CommandEnabled,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         "return await agent('generated')",
+		Nodes: []protocol.WorkflowNode{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+			{NodeKey: "synthesize", Title: "Synthesize", ExecutorType: protocol.WorkflowExecutorTypeRoom, DependsOn: []string{"discover"}},
+		},
+		Metadata: map[string]any{
+			"template_id":    request.TemplateID,
+			"template_title": "Room DAG orchestration",
+			"created_from":   request.Metadata["created_from"],
+		},
 	}, nil
 }
 
@@ -265,8 +300,8 @@ func (s *stubWorkflowMCPService) RetryNodeRun(_ context.Context, runID string, n
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 9 {
-		t.Fatalf("tools count = %d, want 9", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("tools count = %d, want 11", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -283,6 +318,130 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 		if _, ok := tool["inputSchema"].(map[string]any); !ok {
 			t.Fatalf("%s missing inputSchema", name)
 		}
+	}
+}
+
+func TestListWorkflowTemplatesReturnsTemplateCatalog(t *testing.T) {
+	svc := &stubWorkflowMCPService{templates: protocol.WorkflowTemplateList{Items: []protocol.WorkflowTemplate{
+		{
+			TemplateID:   "room-dag",
+			Title:        "Room DAG orchestration",
+			Description:  "Coordinate a Room DAG.",
+			WhenToUse:    "Use for Room subagent fan-out.",
+			CommandName:  "room-flow",
+			Capabilities: []string{"agent", "parallel", "retry"},
+			Phases: []protocol.WorkflowCommandPhase{
+				{Title: "Discovery", Detail: "Clarify work"},
+				{Title: "Synthesis"},
+			},
+		},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_templates", nil)
+	if isError {
+		t.Fatalf("list_workflow_templates 不应失败: %s", extractWorkflowText(t, result))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("template items = %+v", payload["items"])
+	}
+	item := items[0].(map[string]any)
+	if item["template_id"] != "room-dag" ||
+		item["title"] != "Room DAG orchestration" ||
+		item["when_to_use"] != "Use for Room subagent fan-out." ||
+		item["command_name"] != "room-flow" {
+		t.Fatalf("template 输出不正确: %+v", item)
+	}
+	capabilities := item["capabilities"].([]any)
+	phases := item["phases"].([]any)
+	if len(capabilities) != 3 || capabilities[0] != "agent" || capabilities[2] != "retry" ||
+		len(phases) != 2 || phases[0].(map[string]any)["title"] != "Discovery" {
+		t.Fatalf("template capabilities/phases 未输出: %+v", item)
+	}
+}
+
+func TestCreateWorkflowCreatesRoomDefinitionFromTemplate(t *testing.T) {
+	svc := &stubWorkflowMCPService{}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "create_workflow", map[string]any{
+		"template_id":     "room-dag",
+		"name":            "Generated Flow",
+		"title":           "Generated Flow",
+		"description":     "Coordinate generated work.",
+		"command_name":    "/generated-flow",
+		"command_enabled": true,
+		"metadata": map[string]any{
+			"purpose": "test-model-created-workflow",
+		},
+		"nodes": []any{
+			map[string]any{
+				"node_key":      "discover",
+				"title":         "Discover",
+				"executor_type": "agent",
+				"input_schema":  map[string]any{"type": "object"},
+			},
+			map[string]any{
+				"node_key":      "synthesize",
+				"title":         "Synthesize",
+				"executor_type": "room",
+				"depends_on":    []any{"discover"},
+				"position":      map[string]any{"x": float64(320), "y": float64(160)},
+			},
+		},
+	})
+	if isError {
+		t.Fatalf("create_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	request := svc.createDefinitionRequest
+	if request.OwnerUserID != "user-1" ||
+		request.Scope != "room" ||
+		request.RoomID != "room-1" ||
+		request.Name != "Generated Flow" ||
+		request.Title != "Generated Flow" ||
+		request.TemplateID != "room-dag" ||
+		request.CommandName != "generated-flow" ||
+		request.CommandEnabled == nil ||
+		!*request.CommandEnabled {
+		t.Fatalf("create definition request 基础字段不正确: %+v", request)
+	}
+	if svc.createDefinitionAuthUserID != "user-1" {
+		t.Fatalf("create_workflow auth user 未注入: %s", svc.createDefinitionAuthUserID)
+	}
+	if request.Metadata["purpose"] != "test-model-created-workflow" ||
+		request.Metadata["created_from"] != "nexus_workflow.create_workflow" {
+		t.Fatalf("create metadata 未保留/补充: %+v", request.Metadata)
+	}
+	if len(request.Nodes) != 2 ||
+		request.Nodes[0].NodeKey != "discover" ||
+		request.Nodes[0].ExecutorType != protocol.WorkflowExecutorTypeAgent ||
+		request.Nodes[0].InputSchema["type"] != "object" ||
+		request.Nodes[1].ExecutorType != protocol.WorkflowExecutorTypeRoom ||
+		len(request.Nodes[1].DependsOn) != 1 ||
+		request.Nodes[1].DependsOn[0] != "discover" ||
+		request.Nodes[1].Position["x"] != float64(320) {
+		t.Fatalf("create nodes 未正确解析: %+v", request.Nodes)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	definition := payload["definition"].(map[string]any)
+	command := payload["command"].(map[string]any)
+	suggestion := payload["suggested_next_tool"].(map[string]any)
+	if definition["workflow_id"] != "wf-created" ||
+		definition["scope"] != "room" ||
+		definition["script_available"] != true ||
+		command["name"] != "generated-flow" ||
+		command["workflow_id"] != "wf-created" {
+		t.Fatalf("create_workflow 输出 definition/command 不正确: %+v", payload)
+	}
+	suggestedArgs := suggestion["args"].(map[string]any)
+	if suggestion["name"] != "start_workflow" ||
+		suggestedArgs["workflow_id"] != "wf-created" ||
+		suggestedArgs["name"] != "generated-flow" {
+		t.Fatalf("create_workflow suggested_next_tool 不正确: %+v", suggestion)
 	}
 }
 

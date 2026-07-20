@@ -26,8 +26,10 @@ type ServerContext struct {
 
 // Service 是 nexus_workflow MCP server 依赖的 workflow 服务子集。
 type Service interface {
+	ListTemplates() protocol.WorkflowTemplateList
 	ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error)
 	GetDefinition(ctx context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error)
+	CreateDefinition(ctx context.Context, request protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error)
 	ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error)
 	GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error)
 	CreateRun(ctx context.Context, workflowID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
