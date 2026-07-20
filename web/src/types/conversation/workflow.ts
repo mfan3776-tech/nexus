@@ -219,6 +219,7 @@ export interface ResumeWorkflowRunInput {
   reason?: string;
   checkpoint_key?: string;
   response?: unknown;
+  redispatch_active?: boolean;
 }
 
 export interface ResumeWorkflowRunsInput {
@@ -229,6 +230,7 @@ export interface ResumeWorkflowRunsInput {
   goal_scope?: WorkflowRunGoalScope;
   limit?: number;
   reason?: string;
+  redispatch_active?: boolean;
 }
 
 export interface PauseWorkflowRunInput {

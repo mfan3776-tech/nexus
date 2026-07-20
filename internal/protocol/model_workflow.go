@@ -289,22 +289,24 @@ type CreateWorkflowRunRequest struct {
 
 // ResumeWorkflowRunRequest 表示恢复 workflow run 的请求。
 type ResumeWorkflowRunRequest struct {
-	OwnerUserID   string `json:"-"`
-	Reason        string `json:"reason,omitempty"`
-	CheckpointKey string `json:"checkpoint_key,omitempty"`
-	Response      any    `json:"response,omitempty"`
+	OwnerUserID      string `json:"-"`
+	Reason           string `json:"reason,omitempty"`
+	CheckpointKey    string `json:"checkpoint_key,omitempty"`
+	Response         any    `json:"response,omitempty"`
+	RedispatchActive bool   `json:"redispatch_active,omitempty"`
 }
 
 // ResumeWorkflowRunsRequest 表示批量恢复 workflow run 的请求。
 type ResumeWorkflowRunsRequest struct {
-	OwnerUserID    string               `json:"-"`
-	WorkflowID     string               `json:"workflow_id,omitempty"`
-	RoomID         string               `json:"room_id,omitempty"`
-	ConversationID string               `json:"conversation_id,omitempty"`
-	GoalID         string               `json:"goal_id,omitempty"`
-	GoalScope      WorkflowRunGoalScope `json:"goal_scope,omitempty"`
-	Limit          int                  `json:"limit,omitempty"`
-	Reason         string               `json:"reason,omitempty"`
+	OwnerUserID      string               `json:"-"`
+	WorkflowID       string               `json:"workflow_id,omitempty"`
+	RoomID           string               `json:"room_id,omitempty"`
+	ConversationID   string               `json:"conversation_id,omitempty"`
+	GoalID           string               `json:"goal_id,omitempty"`
+	GoalScope        WorkflowRunGoalScope `json:"goal_scope,omitempty"`
+	Limit            int                  `json:"limit,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	RedispatchActive bool                 `json:"redispatch_active,omitempty"`
 }
 
 // PauseWorkflowRunRequest 表示暂停 workflow run 的请求。

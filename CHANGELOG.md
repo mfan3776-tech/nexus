@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a model-visible Workflow definition inspection MCP tool so Room agents can read visible workflow scripts, DAG nodes, phases, and command alias metadata before deciding how to launch them.
 - Added model-visible Workflow run inspection, resume, and node retry MCP tools so Room agents can recover long-running workflows without relying only on UI controls.
 - Updated the Room runtime workflow decision rule so agents can reuse existing workflows, create a template-backed workflow when no existing command fits, and avoid workflow creation for one-shot replies.
+- Added an explicit `redispatch_active` Workflow resume option so stale or disconnected active node tasks can be re-dispatched without changing the default duplicate-safe resume behavior.
 - Added model-visible Workflow pause and cancel MCP tools so Room agents can stop automatic continuation or terminate wrong runs without leaving the orchestration loop.
 - Allowed model-visible Workflow starts to use the `workflow_id` returned by `list_workflows`, keeping command-name launches intact while making listed workflows directly reusable.
 - Stopped running Room subagent tasks when a Workflow run is cancelled, while still recording stop failures in the Workflow event log.

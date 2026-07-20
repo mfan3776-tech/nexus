@@ -292,6 +292,7 @@ export async function resumeWorkflowRunApi(
         reason: input.reason,
         checkpoint_key: input.checkpoint_key,
         response: input.response,
+        redispatch_active: input.redispatch_active,
       },
     },
   );
@@ -312,6 +313,7 @@ export async function resumeActiveWorkflowRunsApi(
       goal_scope: input.goal_scope ?? null,
       limit: input.limit,
       reason: input.reason,
+      redispatch_active: input.redispatch_active,
     },
   });
 }

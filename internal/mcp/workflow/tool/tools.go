@@ -285,6 +285,10 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			"run_id":         stringSchema("Workflow run id."),
 			"reason":         stringSchema("Optional reason for the resume event."),
 			"checkpoint_key": stringSchema("Optional human checkpoint key to resolve. Defaults to the latest waiting checkpoint."),
+			"redispatch_active": map[string]any{
+				"type":        "boolean",
+				"description": "Set true only when an active node already has a task_id but that task is known stale, disconnected, or lost. Defaults to false to avoid duplicate subagent work.",
+			},
 			"response": map[string]any{
 				"description": "Optional JSON response returned to the workflow script's human()/waitForUser()/confirm() call. Defaults to true.",
 				"anyOf": []map[string]any{
@@ -306,10 +310,11 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				return errorResult(err), nil
 			}
 			run, err := svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
-				OwnerUserID:   ownerUserID,
-				Reason:        stringValue(args["reason"]),
-				CheckpointKey: stringValue(args["checkpoint_key"]),
-				Response:      args["response"],
+				OwnerUserID:      ownerUserID,
+				Reason:           stringValue(args["reason"]),
+				CheckpointKey:    stringValue(args["checkpoint_key"]),
+				Response:         args["response"],
+				RedispatchActive: boolArg(args, "redispatch_active", false),
 			})
 			if err != nil {
 				return errorResult(err), nil

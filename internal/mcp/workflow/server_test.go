@@ -1103,10 +1103,11 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "resume_workflow", map[string]any{
-		"run_id":         "run-1",
-		"reason":         "continue after checkpoint",
-		"checkpoint_key": "human:approval",
-		"response":       map[string]any{"approved": true},
+		"run_id":            "run-1",
+		"reason":            "continue after checkpoint",
+		"checkpoint_key":    "human:approval",
+		"redispatch_active": true,
+		"response":          map[string]any{"approved": true},
 	})
 	if isError {
 		t.Fatalf("resume_workflow 不应失败: %s", extractWorkflowText(t, result))
@@ -1114,7 +1115,8 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if svc.resumeRunID != "run-1" ||
 		svc.resumeRequest.OwnerUserID != "user-1" ||
 		svc.resumeRequest.Reason != "continue after checkpoint" ||
-		svc.resumeRequest.CheckpointKey != "human:approval" {
+		svc.resumeRequest.CheckpointKey != "human:approval" ||
+		!svc.resumeRequest.RedispatchActive {
 		t.Fatalf("resume request 不正确: run=%s request=%+v", svc.resumeRunID, svc.resumeRequest)
 	}
 	response, _ := svc.resumeRequest.Response.(map[string]any)

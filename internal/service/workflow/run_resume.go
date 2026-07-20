@@ -13,6 +13,7 @@ func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.
 	return s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
 		IncludePaused: true,
 		Dispatch: workflowDispatchOptions{
+			RedispatchActiveCalls:  request.RedispatchActive,
 			RedispatchMissingTasks: true,
 		},
 		ResumeEvent: &workflowResumeEvent{
@@ -51,6 +52,7 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 		}
 		resumed, resumeErr := s.resumeWorkflowRun(ctx, request.OwnerUserID, run.RunID, workflowResumeOptions{
 			Dispatch: workflowDispatchOptions{
+				RedispatchActiveCalls:  request.RedispatchActive,
 				RedispatchMissingTasks: true,
 			},
 			ResumeEvent: &workflowResumeEvent{
