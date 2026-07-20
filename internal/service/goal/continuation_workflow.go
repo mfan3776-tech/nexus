@@ -5,6 +5,7 @@ package goal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -59,17 +60,9 @@ func workflowRecoverySteeringPrompt(event protocol.GoalEvent) string {
 }
 
 func workflowRecoverySteeringActionable(payload map[string]any) bool {
-	if workflowContinuationBool(payload, "recovery_can_retry") ||
-		workflowContinuationBool(payload, "recovery_can_resume") ||
+	if workflowContinuationRetryable(payload) ||
+		workflowContinuationResumable(payload) ||
 		workflowContinuationBool(payload, "recovery_can_redispatch_active") {
-		return true
-	}
-	switch workflowContinuationString(payload, "recovery_state") {
-	case "retryable_node", "waiting_for_human", "resumable":
-		return true
-	}
-	switch workflowContinuationString(payload, "recovery_next_action") {
-	case "retry_workflow_node", "resume_workflow":
 		return true
 	}
 	return workflowContinuationString(payload, "status") == string(protocol.WorkflowRunStatusFailed)
@@ -145,6 +138,9 @@ func workflowContinuationSummary(event protocol.GoalEvent) (string, string) {
 	if capabilities := workflowContinuationCapabilities(payload); capabilities != "" {
 		parts = append(parts, "capabilities "+capabilities)
 	}
+	if hints := workflowContinuationToolHints(payload); hints != "" {
+		parts = append(parts, hints)
+	}
 	return strings.Join(parts, "; "), key
 }
 
@@ -201,6 +197,86 @@ func workflowContinuationCapabilities(payload map[string]any) string {
 	return strings.Join(items, ",")
 }
 
+func workflowContinuationToolHints(payload map[string]any) string {
+	runID := workflowContinuationString(payload, "run_id")
+	if runID == "" {
+		return ""
+	}
+	items := []string{
+		workflowContinuationToolHint(
+			"inspect_tool",
+			"mcp__nexus_workflow__get_workflow_run",
+			map[string]any{"run_id": runID},
+		),
+	}
+	if hint := workflowContinuationNextToolHint(payload, runID); hint != "" {
+		items = append(items, hint)
+	}
+	return strings.Join(items, "; ")
+}
+
+func workflowContinuationNextToolHint(payload map[string]any, runID string) string {
+	switch {
+	case workflowContinuationRetryable(payload):
+		nodeRunID := workflowContinuationString(payload, "node_run_id")
+		if nodeRunID == "" {
+			return ""
+		}
+		return workflowContinuationToolHint(
+			"next_tool",
+			"mcp__nexus_workflow__retry_workflow_node",
+			map[string]any{
+				"run_id":      runID,
+				"node_run_id": nodeRunID,
+				"reason":      "Goal workflow recovery: retry retryable node",
+			},
+		)
+	case workflowContinuationBool(payload, "recovery_can_redispatch_active"):
+		return workflowContinuationToolHint(
+			"next_tool",
+			"mcp__nexus_workflow__resume_workflow",
+			map[string]any{
+				"run_id":            runID,
+				"redispatch_active": true,
+				"reason":            "Goal workflow recovery: redispatch active workflow nodes",
+			},
+		)
+	case workflowContinuationResumable(payload):
+		return workflowContinuationToolHint(
+			"next_tool",
+			"mcp__nexus_workflow__resume_workflow",
+			map[string]any{
+				"run_id": runID,
+				"reason": "Goal workflow recovery: resume workflow run",
+			},
+		)
+	default:
+		return ""
+	}
+}
+
+func workflowContinuationRetryable(payload map[string]any) bool {
+	return workflowContinuationBool(payload, "recovery_can_retry") ||
+		workflowContinuationString(payload, "recovery_state") == "retryable_node" ||
+		workflowContinuationString(payload, "recovery_next_action") == "retry_workflow_node" ||
+		workflowContinuationNumberPositive(payload, "retryable_node_count")
+}
+
+func workflowContinuationResumable(payload map[string]any) bool {
+	return workflowContinuationBool(payload, "recovery_can_resume") ||
+		workflowContinuationString(payload, "recovery_state") == "waiting_for_human" ||
+		workflowContinuationString(payload, "recovery_state") == "resumable" ||
+		workflowContinuationString(payload, "recovery_next_action") == "resume_workflow"
+}
+
+func workflowContinuationToolHint(label string, tool string, args map[string]any) string {
+	data, err := json.Marshal(args)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s %s args %s", label, tool, string(data))
+}
+
 func workflowContinuationString(payload map[string]any, key string) string {
 	if payload == nil {
 		return ""
@@ -215,6 +291,11 @@ func workflowContinuationBool(payload map[string]any, key string) bool {
 	}
 	value, _ := payload[key].(bool)
 	return value
+}
+
+func workflowContinuationNumberPositive(payload map[string]any, key string) bool {
+	value, ok := workflowContinuationNumber(payload, key)
+	return ok && value > 0
 }
 
 func workflowContinuationNumber(payload map[string]any, key string) (int, bool) {

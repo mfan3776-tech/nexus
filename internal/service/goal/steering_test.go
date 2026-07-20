@@ -173,8 +173,10 @@ func TestServiceQueuesWorkflowRecoverySteering(t *testing.T) {
 		!strings.Contains(item.content, "next retry_workflow_node") ||
 		!strings.Contains(item.content, "node verify attempt 2") ||
 		!strings.Contains(item.content, "capabilities retry,pause,cancel") ||
-		!strings.Contains(item.content, "mcp__nexus_workflow__get_workflow_run") ||
-		!strings.Contains(item.content, "mcp__nexus_workflow__retry_workflow_node") {
+		!strings.Contains(item.content, "inspect_tool mcp__nexus_workflow__get_workflow_run args {\"run_id\":\"run-1\"}") ||
+		!strings.Contains(item.content, "next_tool mcp__nexus_workflow__retry_workflow_node args") ||
+		!strings.Contains(item.content, "\"node_run_id\":\"node-run-verify\"") ||
+		!strings.Contains(item.content, "\"reason\":\"Goal workflow recovery: retry retryable node\"") {
 		t.Fatalf("guidance item = %#v, want workflow recovery steering", item)
 	}
 }

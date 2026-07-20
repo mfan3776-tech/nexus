@@ -184,8 +184,11 @@ func TestServicePlanContinuationIncludesWorkflowRecoveryContext(t *testing.T) {
 		"node verify attempt 2",
 		"progress 3/4 completed, active 1, failed 1, retryable 1, redispatch_active 0",
 		"capabilities retry,pause,cancel",
-		"mcp__nexus_workflow__get_workflow_run",
-		"mcp__nexus_workflow__retry_workflow_node",
+		"inspect_tool mcp__nexus_workflow__get_workflow_run args {\"run_id\":\"run-1\"}",
+		"next_tool mcp__nexus_workflow__retry_workflow_node args",
+		"\"node_run_id\":\"node-run-verify\"",
+		"\"reason\":\"Goal workflow recovery: retry retryable node\"",
+		"\"run_id\":\"run-1\"",
 		"mcp__nexus_workflow__resume_workflow",
 	} {
 		if plan == nil || !strings.Contains(plan.Prompt, want) {
