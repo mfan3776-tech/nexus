@@ -915,6 +915,28 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 				},
 			},
 		},
+		{
+			RunID:          "run-child-startup",
+			WorkflowID:     "wf-parent",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "parent-flow"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{
+					NodeRunID:    "node-child-startup",
+					NodeKey:      "child:startup",
+					Attempt:      1,
+					Status:       protocol.WorkflowNodeRunStatusRunning,
+					ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+					Output: map[string]any{
+						"child_workflow_id": "wf-child",
+						"workflow_call_key": "v1:child-startup",
+					},
+				},
+			},
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"limit": 70})
 	if isError {
@@ -981,28 +1003,38 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if scope["goal_scope"] != "room" || scope["goal_id"] != "" {
 		t.Fatalf("room scope output 不正确: %+v", scope)
 	}
-	activeRecovery := items[1].(map[string]any)["recovery"].(map[string]any)
+	activeRecovery := workflowRunItemByID(t, items, "run-active")["recovery"].(map[string]any)
 	activeNodeRuns := activeRecovery["active_node_runs"].([]any)
+	activeRedispatchNodes := activeRecovery["redispatch_active_node_runs"].([]any)
 	if activeRecovery["state"] != "waiting_for_node" ||
 		activeRecovery["next_action"] != "wait_for_active_nodes" ||
-		activeRecovery["can_resume"] != true ||
+		activeRecovery["can_resume"] != false ||
+		activeRecovery["can_redispatch_active"] != true ||
 		activeRecovery["can_pause"] != true ||
 		activeRecovery["can_cancel"] != true ||
 		len(activeNodeRuns) != 1 ||
+		len(activeRedispatchNodes) != 1 ||
 		activeNodeRuns[0].(map[string]any)["node_run_id"] != "node-active" {
 		t.Fatalf("active run recovery 摘要不正确: %+v", activeRecovery)
 	}
-	missingTaskRecovery := items[2].(map[string]any)["recovery"].(map[string]any)
+	activeSuggestedTools := activeRecovery["suggested_tools"].([]any)
+	if !workflowSuggestedToolsHasRedispatchActive(activeSuggestedTools, "run-active") {
+		t.Fatalf("active run recovery 未建议 redispatch_active: %+v", activeSuggestedTools)
+	}
+	missingTaskRecovery := workflowRunItemByID(t, items, "run-missing-task")["recovery"].(map[string]any)
 	missingTaskActiveRuns := missingTaskRecovery["active_node_runs"].([]any)
 	if missingTaskRecovery["state"] != "resumable" ||
 		missingTaskRecovery["next_action"] != "resume_workflow" ||
+		missingTaskRecovery["can_redispatch_active"] != false ||
 		len(missingTaskActiveRuns) != 0 {
 		t.Fatalf("missing-task run recovery 摘要不正确: %+v", missingTaskRecovery)
 	}
-	childRecovery := items[3].(map[string]any)["recovery"].(map[string]any)
+	childRecovery := workflowRunItemByID(t, items, "run-child-active")["recovery"].(map[string]any)
 	childActiveRuns := childRecovery["active_node_runs"].([]any)
 	if childRecovery["state"] != "waiting_for_node" ||
 		childRecovery["next_action"] != "wait_for_active_nodes" ||
+		childRecovery["can_resume"] != false ||
+		childRecovery["can_redispatch_active"] != false ||
 		len(childActiveRuns) != 1 {
 		t.Fatalf("child workflow recovery 摘要不正确: %+v", childRecovery)
 	}
@@ -1015,7 +1047,21 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		childNode["workflow_phase"] != "Research" {
 		t.Fatalf("child workflow active node 输出不正确: %+v", childNode)
 	}
-	humanRecovery := items[4].(map[string]any)["recovery"].(map[string]any)
+	childStartupRecovery := workflowRunItemByID(t, items, "run-child-startup")["recovery"].(map[string]any)
+	childStartupActiveRuns := childStartupRecovery["active_node_runs"].([]any)
+	childStartupRedispatchNodes := childStartupRecovery["redispatch_active_node_runs"].([]any)
+	if childStartupRecovery["state"] != "waiting_for_node" ||
+		childStartupRecovery["next_action"] != "wait_for_active_nodes" ||
+		childStartupRecovery["can_resume"] != false ||
+		childStartupRecovery["can_redispatch_active"] != true ||
+		len(childStartupActiveRuns) != 1 ||
+		len(childStartupRedispatchNodes) != 1 {
+		t.Fatalf("child workflow startup recovery 摘要不正确: %+v", childStartupRecovery)
+	}
+	if !workflowSuggestedToolsHasRedispatchActive(childStartupRecovery["suggested_tools"].([]any), "run-child-startup") {
+		t.Fatalf("child workflow startup 未建议 redispatch_active: %+v", childStartupRecovery["suggested_tools"])
+	}
+	humanRecovery := workflowRunItemByID(t, items, "run-human")["recovery"].(map[string]any)
 	waitingHuman := humanRecovery["waiting_human_checkpoint"].(map[string]any)
 	humanSuggestedTools := humanRecovery["suggested_tools"].([]any)
 	resumeArgs := humanSuggestedTools[0].(map[string]any)["args"].(map[string]any)
@@ -1318,6 +1364,38 @@ func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
 			}
 		}
 	}
+}
+
+func workflowSuggestedToolsHasRedispatchActive(items []any, runID string) bool {
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok || item["name"] != "resume_workflow" {
+			continue
+		}
+		args, ok := item["args"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if args["run_id"] == runID && args["redispatch_active"] == true {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowRunItemByID(t *testing.T, items []any, runID string) map[string]any {
+	t.Helper()
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if item["run_id"] == runID {
+			return item
+		}
+	}
+	t.Fatalf("workflow run item %s not found in %+v", runID, items)
+	return nil
 }
 
 func workflowScope() contract.ServerContext {

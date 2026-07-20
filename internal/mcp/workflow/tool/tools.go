@@ -287,7 +287,7 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			"checkpoint_key": stringSchema("Optional human checkpoint key to resolve. Defaults to the latest waiting checkpoint."),
 			"redispatch_active": map[string]any{
 				"type":        "boolean",
-				"description": "Set true only when an active node already has a task_id but that task is known stale, disconnected, or lost. Defaults to false to avoid duplicate subagent work.",
+				"description": "Set true only when a listed active node task or child workflow startup is known stale, disconnected, or lost. Defaults to false to avoid duplicate subagent or child workflow work.",
 			},
 			"response": map[string]any{
 				"description": "Optional JSON response returned to the workflow script's human()/waitForUser()/confirm() call. Defaults to true.",
@@ -1108,24 +1108,40 @@ func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	return result
 }
 
+func redispatchActiveNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
+	result := []map[string]any{}
+	if run.Status != protocol.WorkflowRunStatusQueued && run.Status != protocol.WorkflowRunStatusRunning {
+		return result
+	}
+	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
+		if workflowNodeRunCanRedispatchActive(item) {
+			result = append(result, workflowNodeRunOutput(item))
+		}
+	}
+	return result
+}
+
 func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
 	activeNodes := activeNodeRunOutputs(run)
 	retryableNodes := retryableNodeRunOutputs(run)
+	redispatchActiveNodes := redispatchActiveNodeRunOutputs(run)
 	waitingHuman := workflowWaitingHumanCheckpoint(run)
-	canResume := isWorkflowRunResumable(run.Status)
+	canResume := canResumeWorkflowRun(run, activeNodes, waitingHuman)
 	canPause := canPauseWorkflowRun(run.Status)
 	canCancel := !isTerminalWorkflowRunStatus(run.Status)
 	return map[string]any{
-		"state":                    workflowRecoveryState(run, activeNodes, retryableNodes, waitingHuman),
-		"next_action":              workflowRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman),
-		"can_resume":               canResume,
-		"can_retry":                len(retryableNodes) > 0,
-		"can_pause":                canPause,
-		"can_cancel":               canCancel,
-		"active_node_runs":         activeNodes,
-		"retryable_node_runs":      retryableNodes,
-		"waiting_human_checkpoint": waitingHuman,
-		"suggested_tools":          workflowRecoverySuggestedTools(run, retryableNodes, waitingHuman, canResume, canPause, canCancel),
+		"state":                       workflowRecoveryState(run, activeNodes, retryableNodes, waitingHuman),
+		"next_action":                 workflowRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman),
+		"can_resume":                  canResume,
+		"can_retry":                   len(retryableNodes) > 0,
+		"can_redispatch_active":       len(redispatchActiveNodes) > 0,
+		"can_pause":                   canPause,
+		"can_cancel":                  canCancel,
+		"active_node_runs":            activeNodes,
+		"redispatch_active_node_runs": redispatchActiveNodes,
+		"retryable_node_runs":         retryableNodes,
+		"waiting_human_checkpoint":    waitingHuman,
+		"suggested_tools":             workflowRecoverySuggestedTools(run, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel),
 	}
 }
 
@@ -1174,6 +1190,7 @@ func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[stri
 func workflowRecoverySuggestedTools(
 	run protocol.WorkflowRun,
 	retryableNodes []map[string]any,
+	redispatchActiveNodes []map[string]any,
 	waitingHuman map[string]any,
 	canResume bool,
 	canPause bool,
@@ -1201,6 +1218,16 @@ func workflowRecoverySuggestedTools(
 		result = append(result, map[string]any{
 			"name": "resume_workflow",
 			"args": resumeArgs,
+		})
+	}
+	if len(redispatchActiveNodes) > 0 {
+		result = append(result, map[string]any{
+			"name": "resume_workflow",
+			"args": map[string]any{
+				"run_id":            run.RunID,
+				"redispatch_active": true,
+			},
+			"when": "Only use when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
 		})
 	}
 	if canPause {
@@ -1235,7 +1262,9 @@ func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 func activeWorkflowChildNodeRun(item protocol.WorkflowNodeRun) bool {
 	return item.ExecutorType == protocol.WorkflowExecutorTypeWorkflow &&
 		(firstWorkflowNodeString(item.Output, "child_run_id") != "" ||
-			firstWorkflowNodeString(item.Input, "child_run_id") != "")
+			firstWorkflowNodeString(item.Input, "child_run_id") != "" ||
+			firstWorkflowNodeString(item.Output, "child_workflow_id") != "" ||
+			firstWorkflowNodeString(item.Input, "child_workflow_id") != "")
 }
 
 func firstWorkflowNodeString(source map[string]any, keys ...string) string {
@@ -1312,6 +1341,41 @@ func isWorkflowRunResumable(status protocol.WorkflowRunStatus) bool {
 	default:
 		return false
 	}
+}
+
+func canResumeWorkflowRun(run protocol.WorkflowRun, activeNodes []map[string]any, waitingHuman map[string]any) bool {
+	if run.Status == protocol.WorkflowRunStatusPaused {
+		return true
+	}
+	if len(waitingHuman) > 0 {
+		return true
+	}
+	if run.Status == protocol.WorkflowRunStatusQueued || run.Status == protocol.WorkflowRunStatusRunning {
+		return len(activeNodes) == 0
+	}
+	return false
+}
+
+func workflowNodeRunCanRedispatchActive(item protocol.WorkflowNodeRun) bool {
+	switch item.Status {
+	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+	default:
+		return false
+	}
+	if item.Status == protocol.WorkflowNodeRunStatusRunning && strings.TrimSpace(item.TaskID) != "" {
+		return true
+	}
+	return workflowNodeRunHasRecoverableChildStartup(item)
+}
+
+func workflowNodeRunHasRecoverableChildStartup(item protocol.WorkflowNodeRun) bool {
+	if item.ExecutorType != protocol.WorkflowExecutorTypeWorkflow {
+		return false
+	}
+	return (firstWorkflowNodeString(item.Output, "child_workflow_id") != "" ||
+		firstWorkflowNodeString(item.Input, "child_workflow_id") != "") &&
+		firstWorkflowNodeString(item.Output, "child_run_id") == "" &&
+		firstWorkflowNodeString(item.Input, "child_run_id") == ""
 }
 
 func canPauseWorkflowRun(status protocol.WorkflowRunStatus) bool {
