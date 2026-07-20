@@ -23,6 +23,7 @@ type stubWorkflowMCPService struct {
 	listAuthUserID  string
 	listRunRoomID   string
 	listRunConvID   string
+	listRunGoalID   string
 	listRunLimit    int
 
 	createCommandName string
@@ -78,10 +79,11 @@ func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID st
 	}, nil
 }
 
-func (s *stubWorkflowMCPService) ListRoomRuns(_ context.Context, ownerUserID string, roomID string, conversationID string, limit int) (protocol.WorkflowRunList, error) {
+func (s *stubWorkflowMCPService) ListRoomRuns(_ context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error) {
 	s.getOwnerUserID = ownerUserID
 	s.listRunRoomID = roomID
 	s.listRunConvID = conversationID
+	s.listRunGoalID = goalID
 	s.listRunLimit = limit
 	return s.runs, nil
 }
@@ -709,12 +711,18 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if svc.getOwnerUserID != "user-1" ||
 		svc.listRunRoomID != "room-1" ||
 		svc.listRunConvID != "conversation-1" ||
+		svc.listRunGoalID != "goal-1" ||
 		svc.listRunLimit != 50 {
-		t.Fatalf("run list scope/filter 不正确: owner=%s room=%s conversation=%s limit=%d", svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunLimit)
+		t.Fatalf("run list scope/filter 不正确: owner=%s room=%s conversation=%s goal=%s limit=%d", svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunGoalID, svc.listRunLimit)
 	}
 	var listPayload map[string]any
 	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &listPayload); err != nil {
 		t.Fatalf("list output 不是 JSON: %v", err)
+	}
+	scope := listPayload["scope"].(map[string]any)
+	if scope["goal_scope"] != "current_goal" || scope["goal_id"] != "goal-1" ||
+		scope["room_id"] != "room-1" || scope["conversation_id"] != "conversation-1" {
+		t.Fatalf("run list scope output 不正确: %+v", scope)
 	}
 	items := listPayload["items"].([]any)
 	if items[0].(map[string]any)["latest_phase"] != "Verify" {
@@ -746,6 +754,20 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		suggestedTools[0].(map[string]any)["name"] != "retry_workflow_node" ||
 		suggestedTools[0].(map[string]any)["args"].(map[string]any)["node_run_id"] != "node-failed" {
 		t.Fatalf("run recovery suggested tools 不正确: %+v", suggestedTools)
+	}
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"goal_scope": "room", "limit": 2})
+	if isError {
+		t.Fatalf("room-scoped list_workflow_runs 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.listRunGoalID != "" || svc.listRunLimit != 2 {
+		t.Fatalf("room scoped run list filter 不正确: goal=%s limit=%d", svc.listRunGoalID, svc.listRunLimit)
+	}
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &listPayload); err != nil {
+		t.Fatalf("room scope list output 不是 JSON: %v", err)
+	}
+	scope = listPayload["scope"].(map[string]any)
+	if scope["goal_scope"] != "room" || scope["goal_id"] != "" {
+		t.Fatalf("room scope output 不正确: %+v", scope)
 	}
 	activeRecovery := items[1].(map[string]any)["recovery"].(map[string]any)
 	activeNodeRuns := activeRecovery["active_node_runs"].([]any)

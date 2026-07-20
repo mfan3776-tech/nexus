@@ -140,8 +140,8 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
 	return sdktool.Tool{
 		Name:        "list_workflow_runs",
-		Description: "List recent workflow runs in this Room conversation. Use this to find paused, failed, or running workflow runs before get_workflow_run, pause_workflow, cancel_workflow, resume_workflow, or retry_workflow_node.",
-		SearchHint:  "workflow runs status paused failed running pause cancel resume retry room conversation list",
+		Description: "List recent workflow runs in this Room conversation. Defaults to the current Goal when one is active; pass goal_scope=room to inspect all Room runs. Use this to find paused, failed, or running workflow runs before get_workflow_run, pause_workflow, cancel_workflow, resume_workflow, or retry_workflow_node.",
+		SearchHint:  "workflow runs current goal status paused failed running pause cancel resume retry room conversation list",
 		AlwaysLoad:  true,
 		InputSchema: listWorkflowRunsSchema(),
 		Annotations: &sdktool.ToolAnnotations{
@@ -156,14 +156,21 @@ func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool
 			if err != nil {
 				return errorResult(err), nil
 			}
-			items, err := svc.ListRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, workflowRunLimit(args))
+			goalID, goalScope := workflowRunGoalScope(args, sctx)
+			items, err := svc.ListRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, goalID, workflowRunLimit(args))
 			if err != nil {
 				return errorResult(err), nil
 			}
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "list_workflow_runs",
-				"items":  workflowRunSummaries(items.Items),
+				"scope": map[string]any{
+					"room_id":         roomID,
+					"conversation_id": conversationID,
+					"goal_scope":      goalScope,
+					"goal_id":         goalID,
+				},
+				"items": workflowRunSummaries(items.Items),
 			}), nil
 		},
 	}
@@ -1180,6 +1187,28 @@ func workflowRunLimit(args map[string]any) int {
 	return limit
 }
 
+func workflowRunGoalScope(args map[string]any, sctx contract.ServerContext) (string, string) {
+	if goalID := strings.TrimSpace(firstStringArg(args, "goal_id")); goalID != "" {
+		return goalID, "goal"
+	}
+	currentGoalID := strings.TrimSpace(sctx.CurrentGoalID)
+	goalScope := strings.ToLower(strings.TrimSpace(firstStringArg(args, "goal_scope", "scope")))
+	switch goalScope {
+	case "room", "conversation", "all":
+		return "", "room"
+	case "goal", "current_goal":
+		if currentGoalID != "" {
+			return currentGoalID, "current_goal"
+		}
+		return "", "room"
+	default:
+		if currentGoalID != "" {
+			return currentGoalID, "current_goal"
+		}
+		return "", "room"
+	}
+}
+
 func intArg(args map[string]any, key string) int {
 	switch v := args[key].(type) {
 	case int:
@@ -1321,6 +1350,15 @@ func getWorkflowDefinitionSchema() map[string]any {
 
 func listWorkflowRunsSchema() map[string]any {
 	return objectSchema(map[string]any{
+		"goal_scope": map[string]any{
+			"type":        "string",
+			"description": "Run scope. Defaults to current_goal when a Goal is active; use room to list all runs in the current Room conversation.",
+			"enum":        []string{"current_goal", "goal", "room"},
+		},
+		"goal_id": map[string]any{
+			"type":        "string",
+			"description": "Optional explicit Goal id. Overrides goal_scope.",
+		},
 		"limit": map[string]any{
 			"type":        "integer",
 			"description": "Maximum runs to return. Defaults to 10, capped at 50.",

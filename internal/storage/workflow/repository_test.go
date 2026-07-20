@@ -93,6 +93,7 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
 		SessionKey:     "room:group:conversation-1",
+		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusQueued,
 		Input:          map[string]any{"trigger": "test"},
 		CreatedAt:      now,
@@ -163,6 +164,31 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	}
 	if runs[0].NodeRuns[0].TaskID != "task-1" || runs[0].NodeRuns[0].Output["description"] != "Discover evidence" {
 		t.Fatalf("runs[0].NodeRuns = %+v", runs[0].NodeRuns)
+	}
+
+	otherGoalRun := run
+	otherGoalRun.RunID = "run-2"
+	otherGoalRun.GoalID = "goal-2"
+	otherGoalRun.CreatedAt = now.Add(2 * time.Minute)
+	otherGoalRun.UpdatedAt = otherGoalRun.CreatedAt
+	otherGoalEvent := event
+	otherGoalEvent.EventID = "event-other-goal"
+	otherGoalEvent.RunID = otherGoalRun.RunID
+	otherGoalEvent.CreatedAt = otherGoalRun.CreatedAt
+	if _, err := repository.CreateRun(ctx, otherGoalRun, otherGoalEvent, nil); err != nil {
+		t.Fatal(err)
+	}
+	goalRuns, err := repository.ListRuns(ctx, RunFilter{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goalRuns) != 1 || goalRuns[0].RunID != "run-1" || goalRuns[0].GoalID != "goal-1" {
+		t.Fatalf("goal filtered runs = %+v", goalRuns)
 	}
 }
 

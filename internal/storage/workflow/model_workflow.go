@@ -12,6 +12,7 @@ type RunFilter struct {
 	WorkflowID     string
 	RoomID         string
 	ConversationID string
+	GoalID         string
 	Limit          int
 }
 

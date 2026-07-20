@@ -128,6 +128,7 @@ func (h *Handlers) HandleListRuns(writer http.ResponseWriter, request *http.Requ
 			WorkflowID:     query.Get("workflow_id"),
 			RoomID:         query.Get("room_id"),
 			ConversationID: query.Get("conversation_id"),
+			GoalID:         query.Get("goal_id"),
 			Limit:          queryInt(query.Get("limit")),
 		},
 	)

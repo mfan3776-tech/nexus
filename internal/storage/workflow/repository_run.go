@@ -239,6 +239,11 @@ func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol
 		args = append(args, conversationID)
 		nextBind++
 	}
+	if goalID := strings.TrimSpace(filter.GoalID); goalID != "" {
+		where += " AND goal_id = " + r.bind(nextBind)
+		args = append(args, goalID)
+		nextBind++
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 30
