@@ -175,6 +175,7 @@ function workflow_child_call_key(call, occurrence = 0) {
     checkpoint: call.checkpoint,
     phase: call.phase,
     metadata: metadata_for_call_key(call.metadata),
+    retry: call.retry,
   };
   if (occurrence > 0) {
     payload.occurrence = occurrence;
@@ -341,6 +342,8 @@ async function main() {
       ? spec
       : { name: spec };
     const metadata = normalize_metadata(value.metadata || options.metadata);
+    const retry_option = value.retry === undefined ? options.retry : value.retry;
+    const retry = retry_option === undefined || retry_option === null ? null : safe_json(retry_option);
     const name = String(value.name || value.command_name || value.workflow || options.name || "");
     const workflow_id = String(value.workflow_id || value.workflowId || options.workflow_id || options.workflowId || "");
     const label = String(value.label || options.label || name || workflow_id || "workflow");
@@ -362,6 +365,9 @@ async function main() {
       metadata,
       metadata_strings: stringify_metadata(metadata),
     };
+    if (retry !== null) {
+      call.retry = retry;
+    }
     if (!call.name && !call.workflow_id) {
       throw new Error("Workflow(...) requires name or workflow_id");
     }

@@ -875,7 +875,25 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		return nil, err
 	}
 	if updatedRun != nil {
-		s.notifyWorkflowNodeRunChanged(ctx, "workflow_child_run_completed", *updatedRun, parentNodeRun)
+		updatedNodeRun := parentNodeRun
+		if candidate, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, parentNodeRun.NodeRunID); ok {
+			updatedNodeRun = candidate
+		}
+		s.notifyWorkflowNodeRunChanged(ctx, "workflow_child_run_completed", *updatedRun, updatedNodeRun)
+		if workflowRunStatusAutoResumable(updatedRun.Status) &&
+			workflowNodeRunStatusRetryable(updatedNodeRun.Status) &&
+			workflowNodeRunAutoRetryAllowed(updatedNodeRun) {
+			retriedRun, retryErr := s.RetryNodeRun(ctx, parentRun.RunID, updatedNodeRun.NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+				OwnerUserID: parentRun.OwnerUserID,
+				Reason:      "Automatic retry from workflow retry policy.",
+			})
+			if retryErr != nil {
+				return updatedRun, retryErr
+			}
+			if retriedRun != nil {
+				return retriedRun, nil
+			}
+		}
 		if workflowRunStatusAutoResumable(updatedRun.Status) {
 			resumedRun, resumeErr := s.resumeWorkflowRunUnlocked(ctx, parentRun.OwnerUserID, parentRun.RunID, workflowResumeOptions{
 				ResumeEvent: &workflowResumeEvent{
@@ -1141,6 +1159,9 @@ func workflowNodeRunWorkflowCallInput(input map[string]any, call workflowScriptW
 	if call.Args != nil {
 		input["args"] = call.Args
 	}
+	if len(call.Retry) > 0 {
+		input["retry"] = cloneMap(call.Retry)
+	}
 	if metadata := workflowWorkflowCallStructuredMetadata(call); len(metadata) > 0 {
 		input["metadata"] = metadata
 	}
@@ -1200,6 +1221,9 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 	}
 	if metadata := workflowWorkflowCallStructuredMetadata(call); len(metadata) > 0 {
 		input["metadata"] = metadata
+	}
+	if len(call.Retry) > 0 {
+		input["retry"] = cloneMap(call.Retry)
 	}
 	if retryRequest, ok := workflowMap(parentNodeRun.Input["retry_request"]); ok && len(retryRequest) > 0 {
 		input["retry_request"] = cloneMap(retryRequest)
@@ -1271,7 +1295,16 @@ func workflowWorkflowCallFromParentNodeRun(nodeRun protocol.WorkflowNodeRun, chi
 		Args:               nodeRun.Input["args"],
 		Metadata:           workflowStringMetadata(nodeRun.Input["metadata"]),
 		StructuredMetadata: workflowStructuredMetadata(nodeRun.Input["metadata"]),
+		Retry:              workflowNodeRunRetryPolicy(nodeRun),
 	}
+}
+
+func workflowNodeRunRetryPolicy(nodeRun protocol.WorkflowNodeRun) map[string]any {
+	retry, ok := workflowMap(nodeRun.Input["retry"])
+	if !ok || len(retry) == 0 {
+		return nil
+	}
+	return cloneMap(retry)
 }
 
 func (s *Service) recordWorkflowChildDispatchFailure(
@@ -1917,7 +1950,7 @@ func workflowChildCallSummaries(calls []workflowScriptWorkflowCall) []map[string
 	}
 	result := make([]map[string]any, 0, len(calls))
 	for index, call := range calls {
-		result = append(result, map[string]any{
+		item := map[string]any{
 			"index":       index,
 			"key":         call.Key,
 			"name":        call.Name,
@@ -1926,7 +1959,11 @@ func workflowChildCallSummaries(calls []workflowScriptWorkflowCall) []map[string
 			"checkpoint":  call.Checkpoint,
 			"phase":       call.Phase,
 			"args":        call.Args,
-		})
+		}
+		if len(call.Retry) > 0 {
+			item["retry"] = cloneMap(call.Retry)
+		}
+		result = append(result, item)
 	}
 	return result
 }

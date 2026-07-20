@@ -59,6 +59,7 @@ type workflowScriptWorkflowCall struct {
 	Args               any               `json:"args,omitempty"`
 	Metadata           map[string]string `json:"metadata_strings,omitempty"`
 	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
+	Retry              map[string]any    `json:"retry,omitempty"`
 }
 
 type workflowScriptCheckpoint struct {
@@ -247,6 +248,9 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 		}
 		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
 			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
+		}
+		if len(call.Retry) > 0 {
+			call.Retry = cloneMap(call.Retry)
 		}
 		if call.Name == "" && call.WorkflowID == "" {
 			continue
