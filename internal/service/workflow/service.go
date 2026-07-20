@@ -348,6 +348,11 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 		return nil, err
 	}
 	request.Input = normalizeWorkflowCommandRunInput(request.Input)
+	if normalizeCommandName(definition.CommandName) != normalizeCommandName(commandName) {
+		if alias, ok := workflowDefinitionCommandAlias(*definition, commandName); ok {
+			request.Input = applyWorkflowCommandAliasArgs(request.Input, alias)
+		}
+	}
 	return s.CreateRun(ctx, definition.WorkflowID, request)
 }
 
@@ -433,25 +438,39 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 	}
 	seenCommands := map[string]struct{}{"workflows": {}}
 	for _, definition := range definitions {
-		commandName := normalizeCommandName(definition.CommandName)
-		if commandName == "" {
-			continue
+		items = appendWorkflowCommandItem(items, seenCommands, definition, workflowCommandAlias{})
+		for _, alias := range workflowDefinitionCommandAliases(definition) {
+			items = appendWorkflowCommandItem(items, seenCommands, definition, alias)
 		}
-		if _, exists := seenCommands[commandName]; exists {
-			continue
-		}
-		seenCommands[commandName] = struct{}{}
-		items = append(items, protocol.WorkflowCommand{
-			CommandName: commandName,
-			Title:       definition.Title,
-			Description: workflowCommandDescription(definition),
-			WhenToUse:   workflowString(definition.Metadata["when_to_use"]),
-			Source:      "workflow",
-			WorkflowID:  definition.WorkflowID,
-			Enabled:     definition.CommandEnabled,
-		})
 	}
 	return protocol.WorkflowCommandList{Items: items}, nil
+}
+
+func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string]struct{}, definition protocol.WorkflowDefinition, alias workflowCommandAlias) []protocol.WorkflowCommand {
+	commandName := normalizeCommandName(definition.CommandName)
+	title := definition.Title
+	description := workflowCommandDescription(definition)
+	if alias.CommandName != "" {
+		commandName = normalizeCommandName(alias.CommandName)
+		title = alias.CommandName
+		description = workflowFirstNonEmpty(alias.Description, description)
+	}
+	if commandName == "" {
+		return items
+	}
+	if _, exists := seen[commandName]; exists {
+		return items
+	}
+	seen[commandName] = struct{}{}
+	return append(items, protocol.WorkflowCommand{
+		CommandName: commandName,
+		Title:       title,
+		Description: description,
+		WhenToUse:   workflowString(definition.Metadata["when_to_use"]),
+		Source:      "workflow",
+		WorkflowID:  definition.WorkflowID,
+		Enabled:     definition.CommandEnabled,
+	})
 }
 
 func workflowCommandDescription(definition protocol.WorkflowDefinition) string {
@@ -480,6 +499,13 @@ func (s *Service) definitionForCommand(ctx context.Context, ownerUserID string, 
 	for _, definition := range filterVisibleFileDefinitions(definitions, seenFiles) {
 		if normalizeCommandName(definition.CommandName) == commandName {
 			return &definition, nil
+		}
+	}
+	for _, definition := range filterVisibleFileDefinitions(definitions, seenFiles) {
+		for _, alias := range workflowDefinitionCommandAliases(definition) {
+			if normalizeCommandName(alias.CommandName) == commandName {
+				return &definition, nil
+			}
 		}
 	}
 	return nil, ErrDefinitionNotFound

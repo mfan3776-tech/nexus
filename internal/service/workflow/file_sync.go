@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -15,6 +16,15 @@ import (
 
 var workflowMetaPattern = regexp.MustCompile(`(?m)\bmeta\s*=`)
 var workflowPhasesPattern = regexp.MustCompile(`(?m)\bphases\s*:`)
+var workflowCommandArgsPattern = regexp.MustCompile(`(?m)\bargs\s*:`)
+
+type workflowCommandAlias struct {
+	CommandName     string
+	Description     string
+	ArgumentHint    string
+	CommandFilePath string
+	ArgsTemplate    map[string]any
+}
 
 // DefaultWorkflowFileDirs returns Claude-compatible workflow file locations.
 func DefaultWorkflowFileDirs(workspacePath string, extra []string) []string {
@@ -100,6 +110,9 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 	if !commandEnabled {
 		commandName = ""
 	}
+	if aliases := workflowFileCommandAliases(path, commandName); len(aliases) > 0 {
+		metadata["command_aliases"] = workflowCommandAliasesMetadata(aliases)
+	}
 	return protocol.WorkflowDefinition{
 		WorkflowID:     workflowFileID(path),
 		OwnerUserID:    strings.TrimSpace(ownerUserID),
@@ -115,6 +128,197 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}, nil
+}
+
+func workflowFileCommandAliases(path string, primaryCommandName string) []workflowCommandAlias {
+	commandDir := filepath.Join(filepath.Dir(filepath.Dir(path)), "commands")
+	entries, err := os.ReadDir(commandDir)
+	if err != nil {
+		return nil
+	}
+	workflowFileName := filepath.Base(path)
+	primaryCommandName = normalizeCommandName(primaryCommandName)
+	aliases := make([]workflowCommandAlias, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
+			continue
+		}
+		commandPath := filepath.Join(commandDir, entry.Name())
+		body, err := os.ReadFile(commandPath)
+		if err != nil {
+			continue
+		}
+		source := string(body)
+		if !workflowCommandReferencesWorkflow(source, workflowFileName) {
+			continue
+		}
+		commandName := normalizeCommandName(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+		if commandName == "" || commandName == primaryCommandName || reservedWorkflowCommandName(commandName) {
+			continue
+		}
+		metadata := workflowCommandMarkdownMetadata(source)
+		alias := workflowCommandAlias{
+			CommandName:     commandName,
+			Description:     metadata["description"],
+			ArgumentHint:    metadata["argument-hint"],
+			CommandFilePath: commandPath,
+			ArgsTemplate:    workflowCommandArgsTemplate(source, workflowFileName),
+		}
+		aliases = append(aliases, alias)
+	}
+	sort.Slice(aliases, func(i int, j int) bool {
+		return aliases[i].CommandName < aliases[j].CommandName
+	})
+	return aliases
+}
+
+func workflowCommandAliasesMetadata(aliases []workflowCommandAlias) []map[string]any {
+	items := make([]map[string]any, 0, len(aliases))
+	for _, alias := range aliases {
+		item := map[string]any{
+			"command_name":      alias.CommandName,
+			"command_file_path": alias.CommandFilePath,
+		}
+		if alias.Description != "" {
+			item["description"] = alias.Description
+		}
+		if alias.ArgumentHint != "" {
+			item["argument_hint"] = alias.ArgumentHint
+		}
+		if len(alias.ArgsTemplate) > 0 {
+			item["args_template"] = alias.ArgsTemplate
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func workflowCommandReferencesWorkflow(source string, workflowFileName string) bool {
+	workflowFileName = strings.TrimSpace(workflowFileName)
+	return workflowFileName != "" &&
+		(strings.Contains(source, "/workflows/"+workflowFileName) ||
+			strings.Contains(source, "workflows/"+workflowFileName))
+}
+
+func workflowCommandMarkdownMetadata(source string) map[string]string {
+	result := map[string]string{}
+	trimmed := strings.TrimSpace(source)
+	if !strings.HasPrefix(trimmed, "---") {
+		return result
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return result
+	}
+	for _, line := range lines[1:] {
+		if strings.TrimSpace(line) == "---" {
+			return result
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		if key != "" && value != "" {
+			result[key] = value
+		}
+	}
+	return result
+}
+
+func workflowCommandArgsTemplate(source string, workflowFileName string) map[string]any {
+	for _, block := range workflowCommandWorkflowBlocks(source) {
+		if !workflowCommandReferencesWorkflow(block, workflowFileName) {
+			continue
+		}
+		raw := workflowCommandArgsRaw(block)
+		if raw == "" {
+			continue
+		}
+		fields, ok := workflowJSStringObjectFields(raw)
+		if ok && len(fields) > 0 {
+			return fields
+		}
+	}
+	return nil
+}
+
+func workflowCommandWorkflowBlocks(source string) []string {
+	var blocks []string
+	for index := 0; index < len(source); {
+		offset := strings.Index(source[index:], "Workflow(")
+		if offset < 0 {
+			break
+		}
+		start := index + offset
+		open := strings.Index(source[start:], "{")
+		if open < 0 {
+			break
+		}
+		blockStart := start + open
+		if raw := workflowJSBalancedValue(source, blockStart, '{', '}'); raw != "" {
+			blocks = append(blocks, raw)
+			index = blockStart + len(raw)
+			continue
+		}
+		index = start + len("Workflow(")
+	}
+	return blocks
+}
+
+func workflowCommandArgsRaw(block string) string {
+	match := workflowCommandArgsPattern.FindStringIndex(block)
+	if match == nil {
+		return ""
+	}
+	start := workflowSkipJSSpace(block, match[1])
+	if start >= len(block) || block[start] != '{' {
+		return ""
+	}
+	return workflowJSBalancedValue(block, start, '{', '}')
+}
+
+func workflowJSStringObjectFields(object string) (map[string]any, bool) {
+	fields := map[string]any{}
+	for index := 0; index < len(object); {
+		index = workflowSkipJSFieldGap(object, index)
+		if index >= len(object) {
+			break
+		}
+		var name string
+		if object[index] == '\'' || object[index] == '"' || object[index] == '`' {
+			value, next, ok := workflowReadJSString(object, index)
+			if !ok {
+				return nil, false
+			}
+			name = value
+			index = next
+		} else {
+			if !workflowJSIdentifierByte(object[index]) {
+				return nil, false
+			}
+			start := index
+			for index < len(object) && workflowJSIdentifierByte(object[index]) {
+				index++
+			}
+			name = object[start:index]
+		}
+		index = workflowSkipJSSpace(object, index)
+		if index >= len(object) || object[index] != ':' {
+			return nil, false
+		}
+		index = workflowSkipJSSpace(object, index+1)
+		value, next, ok := workflowReadJSString(object, index)
+		if !ok {
+			return nil, false
+		}
+		if strings.TrimSpace(name) != "" {
+			fields[strings.TrimSpace(name)] = value
+		}
+		index = workflowSkipJSFieldGap(object, next)
+	}
+	return fields, len(fields) > 0
 }
 
 func workflowFileMeta(script string) map[string]string {
@@ -358,6 +562,44 @@ func workflowSkipJSValue(source string, start int) int {
 		}
 	}
 	return len(source)
+}
+
+func workflowJSBalancedValue(source string, start int, open byte, close byte) string {
+	if start >= len(source) || source[start] != open {
+		return ""
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for index := start; index < len(source); index++ {
+		character := source[index]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if character == '\\' {
+				escaped = true
+				continue
+			}
+			if character == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch character {
+		case '\'', '"', '`':
+			quote = character
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(source[start : index+1])
+			}
+		}
+	}
+	return ""
 }
 
 func workflowJSIdentifierByte(character byte) bool {

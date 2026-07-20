@@ -1,0 +1,211 @@
+package workflow
+
+import (
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
+)
+
+func workflowDefinitionCommandAlias(definition protocol.WorkflowDefinition, commandName string) (workflowCommandAlias, bool) {
+	commandName = normalizeCommandName(commandName)
+	if commandName == "" {
+		return workflowCommandAlias{}, false
+	}
+	for _, alias := range workflowDefinitionCommandAliases(definition) {
+		if normalizeCommandName(alias.CommandName) == commandName {
+			return alias, true
+		}
+	}
+	return workflowCommandAlias{}, false
+}
+
+func workflowDefinitionCommandAliases(definition protocol.WorkflowDefinition) []workflowCommandAlias {
+	raw := definition.Metadata["command_aliases"]
+	switch typed := raw.(type) {
+	case []map[string]any:
+		aliases := make([]workflowCommandAlias, 0, len(typed))
+		for _, item := range typed {
+			if alias, ok := workflowCommandAliasFromMap(item); ok {
+				aliases = append(aliases, alias)
+			}
+		}
+		return aliases
+	case []any:
+		aliases := make([]workflowCommandAlias, 0, len(typed))
+		for _, item := range typed {
+			values, ok := workflowMap(item)
+			if !ok {
+				continue
+			}
+			if alias, ok := workflowCommandAliasFromMap(values); ok {
+				aliases = append(aliases, alias)
+			}
+		}
+		return aliases
+	default:
+		return nil
+	}
+}
+
+func workflowCommandAliasFromMap(item map[string]any) (workflowCommandAlias, bool) {
+	commandName := normalizeCommandName(workflowString(item["command_name"]))
+	if commandName == "" || reservedWorkflowCommandName(commandName) {
+		return workflowCommandAlias{}, false
+	}
+	alias := workflowCommandAlias{
+		CommandName:     commandName,
+		Description:     workflowString(item["description"]),
+		ArgumentHint:    workflowString(item["argument_hint"]),
+		CommandFilePath: workflowString(item["command_file_path"]),
+		ArgsTemplate:    workflowCommandAliasArgsTemplate(item["args_template"]),
+	}
+	return alias, true
+}
+
+func workflowCommandAliasArgsTemplate(raw any) map[string]any {
+	values, ok := workflowMap(raw)
+	if !ok || len(values) == 0 {
+		return nil
+	}
+	template := map[string]any{}
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if raw, ok := value.(string); ok && strings.TrimSpace(raw) != "" {
+			template[key] = strings.TrimSpace(raw)
+		}
+	}
+	if len(template) == 0 {
+		return nil
+	}
+	return template
+}
+
+func applyWorkflowCommandAliasArgs(input map[string]any, alias workflowCommandAlias) map[string]any {
+	if len(alias.ArgsTemplate) == 0 {
+		return input
+	}
+	if _, ok := input["args"].(map[string]any); ok {
+		return input
+	}
+	if _, ok := input["args"].([]any); ok {
+		return input
+	}
+	rawArgs := workflowString(input["args"])
+	rendered := renderWorkflowCommandAliasArgs(alias.ArgsTemplate, rawArgs)
+	if len(rendered) == 0 {
+		return input
+	}
+	next := cloneMap(input)
+	next["args"] = rendered
+	if rawArgs != "" {
+		next["command_args_raw"] = rawArgs
+	}
+	return next
+}
+
+func renderWorkflowCommandAliasArgs(template map[string]any, rawArgs string) map[string]any {
+	tokens := workflowCommandPositionalArgs(rawArgs)
+	rendered := map[string]any{}
+	for key, value := range template {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		raw, ok := value.(string)
+		if !ok {
+			continue
+		}
+		item, include := renderWorkflowCommandAliasArg(raw, tokens, rawArgs)
+		if include {
+			rendered[key] = item
+		}
+	}
+	return rendered
+}
+
+func renderWorkflowCommandAliasArg(template string, tokens []string, rawArgs string) (string, bool) {
+	template = strings.TrimSpace(template)
+	if template == "" {
+		return "", false
+	}
+	if template == "$ARGUMENTS" {
+		return strings.TrimSpace(rawArgs), strings.TrimSpace(rawArgs) != ""
+	}
+	if strings.HasPrefix(template, "$") {
+		index, err := strconv.Atoi(strings.TrimPrefix(template, "$"))
+		if err != nil || index <= 0 || index > len(tokens) {
+			return "", false
+		}
+		return tokens[index-1], strings.TrimSpace(tokens[index-1]) != ""
+	}
+	return template, true
+}
+
+func workflowCommandPositionalArgs(raw string) []string {
+	tokens := workflowCommandArgTokens(raw)
+	result := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if token == "" || strings.HasPrefix(token, "-") {
+			continue
+		}
+		result = append(result, token)
+	}
+	return result
+}
+
+func workflowCommandArgTokens(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	tokens := []string{}
+	var builder strings.Builder
+	var quote rune
+	escaped := false
+	flush := func() {
+		if builder.Len() == 0 {
+			return
+		}
+		tokens = append(tokens, builder.String())
+		builder.Reset()
+	}
+	for _, item := range raw {
+		if escaped {
+			builder.WriteRune(item)
+			escaped = false
+			continue
+		}
+		if item == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if item == quote {
+				quote = 0
+				continue
+			}
+			builder.WriteRune(item)
+			continue
+		}
+		if item == '\'' || item == '"' {
+			quote = item
+			continue
+		}
+		if unicode.IsSpace(item) {
+			flush()
+			continue
+		}
+		builder.WriteRune(item)
+	}
+	if escaped {
+		builder.WriteRune('\\')
+	}
+	flush()
+	return tokens
+}

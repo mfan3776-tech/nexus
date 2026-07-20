@@ -3294,7 +3294,7 @@ return await agent("research " + question, { label: "research" })
 		t.Fatal(err)
 	}
 	pluginScript := `export const meta = {
-  name: 'modernize-assess',
+  name: 'modernize-portfolio-assess',
   description:
     'Portfolio modernization assessment',
   whenToUse:
@@ -3303,6 +3303,23 @@ return await agent("research " + question, { label: "research" })
 return await agent("assess " + args, { label: "survey" })
 `
 	if err := os.WriteFile(pluginDir+"/portfolio-assess.js", []byte(pluginScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pluginCommandDir := dir + "/plugins/code-modernization/commands"
+	if err := os.MkdirAll(pluginCommandDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pluginCommandMarkdown := `---
+description: Full discovery & portfolio analysis of a legacy system
+argument-hint: <system-dir> [--show-secrets] | --portfolio <parent-dir>
+---
+
+Workflow({
+  scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/portfolio-assess.js",
+  args: { parentDir: "<parent-dir>", systems: ["<sub1>", "<sub2>"] }
+})
+`
+	if err := os.WriteFile(pluginCommandDir+"/modernize-assess.md", []byte(pluginCommandMarkdown), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	service.SetWorkflowFileDirs([]string{dir, dir + "/plugins/*/workflows"})
@@ -3327,28 +3344,39 @@ return await agent("assess " + args, { label: "survey" })
 	if command.WhenToUse != "Use for deep research" {
 		t.Fatalf("workflow command when_to_use = %q", command.WhenToUse)
 	}
-	var pluginCommand protocol.WorkflowCommand
+	var pluginAliasCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
 		if item.CommandName == "modernize-assess" {
-			pluginCommand = item
+			pluginAliasCommand = item
 			break
 		}
 	}
-	if pluginCommand.WorkflowID == "" || pluginCommand.Source != "workflow" || !pluginCommand.Enabled {
+	if pluginAliasCommand.WorkflowID == "" || pluginAliasCommand.Source != "workflow" || !pluginAliasCommand.Enabled {
 		t.Fatalf("plugin workflow command = %+v", commands.Items)
 	}
-	if pluginCommand.Description != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
-		t.Fatalf("plugin workflow command description = %q", pluginCommand.Description)
+	if pluginAliasCommand.Description != "Full discovery & portfolio analysis of a legacy system" {
+		t.Fatalf("plugin workflow command description = %q", pluginAliasCommand.Description)
 	}
-	if pluginCommand.WhenToUse != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
-		t.Fatalf("plugin workflow command when_to_use = %q", pluginCommand.WhenToUse)
+	if pluginAliasCommand.WhenToUse != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
+		t.Fatalf("plugin workflow command when_to_use = %q", pluginAliasCommand.WhenToUse)
 	}
-	pluginDefinition, err := service.GetDefinition(ctx, "owner-1", pluginCommand.WorkflowID)
+	var primaryPluginCommand protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "modernize-portfolio-assess" {
+			primaryPluginCommand = item
+			break
+		}
+	}
+	if primaryPluginCommand.WorkflowID != pluginAliasCommand.WorkflowID || primaryPluginCommand.Description != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
+		t.Fatalf("primary plugin workflow command = %+v", primaryPluginCommand)
+	}
+	pluginDefinition, err := service.GetDefinition(ctx, "owner-1", pluginAliasCommand.WorkflowID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pluginDefinition.Description != "Portfolio modernization assessment" ||
-		workflowString(pluginDefinition.Metadata["when_to_use"]) != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
+		workflowString(pluginDefinition.Metadata["when_to_use"]) != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." ||
+		len(workflowDefinitionCommandAliases(*pluginDefinition)) != 1 {
 		t.Fatalf("plugin workflow definition metadata = %+v", pluginDefinition)
 	}
 	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
@@ -3379,6 +3407,106 @@ return await agent("assess " + args, { label: "survey" })
 	})
 	if !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("file workflow update error = %v", err)
+	}
+}
+
+func TestCreateRunFromClaudeCommandAliasAppliesArgsTemplate(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-claude-command-%d", prefix, idCounter)
+	}
+	pluginRoot := t.TempDir()
+	workflowDir := filepath.Join(pluginRoot, "workflows")
+	commandDir := filepath.Join(pluginRoot, "commands")
+	if err := os.MkdirAll(workflowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(commandDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `export const meta = {
+  name: 'modernize-harden-scan',
+  description: 'Security scan workflow',
+  whenToUse: 'Invoked by /modernize-harden when the Workflow tool is available.',
+}
+const system = args && args.system
+if (!system) throw new Error("system required")
+return await agent("scan " + system, { label: "scan" })
+`
+	if err := os.WriteFile(filepath.Join(workflowDir, "harden-scan.js"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := `---
+description: Security vulnerability scan with a reviewable remediation patch
+argument-hint: <system-dir> [--show-secrets]
+---
+
+Workflow({
+  scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js",
+  args: { system: "$1" }
+})
+`
+	if err := os.WriteFile(filepath.Join(commandDir, "modernize-harden.md"), []byte(command), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.SetWorkflowFileDirs([]string{workflowDir})
+	service.scriptExecutor = executeWorkflowScriptWithNode
+
+	commands, err := service.ListCommands(ctx, "owner-1", "room-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aliasCommand protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "modernize-harden" {
+			aliasCommand = item
+			break
+		}
+	}
+	if aliasCommand.WorkflowID == "" ||
+		aliasCommand.Description != "Security vulnerability scan with a reviewable remediation patch" ||
+		aliasCommand.WhenToUse != "Invoked by /modernize-harden when the Workflow tool is available." {
+		t.Fatalf("alias command = %+v in %+v", aliasCommand, commands.Items)
+	}
+
+	run, err := service.CreateRunFromCommand(ctx, "modernize-harden", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Input: map[string]any{
+			"args": "--show-secrets billing",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, ok := workflowMap(run.Input["args"])
+	if !ok ||
+		workflowString(args["system"]) != "billing" ||
+		workflowString(run.Input["command_args_raw"]) != "--show-secrets billing" {
+		t.Fatalf("run input = %+v", run.Input)
+	}
+	if len(room.requests) != 1 ||
+		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing") {
+		t.Fatalf("room requests = %+v run=%+v", room.requests, run)
+	}
+	if room.requests[0].InputOptions.Metadata["workflow_call_label"] != "scan" {
+		t.Fatalf("room request metadata = %+v", room.requests[0].InputOptions.Metadata)
 	}
 }
 
