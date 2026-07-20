@@ -1,13 +1,17 @@
 package core_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/nexus-research-lab/nexus/internal/config"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 
 	serverapp "github.com/nexus-research-lab/nexus/internal/app/server"
@@ -18,12 +22,12 @@ import (
 	authsvc "github.com/nexus-research-lab/nexus/internal/service/auth"
 	preferencessvc "github.com/nexus-research-lab/nexus/internal/service/preferences"
 	providercfg "github.com/nexus-research-lab/nexus/internal/service/provider"
-	sqlitestorage "github.com/nexus-research-lab/nexus/internal/storage/sqlite"
+	"github.com/nexus-research-lab/nexus/internal/storage/agentrepo"
 	versionpkg "github.com/nexus-research-lab/nexus/internal/version"
 )
 
 func TestHandleSystemVersion(t *testing.T) {
-	handler := corehandler.New(handlershared.NewAPI(nil), nil, nil)
+	handler := corehandler.New(config.Config{}, handlershared.NewAPI(nil), nil, nil)
 	request := httptest.NewRequest(http.MethodGet, "/nexus/v1/system/version", nil)
 	recorder := httptest.NewRecorder()
 
@@ -40,6 +44,55 @@ func TestHandleSystemVersion(t *testing.T) {
 	}
 	if payload.Data.Project != versionpkg.ProjectName || payload.Data.Target == "" {
 		t.Fatalf("版本响应不正确: %+v", payload.Data)
+	}
+}
+
+func TestHandleRuntimeSettingsPersistsWorkspacePath(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("NEXUS_CONFIG_DIR", configRoot)
+	cfg := handlertest.NewConfig(t)
+	handlertest.MigrateSQLite(t, cfg.DatabaseURL)
+	server, err := serverapp.New(cfg)
+	if err != nil {
+		t.Fatalf("创建 HTTP 服务失败: %v", err)
+	}
+	workspacePath := filepath.Join(configRoot, "custom-workspace")
+	body := []byte(`{"workspace_path":` + strconv.Quote(workspacePath) + `}`)
+
+	request := httptest.NewRequest(http.MethodPatch, "/nexus/v1/settings/runtime", bytes.NewReader(body))
+	recorder := httptest.NewRecorder()
+	server.Router().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("状态码不正确: got=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	settings, err := config.LoadRuntimeSettings()
+	if err != nil {
+		t.Fatalf("读取 runtime settings 失败: %v", err)
+	}
+	if settings.WorkspacePath != workspacePath {
+		t.Fatalf("WorkspacePath = %q, want %q", settings.WorkspacePath, workspacePath)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/nexus/v1/settings/runtime", nil)
+	recorder = httptest.NewRecorder()
+	server.Router().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("状态码不正确: got=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			WorkspacePath        string `json:"workspace_path"`
+			CurrentWorkspacePath string `json:"current_workspace_path"`
+			RestartRequired      bool   `json:"restart_required"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if payload.Data.WorkspacePath != workspacePath || payload.Data.CurrentWorkspacePath == "" || !payload.Data.RestartRequired {
+		t.Fatalf("runtime settings 响应不正确: %+v", payload.Data)
 	}
 }
 
@@ -80,7 +133,7 @@ func TestHandleRuntimeOptionsReturnsDefaultProvider(t *testing.T) {
 
 	db := handlertest.OpenSQLite(t, cfg.DatabaseURL)
 	defer func() { _ = db.Close() }()
-	agents := agentpkg.NewService(cfg, sqlitestorage.NewAgentRepository(db))
+	agents := agentpkg.NewService(cfg, agentrepo.NewSQLRepository("sqlite", db))
 	providers := providercfg.NewServiceWithDB(cfg, db)
 	createdProvider, err := providers.Create(context.Background(), providercfg.CreateInput{
 		Provider:    "glm",

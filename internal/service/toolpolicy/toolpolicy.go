@@ -1,7 +1,11 @@
+// INPUT: managed skill 名称与 runtime 工具标识。
+// OUTPUT: Goal 等托管能力的允许工具集合。
+// POS: Agent runtime 工具策略的统一投影。
 package toolpolicy
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +20,7 @@ var managedGoalTools = []string{
 	"nexus_goal",
 	"get_goal",
 	"create_goal",
+	"retarget_goal",
 	"update_goal",
 }
 
@@ -23,9 +28,11 @@ var managedGoalAllowedTools = []string{
 	"nexus_goal",
 	"mcp__nexus_goal__get_goal",
 	"mcp__nexus_goal__create_goal",
+	"mcp__nexus_goal__retarget_goal",
 	"mcp__nexus_goal__update_goal",
 	"get_goal",
 	"create_goal",
+	"retarget_goal",
 	"update_goal",
 	"Skill",
 }
@@ -92,49 +99,70 @@ func Contains(approved map[string]struct{}, toolName string) bool {
 
 // MatchesItem 处理 mcp__server__tool / server.tool / server/tool 这类包装名。
 func MatchesItem(toolName string, approved string) bool {
-	toolName = strings.TrimSpace(toolName)
-	approved = strings.TrimSpace(approved)
-	if toolName == "" || approved == "" {
+	pair := toolNamePair{
+		actual:   strings.TrimSpace(toolName),
+		approved: strings.TrimSpace(approved),
+	}
+	if pair.actual == "" || pair.approved == "" {
 		return false
 	}
-	if strings.HasSuffix(toolName, "__"+approved) ||
-		strings.HasSuffix(toolName, "."+approved) ||
-		strings.HasSuffix(toolName, "/"+approved) {
-		return true
+	for _, matcher := range toolNameMatchers {
+		if matcher(pair) {
+			return true
+		}
 	}
-	if canonicalToolName(toolName) == canonicalToolName(approved) {
-		return true
+	return false
+}
+
+type toolNamePair struct {
+	actual   string
+	approved string
+}
+
+type toolNameMatcher func(toolNamePair) bool
+
+var toolNameMatchers = []toolNameMatcher{
+	matchesWrappedToolName,
+	matchesCanonicalToolName,
+	matchesCanonicalToolLeaf,
+	matchesKnownToolAlias,
+	matchesManagedToolFamily,
+}
+
+var managedToolFamilyPrefixes = map[string][]string{
+	"nexus_automation": {"mcp__nexus_automation__", "nexus_automation__", "nexus_automation."},
+	"nexus_goal":       {"mcp__nexus_goal__", "nexus_goal__", "nexus_goal."},
+	"nexus_room":       {"mcp__nexus_room__", "nexus_room__", "nexus_room."},
+	"nexus_imagegen":   {"mcp__nexus_imagegen__", "nexus_imagegen__", "nexus_imagegen."},
+	"nexus_workflow":   {"mcp__nexus_workflow__", "nexus_workflow__", "nexus_workflow."},
+}
+
+func matchesWrappedToolName(pair toolNamePair) bool {
+	for _, separator := range []string{"__", ".", "/"} {
+		if strings.HasSuffix(pair.actual, separator+pair.approved) {
+			return true
+		}
 	}
-	if canonicalToolName(toolNameLeaf(toolName)) == canonicalToolName(approved) {
-		return true
-	}
-	if matchesKnownAlias(toolName, approved) {
-		return true
-	}
-	if approved == "nexus_automation" {
-		return strings.HasPrefix(toolName, "mcp__nexus_automation__") ||
-			strings.HasPrefix(toolName, "nexus_automation__") ||
-			strings.HasPrefix(toolName, "nexus_automation.")
-	}
-	if approved == "nexus_goal" {
-		return strings.HasPrefix(toolName, "mcp__nexus_goal__") ||
-			strings.HasPrefix(toolName, "nexus_goal__") ||
-			strings.HasPrefix(toolName, "nexus_goal.")
-	}
-	if approved == "nexus_room" {
-		return strings.HasPrefix(toolName, "mcp__nexus_room__") ||
-			strings.HasPrefix(toolName, "nexus_room__") ||
-			strings.HasPrefix(toolName, "nexus_room.")
-	}
-	if approved == "nexus_imagegen" {
-		return strings.HasPrefix(toolName, "mcp__nexus_imagegen__") ||
-			strings.HasPrefix(toolName, "nexus_imagegen__") ||
-			strings.HasPrefix(toolName, "nexus_imagegen.")
-	}
-	if approved == "nexus_workflow" {
-		return strings.HasPrefix(toolName, "mcp__nexus_workflow__") ||
-			strings.HasPrefix(toolName, "nexus_workflow__") ||
-			strings.HasPrefix(toolName, "nexus_workflow.")
+	return false
+}
+
+func matchesCanonicalToolName(pair toolNamePair) bool {
+	return canonicalToolName(pair.actual) == canonicalToolName(pair.approved)
+}
+
+func matchesCanonicalToolLeaf(pair toolNamePair) bool {
+	return canonicalToolName(toolNameLeaf(pair.actual)) == canonicalToolName(pair.approved)
+}
+
+func matchesKnownToolAlias(pair toolNamePair) bool {
+	return matchesKnownAlias(pair.actual, pair.approved)
+}
+
+func matchesManagedToolFamily(pair toolNamePair) bool {
+	for _, prefix := range managedToolFamilyPrefixes[pair.approved] {
+		if strings.HasPrefix(pair.actual, prefix) {
+			return true
+		}
 	}
 	return false
 }
@@ -188,6 +216,34 @@ func WithManagedGoalAutoApproval(handler sdkpermission.Handler) sdkpermission.Ha
 	return func(ctx context.Context, request sdkpermission.Request) (sdkpermission.Decision, error) {
 		if IsManagedGoalPermission(request.ToolName, request.Input) {
 			return sdkpermission.Allow(cloneInput(request.Input), nil), nil
+		}
+		return handler(ctx, request)
+	}
+}
+
+// WithMalformedInputDeny 检测工具输入 JSON 解析失败时拒绝执行，
+// 将错误原因反馈给大模型使其可以重试或纠正，同时前端能看到出错工具调用。
+func WithMalformedInputDeny(handler sdkpermission.Handler) sdkpermission.Handler {
+	if handler == nil {
+		return nil
+	}
+	return func(ctx context.Context, request sdkpermission.Request) (sdkpermission.Decision, error) {
+		if rawParseError, ok := request.Input["_nexus_parse_error"]; ok {
+			parseError, _ := rawParseError.(string)
+			message := "工具输入 JSON 解析失败"
+			if parseError != "" {
+				message = fmt.Sprintf("工具输入 JSON 解析失败: %s", parseError)
+			}
+			if rawRawInput, ok := request.Input["_nexus_raw_input"]; ok {
+				if rawInput, ok := rawRawInput.(string); ok && rawInput != "" {
+					truncated := rawInput
+					if len(truncated) > 200 {
+						truncated = truncated[:200] + "..."
+					}
+					message = fmt.Sprintf("%s（原始输入: %s）", message, truncated)
+				}
+			}
+			return sdkpermission.Deny(message, false), nil
 		}
 		return handler(ctx, request)
 	}

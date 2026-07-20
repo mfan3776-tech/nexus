@@ -1,4 +1,8 @@
 // Package contract 定义 nexus_room MCP 子包之间共享的契约。
+//
+// L2 | 父级: internal/mcp（L1 见 AGENTS.md）
+//
+// [PROTOCOL]: 变更时更新此头部，然后检查父级入口 AGENTS.md（L1）
 package contract
 
 import (
@@ -15,6 +19,7 @@ type ServerContext struct {
 	OwnerUserID            string
 	CurrentAgentID         string
 	CurrentSessionKey      string
+	CurrentRoundID         string
 	RoomID                 string
 	ConversationID         string
 	SourceContextType      string
@@ -36,4 +41,10 @@ type Service interface {
 		conversationID string,
 		request protocol.CreateRoomPublicMessageRequest,
 	) (protocol.Message, error)
+	MarkPublicMessagePublished(
+		ctx context.Context,
+		sessionKey string,
+		roundID string,
+		agentID string,
+	) error
 }

@@ -1,15 +1,6 @@
-/**
- * =====================================================
- * @File   : room-agent-about-surface.tsx
- * @Date   : 2026-04-15 15:08
- * @Author : leemysw
- * 2026-04-15 15:08   Create
- * =====================================================
- */
-
 "use client";
 
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Album,
   Handshake,
@@ -19,22 +10,25 @@ import {
 } from "lucide-react";
 
 import { AgentPrivateDomainView } from "@/features/agents/private-domain/agent-private-domain-view";
-import { AgentOptionsEditor } from "@/features/agents/options/agent-options-editor";
-import type { TabKey } from "@/features/agents/options/components/agent-options-nav";
-import { UiUnderlineTabs } from "@/shared/ui/tabs";
-import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
-import { AgentIdentityDraft, AgentNameValidationResult, AgentOptions, Agent } from "@/types/agent/agent";
+import { AgentOptionsInlineEditor } from "@/features/agents/options/agent-options-editor";
+import {
+  buildAgentOptionsEditSource,
+  type AgentOptionsTabKey,
+} from "@/features/agents/options/agent-options-editor-model";
 import { useI18n } from "@/shared/i18n/i18n-context";
+import { UiUnderlineTabs } from "@/shared/ui/navigation/tabs";
+import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
+import type { Agent, AgentIdentityDraft, AgentNameValidationResult, AgentOptions } from "@/types/agent/agent";
+
 import { RoomAgentSwitcher } from "./room-agent-switcher";
 
-type RoomAgentPanelTabKey = TabKey | "private_domain";
+type RoomAgentPanelTabKey = AgentOptionsTabKey | "private_domain";
 
 interface RoomAgentAboutSurfaceProps {
   agent: Agent;
   roomId: string | null;
   conversationId: string | null;
   roomMembers: Agent[];
-  headerAction?: ReactNode;
   isVisible: boolean;
   requestedAgentId?: string | null;
   requestedTab?: RoomAgentPanelTabKey;
@@ -53,51 +47,33 @@ interface RoomAgentAboutSurfaceProps {
 
 export function RoomAgentAboutSurface({
   agent,
-  roomId: roomId,
-  conversationId: conversationId,
-  roomMembers: roomMembers,
-  headerAction: headerAction,
-  isVisible: isVisible,
-  requestedAgentId: requestedAgentId,
-  requestedTab: requestedTab,
-  requestKey: requestKey,
-  onSaveAgentOptions: onSaveAgentOptions,
-  onValidateAgentName: onValidateAgentName,
+  roomId,
+  conversationId,
+  roomMembers,
+  isVisible,
+  requestedAgentId,
+  requestedTab,
+  requestKey,
+  onSaveAgentOptions,
+  onValidateAgentName,
 }: RoomAgentAboutSurfaceProps) {
   const { t } = useI18n();
   const [selectedAgentId, setSelectedAgentId] = useState(agent.agent_id);
-  const [activeTab, setActiveTab] = useState<RoomAgentPanelTabKey>("private_domain");
+  const [activeTab, setActiveTab] = useState<RoomAgentPanelTabKey>("identity");
 
   useEffect(() => {
     setSelectedAgentId(requestedAgentId ?? agent.agent_id);
-    setActiveTab(requestedTab ?? "private_domain");
+    setActiveTab(requestedTab ?? "identity");
   }, [agent.agent_id, requestKey, requestedAgentId, requestedTab]);
 
   const selectedAgent = useMemo(() => {
     return roomMembers.find((member) => member.agent_id === selectedAgentId) ?? agent;
   }, [agent, roomMembers, selectedAgentId]);
 
-  const initialOptions = useMemo(() => ({
-    provider: selectedAgent.options.provider,
-    model: selectedAgent.options.model,
-    permission_mode: selectedAgent.options.permission_mode,
-    allowed_tools: selectedAgent.options.allowed_tools,
-    disallowed_tools: selectedAgent.options.disallowed_tools,
-    max_turns: selectedAgent.options.max_turns,
-    max_thinking_tokens: selectedAgent.options.max_thinking_tokens,
-    mcp_servers: selectedAgent.options.mcp_servers,
-    setting_sources: selectedAgent.options.setting_sources,
-  }), [
-    selectedAgent.options.allowed_tools,
-    selectedAgent.options.disallowed_tools,
-    selectedAgent.options.max_thinking_tokens,
-    selectedAgent.options.max_turns,
-    selectedAgent.options.mcp_servers,
-    selectedAgent.options.model,
-    selectedAgent.options.permission_mode,
-    selectedAgent.options.provider,
-    selectedAgent.options.setting_sources,
-  ]);
+  const editorSource = useMemo(
+    () => buildAgentOptionsEditSource(selectedAgent),
+    [selectedAgent],
+  );
 
   const handleSave = useCallback(async (
     title: string,
@@ -111,7 +87,7 @@ export function RoomAgentAboutSurface({
     return onValidateAgentName(name, selectedAgent.agent_id);
   }, [onValidateAgentName, selectedAgent.agent_id]);
 
-  const titleTrailing = roomMembers.length > 1 ? (
+  const agentSwitcher = roomMembers.length > 1 ? (
     <RoomAgentSwitcher
       members={roomMembers}
       selectedId={selectedAgent.agent_id}
@@ -121,19 +97,16 @@ export function RoomAgentAboutSurface({
 
   return (
     <WorkspaceSurfaceView
-      action={headerAction}
       bodyClassName="flex min-h-0 flex-1 flex-col px-0 py-0"
       bodyScrollable={false}
       contentClassName="flex h-full min-h-0 flex-1 flex-col"
-      eyebrow={t("room.about")}
       maxWidthClassName="max-w-none"
-      showEyebrow={false}
       title={t("room.about")}
-      titleTrailing={titleTrailing}
     >
       <div className="flex h-full min-h-0 flex-1 flex-col">
         <RoomAgentPanelTabs
           activeTab={activeTab}
+          leading={agentSwitcher}
           onChange={setActiveTab}
         />
         {activeTab === "private_domain" ? (
@@ -144,24 +117,15 @@ export function RoomAgentAboutSurface({
             variant="preview"
           />
         ) : (
-          <AgentOptionsEditor
+          <AgentOptionsInlineEditor
             activeTab={activeTab}
-            agentId={selectedAgent.agent_id}
             contentMaxWidthClassName="max-w-[860px]"
-            hideInlineNav
-            initialAvatar={selectedAgent.avatar ?? ""}
-            initialDescription={selectedAgent.description ?? ""}
-            initialOptions={initialOptions}
-            initialTitle={selectedAgent.name}
-            initialVibeTags={selectedAgent.vibe_tags ?? []}
             isActive={isVisible}
-            mode="edit"
             onSave={handleSave}
             onTabChange={setActiveTab}
             onValidateName={handleValidateName}
-            showCancelButton={false}
             showDeleteButton={false}
-            variant="inline"
+            source={editorSource}
           />
         )}
       </div>
@@ -174,25 +138,32 @@ const ROOM_AGENT_PANEL_TABS: Array<{
   label: string;
   icon: LucideIcon;
 }> = [
-  { key: "private_domain", label: "联络", icon: Handshake },
   { key: "identity", label: "身份", icon: UserPen },
   { key: "advanced", label: "工具", icon: ToolCase },
   { key: "skills", label: "技能", icon: Album },
+  { key: "private_domain", label: "联络", icon: Handshake },
 ];
 
 function RoomAgentPanelTabs({
   activeTab: activeTab,
+  leading: leading,
   onChange: onChange,
 }: {
   activeTab: RoomAgentPanelTabKey;
+  leading?: ReactNode;
   onChange: (tab: RoomAgentPanelTabKey) => void;
 }) {
   return (
     <div className="flex h-[41px] min-w-0 items-center border-b dialog-divider px-6">
+      {leading ? (
+        <div className="mr-5 shrink-0">
+          {leading}
+        </div>
+      ) : null}
       <UiUnderlineTabs
         activeValue={activeTab}
         ariaLabel="Agent 面板切换"
-        className="-mx-0.5 flex-1 px-0.5"
+        className="-mx-0.5 min-w-0 flex-1 px-0.5"
         itemClassName="h-full"
         onChange={onChange}
         options={ROOM_AGENT_PANEL_TABS.map((item) => ({

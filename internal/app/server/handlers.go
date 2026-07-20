@@ -12,7 +12,6 @@ import (
 	goalhandler "github.com/nexus-research-lab/nexus/internal/handler/goal"
 	launcherhandler "github.com/nexus-research-lab/nexus/internal/handler/launcher"
 	loophandler "github.com/nexus-research-lab/nexus/internal/handler/loop"
-	memoryhandler "github.com/nexus-research-lab/nexus/internal/handler/memory"
 	providerhandler "github.com/nexus-research-lab/nexus/internal/handler/provider"
 	roomhandler "github.com/nexus-research-lab/nexus/internal/handler/room"
 	handlershared "github.com/nexus-research-lab/nexus/internal/handler/shared"
@@ -38,7 +37,6 @@ type handlerSet struct {
 	goal         *goalhandler.Handlers
 	launcher     *launcherhandler.Handlers
 	loop         *loophandler.Handlers
-	memory       *memoryhandler.Handlers
 	workflow     *workflowhandler.Handlers
 	workspace    *workspacehandler.Handlers
 	websocket    *handlerwebsocket.Handler
@@ -50,14 +48,17 @@ func newHandlerSet(
 	websocketHandler *handlerwebsocket.Handler,
 	cfg config.Config,
 ) handlerSet {
+	core := corehandler.New(
+		cfg,
+		api,
+		services.Core.Agent,
+		services.Provider,
+		services.Preferences,
+	)
+	core.SetRuntimeManager(services.Runtime)
 	return handlerSet{
 		auth: authhandler.New(api, services.Auth, services.Usage, services.Subscription),
-		core: corehandler.New(
-			api,
-			services.Core.Agent,
-			services.Provider,
-			services.Preferences,
-		),
+		core: core,
 		agent: agenthandler.New(
 			api,
 			services.Core.Agent,
@@ -87,7 +88,6 @@ func newHandlerSet(
 		goal:         goalhandler.New(api, services.Goal),
 		launcher:     launcherhandler.New(api, services.Launcher),
 		loop:         loophandler.New(api, services.Loops),
-		memory:       memoryhandler.New(api, cfg, services.Core.Agent),
 		workflow:     workflowhandler.New(api, services.Workflow),
 		workspace:    workspacehandler.New(api, services.Workspace),
 		websocket:    websocketHandler,

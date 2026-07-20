@@ -1,38 +1,46 @@
+/**
+ * INPUT: Room Thread 子树、打开回调与精确执行轮目标。
+ * OUTPUT: 仅保存当前 Thread 选择态的轻量 Context Provider。
+ * POS: Room Thread 选择态的 React 生命周期边界。
+ */
 "use client";
 
-import { ReactNode, useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import {
   ThreadControlContext,
-  ThreadControlState,
-  ThreadTarget,
+  type ThreadControlState,
+  type ThreadTarget,
 } from "./group-thread-state";
 
-// ── Provider ─────────────────────────────────────────────────────────────────
-//
-// 只负责 Thread 控制态（哪个 round/agent 的 thread 被打开）。
-// 面板数据走 room-thread-live store（见 use-room-thread-panel-data.ts），不再经此。
+// 控制上下文只保存选择态；高频实时数据由 `live/` 发布，避免消息流重渲染整棵子树。
 
 export function GroupThreadContextProvider({
   children,
-  onOpenThread: onOpenThread,
+  onOpenThread,
 }: {
   children: ReactNode;
   onOpenThread?: () => void;
 }) {
   const [activeThread, setActiveThread] = useState<ThreadTarget | null>(null);
 
-  const openThread = useCallback((roundId: string, agentId: string) => {
+  const openThread = useCallback((
+    roundId: string,
+    agentId: string,
+    agentRoundId: string | null = null,
+  ) => {
     onOpenThread?.();
     setActiveThread((current) => (
-      current?.roundId === roundId && current.agentId === agentId
+      current?.roundId === roundId
+        && current.agentId === agentId
+        && current.agentRoundId === agentRoundId
         ? current
-        : { roundId, agentId }
+        : { roundId, agentId, agentRoundId }
     ));
   }, [onOpenThread]);
 
   const closeThread = useCallback(() => {
-    setActiveThread((current) => current ? null : current);
+    setActiveThread(null);
   }, []);
 
   const controlValue = useMemo<ThreadControlState>(

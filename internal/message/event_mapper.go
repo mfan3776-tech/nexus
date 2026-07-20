@@ -12,8 +12,9 @@ import (
 type EventMapperOptions struct {
 	Context                MessageContext
 	InitialSessionID       string
-	CausedBy               string
 	IncludeStreamLifecycle bool
+	// TransformDurableMessage 在事件与持久化快照生成前补充场景化字段。
+	TransformDurableMessage func(protocol.Message) protocol.Message
 }
 
 // EventMapResult 表示一次 SDK 消息映射后的事件与持久消息。
@@ -26,21 +27,29 @@ type EventMapResult struct {
 
 // EventMapper 基于统一 Processor 生成场景化 protocol event。
 type EventMapper struct {
-	ctx                    MessageContext
-	causedBy               string
-	includeStreamLifecycle bool
-	processor              *Processor
-	lastAssistantMessage   protocol.Message
+	ctx                     MessageContext
+	includeStreamLifecycle  bool
+	processor               *Processor
+	lastAssistantMessage    protocol.Message
+	transformDurableMessage func(protocol.Message) protocol.Message
 }
 
 // NewEventMapper 创建通用 SDK 消息映射器。
 func NewEventMapper(options EventMapperOptions) *EventMapper {
 	return &EventMapper{
-		ctx:                    options.Context,
-		causedBy:               options.CausedBy,
-		includeStreamLifecycle: options.IncludeStreamLifecycle,
-		processor:              NewProcessor(options.Context, options.InitialSessionID),
+		ctx:                     options.Context,
+		includeStreamLifecycle:  options.IncludeStreamLifecycle,
+		processor:               NewProcessor(options.Context, options.InitialSessionID),
+		transformDurableMessage: options.TransformDurableMessage,
 	}
+}
+
+// SetDurableMessageTransformer 设置场景化 durable 消息转换器。
+func (m *EventMapper) SetDurableMessageTransformer(transform func(protocol.Message) protocol.Message) {
+	if m == nil {
+		return
+	}
+	m.transformDurableMessage = transform
 }
 
 // Map 将一条 SDK 消息映射为 protocol event 与 durable message。
@@ -53,6 +62,13 @@ func (m *EventMapper) Map(incoming sdkprotocol.ReceivedMessage, interruptReason 
 
 	events := make([]protocol.EventMessage, 0, len(output.StreamEvents)+len(output.DurableMessages)+len(output.EphemeralMessages)+2)
 	durableMessages := make([]protocol.Message, 0, len(output.DurableMessages))
+	if status, observed := projectRuntimeStatus(incoming.System); observed {
+		events = append(events, m.wrapEvent(
+			protocol.EventTypeRuntimeStatus,
+			runtimeStatusEventData(status),
+			"",
+		))
+	}
 	if m.includeStreamLifecycle && output.StreamStarted {
 		events = append(events, m.wrapEvent(protocol.EventTypeStreamStart, map[string]any{
 			"msg_id":   m.processor.CurrentMessageID(),
@@ -63,6 +79,9 @@ func (m *EventMapper) Map(incoming sdkprotocol.ReceivedMessage, interruptReason 
 		events = append(events, m.wrapEvent(protocol.EventTypeStream, streamEvent.Data, streamEvent.MessageID))
 	}
 	for _, messageValue := range output.DurableMessages {
+		if m.transformDurableMessage != nil {
+			messageValue = m.transformDurableMessage(messageValue)
+		}
 		copyValue := protocol.Clone(messageValue)
 		durableMessages = append(durableMessages, copyValue)
 		projectedValue := m.projectDurableMessage(copyValue)
@@ -83,6 +102,13 @@ func (m *EventMapper) Map(incoming sdkprotocol.ReceivedMessage, interruptReason 
 		TerminalStatus:  output.TerminalStatus,
 		ResultSubtype:   output.ResultSubtype,
 	}, nil
+}
+
+func runtimeStatusEventData(status protocol.RuntimeStatus) map[string]any {
+	if status == "" {
+		return map[string]any{"status": nil}
+	}
+	return map[string]any{"status": status}
 }
 
 // CurrentMessageID 返回当前 assistant message_id。
@@ -136,7 +162,8 @@ func (m *EventMapper) wrapEvent(eventType protocol.EventType, data map[string]an
 	event.ConversationID = m.ctx.ConversationID
 	event.AgentID = m.ctx.AgentID
 	event.MessageID = normalizeString(messageID)
-	event.CausedBy = m.causedBy
+	event.RoundID = m.ctx.RoundID
+	event.AgentRoundID = m.ctx.AgentRoundID
 	if sessionID := normalizeString(data["session_id"]); sessionID != "" {
 		event.SessionID = sessionID
 	}

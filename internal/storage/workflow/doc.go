@@ -1,0 +1,10 @@
+// Package workflow persists Workflow definitions, runs, node attempts, events, and artifacts.
+//
+// L2 | 父级: internal/storage（L1 见 AGENTS.md）
+//
+// 成员清单：
+//   - repository.go / repository_run.go / repository_node_run.go：定义、运行与节点尝试查询。
+//   - model_workflow.go / codec.go / scan.go：存储模型、JSON 编解码与行扫描。
+//
+// [PROTOCOL]: 变更时更新此头部，然后检查父级入口 doc.go（L2）
+package workflow

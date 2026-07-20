@@ -27,8 +27,8 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	if !ok {
 		t.Fatalf("tools not []map, got %T", result["tools"])
 	}
-	if len(tools) != 3 {
-		t.Fatalf("tools count = %d, want 3", len(tools))
+	if len(tools) != 4 {
+		t.Fatalf("tools count = %d, want 4", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -40,8 +40,8 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 		if strings.TrimSpace(hint) == "" {
 			t.Fatalf("%s missing anthropic/searchHint", name)
 		}
-		if alwaysLoad, _ := meta["anthropic/alwaysLoad"].(bool); !alwaysLoad {
-			t.Fatalf("%s should be anthropic/alwaysLoad", name)
+		if _, ok := meta["anthropic/alwaysLoad"]; ok {
+			t.Fatalf("%s should stay deferred", name)
 		}
 		schema, ok := tool["inputSchema"].(map[string]any)
 		if !ok {

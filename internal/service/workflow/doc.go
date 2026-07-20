@@ -1,0 +1,13 @@
+// Package workflow owns Workflow definitions, command discovery, script execution, durable runs, and recovery.
+//
+// L2 | 父级: internal/service（L1 见 AGENTS.md）
+//
+// 成员清单：
+//   - service.go / values.go / id.go / errors.go：服务入口、领域值、标识与错误。
+//   - command_alias.go / file_sync.go / template.go：Claude Workflow 文件、命令别名与模板同步。
+//   - script_runner.go / runner_node_bootstrap.js / retry.go：JS 执行、节点桥接与重试策略。
+//   - run_dispatch.go / run_observer.go / run_resume.go / run_control.go / run_snapshot.go：运行分发、任务观测、恢复、控制与快照。
+//   - event.go：Workflow 事件投影与发布。
+//
+// [PROTOCOL]: 变更时更新此头部，然后检查父级入口 doc.go（L2）
+package workflow

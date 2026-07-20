@@ -9,6 +9,7 @@ import (
 	messageutil "github.com/nexus-research-lab/nexus/internal/message"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	runtimectx "github.com/nexus-research-lab/nexus/internal/runtime"
+	exec "github.com/nexus-research-lab/nexus/internal/runtime/exec"
 	goalsvc "github.com/nexus-research-lab/nexus/internal/service/goal"
 )
 
@@ -29,7 +30,6 @@ func (s *RealtimeService) registerSlotGoalRuntime(slot *activeRoomSlot) func() {
 	if sessionKey == "" || roundID == "" {
 		return func() {}
 	}
-	s.runtime.StartRound(sessionKey, roundID, nil)
 	s.runtime.RegisterGoalAccountingFlush(sessionKey, roundID, func(ctx context.Context) error {
 		return s.flushGoalUsageForSlot(ctx, slot)
 	})
@@ -44,14 +44,13 @@ func (s *RealtimeService) registerSlotGoalRuntime(slot *activeRoomSlot) func() {
 		s.runtime.RegisterGoalAccountingFlush(sessionKey, roundID, nil)
 		s.runtime.RegisterGoalAccountingClear(sessionKey, roundID, nil)
 		s.runtime.RegisterGoalAccountingActivate(sessionKey, roundID, nil)
-		s.runtime.MarkRoundFinished(sessionKey, roundID)
 	}
 }
 
 func (s *RealtimeService) recordGoalUsageForSlot(
 	ctx context.Context,
 	slot *activeRoomSlot,
-	result runtimectx.RoundExecutionResult,
+	result exec.RoundExecutionResult,
 	finalAssistant protocol.Message,
 ) {
 	if s.goals == nil || slot == nil || slot.GoalRuntimeIgnored {
@@ -67,7 +66,7 @@ func (s *RealtimeService) recordGoalUsageForSlot(
 func (s *RealtimeService) recordGoalUsageLimitForSlot(
 	ctx context.Context,
 	slot *activeRoomSlot,
-	result runtimectx.RoundExecutionResult,
+	result exec.RoundExecutionResult,
 ) {
 	if s.goals == nil || slot == nil || slot.GoalRuntimeIgnored || !result.UsageLimitReached {
 		return
@@ -84,7 +83,7 @@ func (s *RealtimeService) recordGoalUsageLimitForSlot(
 }
 
 func (s *RealtimeService) flushGoalUsageForSlot(ctx context.Context, slot *activeRoomSlot) error {
-	s.recordGoalUsageForSlot(ctx, slot, runtimectx.RoundExecutionResult{}, slot.lastGoalAssistantMessage())
+	s.recordGoalUsageForSlot(ctx, slot, exec.RoundExecutionResult{}, slot.lastGoalAssistantMessage())
 	return nil
 }
 
@@ -135,7 +134,7 @@ func (s *RealtimeService) recordGoalUsageFromSlotAssistantMessage(
 
 func slotFinalGoalUsageSnapshot(
 	slot *activeRoomSlot,
-	result runtimectx.RoundExecutionResult,
+	result exec.RoundExecutionResult,
 	finalAssistant protocol.Message,
 ) (goalsvc.RuntimeUsageSnapshot, bool) {
 	usage := runtimectx.GoalUsageFromTokenUsage(result.Usage)

@@ -284,6 +284,16 @@ async function main() {
     const occurrence = workflow_call_occurrences.get(base_key) || 0;
     workflow_call_occurrences.set(base_key, occurrence + 1);
     call.key = occurrence === 0 ? base_key : workflow_child_call_key(call, occurrence);
+    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
+      const completed = completed_agent_results[call.key];
+      if (completed_agent_result(completed)) {
+        if (completed_agent_rejected(completed)) {
+          return Promise.reject(completed_agent_error(completed));
+        }
+        return Promise.resolve(completed.value ?? null);
+      }
+      return Promise.resolve(completed);
+    }
     if (!workflow_call_keys.has(call.key)) {
       workflow_calls.push(call);
       workflow_call_keys.add(call.key);

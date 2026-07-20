@@ -12,6 +12,7 @@ import (
 	"time"
 
 	serverapp "github.com/nexus-research-lab/nexus/internal/app/server"
+	automationdomain "github.com/nexus-research-lab/nexus/internal/automation/types"
 	"github.com/nexus-research-lab/nexus/internal/handler/handlertest"
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -192,7 +193,7 @@ func TestScheduledTaskDeliveryRecoveryHTTP(t *testing.T) {
 	}
 	if len(report.Data.Tasks) != 1 ||
 		!containsString(report.Data.Tasks[0].Signals, "delivery_attention") ||
-		!containsString(report.Data.Tasks[0].SuggestedTools, "retry_scheduled_task_delivery") ||
+		!containsString(report.Data.Tasks[0].SuggestedTools, "repair_scheduled_task") ||
 		!containsString(report.Data.Tasks[0].ManualRedeliveryRunIDs, runID) {
 		t.Fatalf("日报应暴露失败投递的可恢复信号: %+v", report.Data.Tasks)
 	}
@@ -242,7 +243,7 @@ func TestScheduledTaskDeliveryRecoveryHTTP(t *testing.T) {
 		t.Fatalf("解析重试响应失败: %v", err)
 	}
 	if retry.Data.RunID != runID ||
-		retry.Data.DeliveryStatus != protocol.DeliveryStatusSucceeded ||
+		retry.Data.DeliveryStatus != automationdomain.DeliveryStatusSucceeded ||
 		retry.Data.DeliveryTo != "explicit:internal:"+inboxKey ||
 		retry.Data.DeliveryError != nil ||
 		retry.Data.DeliveryAttempts != 2 ||
@@ -271,7 +272,7 @@ func insertHTTPFailedDeliveryRun(t *testing.T, databaseURL string, jobID string,
 	defer func() { _ = db.Close() }()
 
 	var ownerUserID string
-	if err := db.QueryRow(`SELECT owner_user_id FROM automation_cron_jobs WHERE job_id = ?`, jobID).Scan(&ownerUserID); err != nil {
+	if err := db.QueryRow(`SELECT owner_user_id FROM automation_scheduled_tasks WHERE job_id = ?`, jobID).Scan(&ownerUserID); err != nil {
 		t.Fatalf("读取任务 owner_user_id 失败: %v", err)
 	}
 	if strings.TrimSpace(ownerUserID) == "" {
@@ -281,7 +282,7 @@ func insertHTTPFailedDeliveryRun(t *testing.T, databaseURL string, jobID string,
 	scheduledFor := time.Date(2026, 5, 22, 9, 0, 0, 0, time.UTC)
 	deliveryNextAttemptAt := scheduledFor.Add(10 * time.Minute)
 	_, err := db.Exec(`
-INSERT INTO automation_cron_runs (
+INSERT INTO automation_task_runs (
     run_id, job_id, owner_user_id, status, trigger_kind,
     session_key, round_id, message_count,
     delivery_mode, delivery_to, delivery_status, delivery_error,
@@ -292,14 +293,14 @@ INSERT INTO automation_cron_runs (
 		runID,
 		jobID,
 		ownerUserID,
-		protocol.RunStatusSucceeded,
-		"cron",
-		protocol.BuildAgentSessionKey("nexus", "automation", "dm", "cron:"+jobID+":"+runID, ""),
+		automationdomain.RunStatusSucceeded,
+		automationdomain.TriggerKindScheduled,
+		protocol.BuildAgentSessionKey("nexus", "automation", "dm", "scheduled-task:"+jobID+":"+runID, ""),
 		"round-"+runID,
 		1,
-		protocol.DeliveryModeExplicit,
+		automationdomain.DeliveryModeExplicit,
 		"explicit:feishu:oc_missing_group",
-		protocol.DeliveryStatusFailed,
+		automationdomain.DeliveryStatusFailed,
 		"feishu send message failed: bad chat_id",
 		1,
 		deliveryNextAttemptAt.Format(time.RFC3339Nano),

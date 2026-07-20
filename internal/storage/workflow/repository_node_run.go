@@ -264,6 +264,42 @@ func (r *Repository) UpdateNodeRunStatus(
 	runFinishedAt *time.Time,
 	event protocol.WorkflowEvent,
 ) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, event)
+}
+
+// UpdateNodeRunResult 更新节点尝试状态和结构化输出，并同步 workflow run 状态。
+func (r *Repository) UpdateNodeRunResult(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	output map[string]any,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, output, true, startedAt, finishedAt, runStatus, runFinishedAt, event)
+}
+
+func (r *Repository) updateNodeRunStatus(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	output map[string]any,
+	hasOutput bool,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -278,15 +314,18 @@ func (r *Repository) UpdateNodeRunStatus(
 	nodeQuery := `UPDATE workflow_node_runs SET
     status = ` + r.bind(1) + `,
     error = ` + r.bind(2) + `,
-    started_at = COALESCE(started_at, ` + r.bind(3) + `),
-    finished_at = COALESCE(` + r.bind(4) + `, finished_at),
-    updated_at = ` + r.bind(5) + `
-WHERE run_id = ` + r.bind(6) + ` AND node_run_id = ` + r.bind(7)
+    output_json = CASE WHEN ` + r.bind(3) + ` THEN ` + r.bind(4) + ` ELSE output_json END,
+    started_at = COALESCE(started_at, ` + r.bind(5) + `),
+    finished_at = COALESCE(` + r.bind(6) + `, finished_at),
+    updated_at = ` + r.bind(7) + `
+WHERE run_id = ` + r.bind(8) + ` AND node_run_id = ` + r.bind(9)
 	if _, err := tx.ExecContext(
 		ctx,
 		nodeQuery,
 		status,
 		strings.TrimSpace(errorMessage),
+		hasOutput,
+		marshalMap(output),
 		nullableTime(startedAt),
 		nullableTime(finishedAt),
 		updatedAt,

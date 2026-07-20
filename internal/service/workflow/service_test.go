@@ -3159,7 +3159,7 @@ return await Workflow({
 	}
 }
 
-func TestCreateRunRecordsWorkflowCallYield(t *testing.T) {
+func TestCreateRunDispatchesWorkflowCallAndResumesParent(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
 	}
@@ -3178,18 +3178,38 @@ func TestCreateRunRecordsWorkflowCallYield(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "child-flow",
+		Title:       "Child flow",
+		Script: `return {
+  status: "succeeded",
+  summary: "child " + args.topic,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
 		OwnerUserID: "owner-1",
 		Scope:       "room",
 		RoomID:      "room-1",
 		Name:        "parent-flow",
 		Title:       "Parent flow",
-		Script: `return await Workflow({
-  workflow_id: "wf-child",
+		Script: `const child = await Workflow({
+  name: "/child-flow",
   args: { topic: "recovery" },
   label: "child-flow",
   phase: "Delegate",
-});`,
+  metadata: { node_key: "child-flow" },
+});
+return {
+  status: "succeeded",
+  summary: "parent got " + child.summary,
+  child_run_id: child.child_run_id,
+};`,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3202,8 +3222,8 @@ func TestCreateRunRecordsWorkflowCallYield(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 0 {
-		t.Fatalf("workflow-call yield run = %+v", run)
+	if run.Status != protocol.WorkflowRunStatusSucceeded || run.Summary != "parent got child recovery" || len(room.requests) != 0 {
+		t.Fatalf("workflow-call run = %+v", run)
 	}
 	event, ok := workflowRunEventByType(run.Events, "script_yielded")
 	if !ok {
@@ -3216,12 +3236,46 @@ func TestCreateRunRecordsWorkflowCallYield(t *testing.T) {
 	call, _ := calls[0].(map[string]any)
 	args, _ := workflowMap(call["args"])
 	if workflowString(call["key"]) == "" ||
-		workflowString(call["workflow_id"]) != "wf-child" ||
-		workflowString(call["name"]) != "" ||
+		workflowString(call["workflow_id"]) != "" ||
+		workflowString(call["name"]) != "child-flow" ||
 		workflowString(call["label"]) != "child-flow" ||
 		workflowString(call["phase"]) != "Delegate" ||
 		workflowString(args["topic"]) != "recovery" {
 		t.Fatalf("workflow call event payload = %+v", call)
+	}
+	var nodeRun protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow && workflowString(candidate.Output["child_run_id"]) != "" {
+			nodeRun = candidate
+			break
+		}
+	}
+	if nodeRun.NodeRunID == "" {
+		t.Fatalf("workflow child node run missing: %+v", run.NodeRuns)
+	}
+	if nodeRun.ExecutorType != protocol.WorkflowExecutorTypeWorkflow ||
+		nodeRun.Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		workflowNodeRunCallKey(nodeRun) == "" ||
+		workflowString(nodeRun.Output["child_run_id"]) == "" ||
+		workflowString(nodeRun.Output["child_workflow_id"]) != child.WorkflowID ||
+		workflowString(nodeRun.Output["summary"]) != "child recovery" {
+		t.Fatalf("workflow child node run = %+v", nodeRun)
+	}
+	childRun, err := service.GetRun(ctx, "owner-1", workflowString(nodeRun.Output["child_run_id"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childArgs, _ := workflowMap(childRun.Input["args"])
+	if childRun.Status != protocol.WorkflowRunStatusSucceeded ||
+		childRun.WorkflowID != child.WorkflowID ||
+		workflowString(childRun.Input["trigger"]) != "workflow_child" ||
+		workflowString(childRun.Input["parent_run_id"]) != run.RunID ||
+		workflowString(childRun.Input["parent_node_run_id"]) != nodeRun.NodeRunID ||
+		workflowString(childArgs["topic"]) != "recovery" {
+		t.Fatalf("child run = %+v", childRun)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_child_run_completed"); !ok {
+		t.Fatalf("workflow_child_run_completed event missing: %+v", run.Events)
 	}
 }
 
@@ -4141,8 +4195,8 @@ func newTestService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00047_workflows.sql")
-	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00048_workflow_node_runs.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00050_workflows.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00051_workflow_node_runs.sql")
 	service := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
 	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
 		return workflowScriptResult{}, nil

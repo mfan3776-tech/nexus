@@ -1,0 +1,90 @@
+import { cn } from "@/shared/ui/class-name";
+
+export type SidebarPrimaryTabsVariant = "rail" | "panel";
+
+interface SidebarPrimaryTabVariantPresentation {
+  badgeClassName: string;
+  buttonActiveClassName: string;
+  buttonBaseClassName: string;
+  buttonInactiveClassName: string;
+  containerClassName: string;
+  iconBaseClassName: string;
+  iconFrameClassName: string;
+  showLabel: boolean;
+  useAriaLabel: boolean;
+}
+
+interface SidebarPrimaryTabPresentation {
+  ariaCurrent: "page" | undefined;
+  ariaLabel: string | undefined;
+  badgeClassName: string;
+  buttonClassName: string;
+  iconClassName: string;
+  iconFrameClassName: string;
+  showLabel: boolean;
+}
+
+const ACTIVE_ICON_CLASS_NAME = "fill-(--primary) stroke-(--primary)";
+
+const SIDEBAR_PRIMARY_TAB_VARIANTS = {
+  panel: {
+    badgeClassName: "absolute -right-2.5 -top-2 h-4 min-w-4 px-1 text-[10px]",
+    buttonActiveClassName: "bg-[color:color-mix(in_srgb,var(--primary)_8%,transparent)] text-(--primary)",
+    buttonBaseClassName: "flex h-9 items-center justify-center gap-1.5 rounded-[8px] text-[13px] font-medium transition-[background,color] duration-(--motion-duration-fast)",
+    buttonInactiveClassName: "text-(--text-muted) hover:text-(--text-strong)",
+    containerClassName: "grid grid-cols-3 gap-0 bg-transparent",
+    iconBaseClassName: "h-3.5 w-3.5",
+    iconFrameClassName: "relative flex h-4 w-4 items-center justify-center",
+    showLabel: true,
+    useAriaLabel: false,
+  },
+  rail: {
+    badgeClassName: "absolute -right-1 -top-1 h-4 min-w-4 px-1 text-[10px]",
+    buttonActiveClassName: "bg-(--surface-interactive-active-background) text-(--primary)",
+    buttonBaseClassName: "relative flex h-9 w-9 items-center justify-center rounded-full text-(--icon-default) transition-[background,color] duration-(--motion-duration-fast) hover:bg-(--surface-interactive-hover-background) hover:text-(--text-strong)",
+    buttonInactiveClassName: "",
+    containerClassName: "mt-1 flex flex-col items-center gap-1.5",
+    iconBaseClassName: "h-4 w-4",
+    iconFrameClassName: "contents",
+    showLabel: false,
+    useAriaLabel: true,
+  },
+} as const satisfies Record<
+  SidebarPrimaryTabsVariant,
+  SidebarPrimaryTabVariantPresentation
+>;
+
+export function getSidebarPrimaryTabsClassName(
+  variant: SidebarPrimaryTabsVariant,
+): string {
+  return SIDEBAR_PRIMARY_TAB_VARIANTS[variant].containerClassName;
+}
+
+export function resolveSidebarPrimaryTabPresentation({
+  active,
+  label,
+  variant,
+}: {
+  active: boolean;
+  label: string;
+  variant: SidebarPrimaryTabsVariant;
+}): SidebarPrimaryTabPresentation {
+  const presentation = SIDEBAR_PRIMARY_TAB_VARIANTS[variant];
+  return {
+    ariaCurrent: active ? "page" : undefined,
+    ariaLabel: presentation.useAriaLabel ? label : undefined,
+    badgeClassName: presentation.badgeClassName,
+    buttonClassName: cn(
+      presentation.buttonBaseClassName,
+      active
+        ? presentation.buttonActiveClassName
+        : presentation.buttonInactiveClassName,
+    ),
+    iconClassName: cn(
+      presentation.iconBaseClassName,
+      active && ACTIVE_ICON_CLASS_NAME,
+    ),
+    iconFrameClassName: presentation.iconFrameClassName,
+    showLabel: presentation.showLabel,
+  };
+}

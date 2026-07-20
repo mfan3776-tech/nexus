@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
+- Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
 - Added a command-orchestration path for Claude command aliases whose Workflow args require prerequisite Room work before the referenced JS workflow can be started.
@@ -52,7 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Injected macOS desktop window chrome metrics into the Web runtime so top-edge content uses the native drag-strip height as its single source of truth.
 - Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.
 - Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Persisted Workflow resume source and reason events so manual resumes, Room recovery scans, startup recovery, and task-driven continuation remain auditable in run details.
@@ -79,7 +79,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parsed Claude-style object-literal Workflow `meta.phases` as structured phase cards when syncing file workflows.
 - Kept the Goal Workflow activity rail pinned to the latest Workflow events even when event sources return different ordering.
 - Refreshed Room Workflow slash-command suggestions when workflow changes arrive over websocket events.
+
+## [0.1.27] - 2026-07-19
+
+### Added
+
+- Added runtime-scoped ToolSearch settings, provider-configurable WebSearch, and an independent visual-model route for nxs conversations.
+- Added durable Room delayed wakes, causal wake metadata, bounded per-Agent queues, and scheduler leases, jitter, misfire handling, limits, and expiration.
+- Added per-Agent nxs settings projection, host-coordinated AutoDream maintenance, a file-backed Memory view, and a capability-driven subagent inspector.
+- Added signed and notarized macOS packaging, release metadata validation, and desktop update/cache recovery support.
+
+### Changed
+
+- Refined onboarding, workbench, navigation, typography, fonts, Markdown, and capability surfaces into a flatter, denser visual system.
+- Reorganized frontend ownership around explicit projections and controllers across conversations, Rooms, Agents, settings, skills, channels, previews, and scheduled tasks.
+- Made Room context budgets model-window-aware, kept runtimes warm through the shared idle reaper, and reduced communication/tool prompt overhead.
+- Consolidated Tool Search and scheduled-task MCP surfaces around intent-level capabilities, with runtime selection and compaction state visible in the Composer.
+- Moved long-term memory ownership into the nxs subprocess and added a one-time migration for legacy product-managed memory skills.
+- Simplified workspace, Markdown, Office, image, and document-preview pipelines with explicit parsing and presentation boundaries.
+- Updated the SDK bridge dependency to `v0.1.20` and the bundled nxs runtime channel to `nxs-v0.1.14`.
+
+### Fixed
+
+- Hardened DM and Room input queues, ACK/retry handling, stop/interrupt delivery, Goal replacement, and durable Agent-to-Agent handoffs across restarts.
+- Stabilized Room and Thread timeline ordering, agent-round identity, streaming follow, public replies, mentions, and subagent task projections.
+- Rejected stale asynchronous responses across conversations, Rooms, Agents, files, settings, goals, channels, and task controllers.
+- Aligned permission modes, model context limits, provider/account quota feedback, Provider scope recovery, and runtime compaction behavior.
+- Restored workspace image/artifact links, task history, WebView cache invalidation, desktop window sizing, and missing-asset recovery.
+- Fixed the Windows desktop update prompt build by disambiguating WPF and WinForms types.
+- Prevented macOS WebView recovery checks from interrupting in-flight navigation and added cancellation-aware startup diagnostics.
+- Fixed macOS CI DMG checksum validation to resolve artifacts from the package output directory.
+- Hardened macOS desktop smoke shutdown with a diagnostic SIGTERM fallback when the exit notification is not delivered.
+
+## [0.1.26] - 2026-07-08
+
+### Changed
+
+- Reworked the conversation turn protocol: the backend now mints `round_id` / `user_message_id` / `agent_round_id`, the frontend only sends `client_request_id` / `client_message_id`, and `chat_ack` returns the canonical ids. Removed the legacy `req_id == round_id`, `message_id == round_id`, and `round_id:agent_id` suffix conventions (breaking realtime protocol change; old on-disk history is normalized at read time).
+- Room agent slots now emit explicit `agent_round_status` lifecycle events, permission requests carry `round_id` / `agent_round_id` / `message_id` / `tool_use_id` for exact binding, and slot interrupts target `agent_round_id`.
+- Added a backend `ConversationTurn` projection with new history endpoints (`/sessions/{key}/turns`, `/rooms/{id}/conversations/{id}/turns`, turn index), and unified the frontend DM/Room timeline grouping behind a single projection hook.
+- Reduced Agent tool pre-authorization settings to only the tools that benefit from explicit allow rules, while retiring basic, managed, and interaction-only tools from the editor.
+- Clarified the default Agent and Nexus prompts so internet research pairs `WebSearch` discovery with `WebFetch` source verification without changing permission defaults.
+- Refined empty conversation composer shortcut hints and the desktop send button label.
+
+### Fixed
+
+- Rotated assistant segments by snapshot message id in history projection so multi-segment rounds no longer collapse into one message (which corrupted content and message ordering after a session resync), auto-collapsed thinking/process sections once a round finishes, and stopped duplicating the final answer when a runtime's result summary text differs from the message body.
+- Injected macOS desktop window chrome metrics into the Web runtime so top-edge content uses the native drag-strip height as its single source of truth.
+- Prevented ad-hoc, non-notarized macOS release packages from being offered as automatic desktop updates.
+- Made macOS desktop termination wait for sidecar shutdown and preserve pid records when forced cleanup cannot finish.
+- Added Windows desktop sidecar orphan cleanup and a short port-release wait before binding the fixed local port.
 - Fixed login recovery when old session cleanup fails, bounded `nxs` runtime release lookup timeouts, restored deleted core tests, and enforced subscription token quota before new DM/Room runtime rounds.
+- Updated the Nexus Agent SDK Bridge dependency to `v0.1.18`.
 
 ## [0.1.25] - 2026-07-05
 

@@ -10,7 +10,7 @@ import (
 	roomdomain "github.com/nexus-research-lab/nexus/internal/chat/room"
 	"github.com/nexus-research-lab/nexus/internal/message"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	runtimectx "github.com/nexus-research-lab/nexus/internal/runtime"
+	exec "github.com/nexus-research-lab/nexus/internal/runtime/exec"
 	sessionresumesvc "github.com/nexus-research-lab/nexus/internal/service/sessionresume"
 )
 
@@ -101,6 +101,77 @@ func slotWorkspacePath(slot *activeRoomSlot) string {
 	return strings.TrimSpace(slot.WorkspacePath)
 }
 
+// broadcastAgentRoundStatus 广播 slot 生命周期状态；内部 "cancelled" 对外统一为 "interrupted"。
+func (s *RealtimeService) broadcastAgentRoundStatus(ctx context.Context, roundValue *activeRoomRound, slot *activeRoomSlot, status string) {
+	if roundValue == nil || slot == nil {
+		return
+	}
+	if status == "cancelled" {
+		status = "interrupted"
+	}
+	s.broadcastSharedEventWithTimeout(ctx, roundValue.SessionKey, roundValue.RoomID, roomdomain.WrapAgentRoundStatusEvent(
+		roundValue.SessionKey,
+		roundValue.RoomID,
+		roundValue.ConversationID,
+		roundValue.RootRoundID,
+		slot.AgentRoundID,
+		slot.AgentID,
+		status,
+	))
+}
+
+func (e *slotExecution) complete(result exec.RoundExecutionResult) error {
+	lastAssistant := e.mapper.LastAssistantMessage()
+	if result.CompletedByAssistant {
+		e.service.recordTerminalAssistantUsage(e.round, e.slot, lastAssistant)
+	}
+	e.service.recordGoalUsageForSlot(e.ctx, e.slot, result, lastAssistant)
+	e.service.recordGoalUsageLimitForSlot(e.ctx, e.slot, result)
+	e.service.recordGoalContinuationProgressForSlot(e.ctx, e.slot, e.round, result, lastAssistant)
+	if e.slot.getStatus() == "running" {
+		e.slot.setStatus(resultStatus(result.ResultSubtype))
+	}
+	e.service.broadcastAgentRoundStatus(e.ctx, e.round, e.slot, e.slot.getStatus())
+	if err := e.persistCompletionOutput(lastAssistant); err != nil {
+		return err
+	}
+	e.service.markPublicHandoffTerminal(e.ctx, e.round, e.slot, e.slot.getStatus())
+	if e.slot.getStatus() != "finished" {
+		return nil
+	}
+	return e.commitCompletionCursors()
+}
+
+func (e *slotExecution) persistCompletionOutput(lastAssistant protocol.Message) error {
+	if e.slot.shouldSuppressOutput() {
+		return nil
+	}
+	if err := e.service.recordRoomDirectedMessageReply(e.ctx, e.round, e.slot, lastAssistant); err != nil {
+		return err
+	}
+	if !roomSlotPublishesPublicOutput(e.slot) {
+		return nil
+	}
+	return e.service.collectPublicMentionWakes(e.ctx, e.round, e.slot, lastAssistant)
+}
+
+func (e *slotExecution) commitCompletionCursors() error {
+	if err := e.service.recordRoomPublicCursor(e.slot, e.round, e.slot.PublicCursorID, e.slot.PublicCursorTS); err != nil {
+		return err
+	}
+	messageCursor, recorded, err := e.service.recordRoomDirectedMessageCursor(e.slot, e.round)
+	if err != nil || !recorded {
+		return err
+	}
+	e.service.broadcastSharedEventWithTimeout(
+		e.ctx,
+		e.round.SessionKey,
+		e.round.RoomID,
+		newRoomDirectedMessageConsumedEvent(messageCursor),
+	)
+	return nil
+}
+
 func (s *RealtimeService) handleSlotFailure(ctx context.Context, roundValue *activeRoomRound, slot *activeRoomSlot, mapper *roomdomain.SlotMessageMapper, err error) {
 	fields := []any{
 		"session_key", roundValue.SessionKey,
@@ -113,18 +184,22 @@ func (s *RealtimeService) handleSlotFailure(ctx context.Context, roundValue *act
 	}
 	fields = append(fields, roomSlotFailureDiagnostics(err, slot, mapper)...)
 	s.loggerFor(ctx).Error("Room slot 执行失败", fields...)
-	s.recordGoalContinuationProgressForSlot(ctx, slot, roundValue, runtimectx.RoundExecutionResult{
+	s.recordGoalContinuationProgressForSlot(ctx, slot, roundValue, exec.RoundExecutionResult{
 		TerminalStatus: "error",
 		ErrorMessage:   err.Error(),
 	}, slot.lastGoalAssistantMessage())
+	s.cancelSourcePublicHandoffs(ctx, roundValue, slot, "error")
+	s.markPublicHandoffTerminal(ctx, roundValue, slot, "error")
 	slot.setStatus("error")
+	s.broadcastAgentRoundStatus(ctx, roundValue, slot, "error")
 	resultMessage := protocol.Message{
 		"message_id":      "result_" + slot.AgentRoundID,
 		"session_key":     roundValue.SessionKey,
 		"room_id":         roundValue.RoomID,
 		"conversation_id": roundValue.ConversationID,
 		"agent_id":        slot.AgentID,
-		"round_id":        slot.AgentRoundID,
+		"round_id":        roundValue.RootRoundID,
+		"agent_round_id":  slot.AgentRoundID,
 		"parent_id":       slot.MsgID,
 		"role":            "result",
 		"subtype":         "error",
@@ -150,10 +225,10 @@ func (s *RealtimeService) handleSlotFailure(ctx context.Context, roundValue *act
 				roundValue.RoomID,
 				roundValue.ConversationID,
 				projectedMessage,
-				slot.AgentRoundID,
+				roundValue.RootRoundID,
 			),
 		)
-		s.broadcastSharedEventWithTimeout(ctx, roundValue.SessionKey, roundValue.RoomID, roomdomain.NewErrorEvent(roundValue.SessionKey, roundValue.RoomID, roundValue.ConversationID, "room_error", err.Error(), slot.AgentRoundID))
+		s.broadcastSharedEventWithTimeout(ctx, roundValue.SessionKey, roundValue.RoomID, roomdomain.NewErrorEvent(roundValue.SessionKey, roundValue.RoomID, roundValue.ConversationID, "room_error", err.Error(), roundValue.RootRoundID))
 	}
 	s.broadcastSharedEventWithTimeout(ctx, roundValue.SessionKey, roundValue.RoomID, roomdomain.WrapLifecycleEvent(
 		protocol.EventTypeStreamEnd,
@@ -162,13 +237,14 @@ func (s *RealtimeService) handleSlotFailure(ctx context.Context, roundValue *act
 		roundValue.ConversationID,
 		slot.AgentID,
 		slot.MsgID,
+		roundValue.RootRoundID,
 		slot.AgentRoundID,
 	))
 }
 
 func roomSlotFailureDiagnostics(err error, slot *activeRoomSlot, mapper *roomdomain.SlotMessageMapper) []any {
 	fields := make([]any, 0, 16)
-	var streamClosed *runtimectx.RoundStreamClosedError
+	var streamClosed *exec.RoundStreamClosedError
 	if errors.As(err, &streamClosed) {
 		fields = append(fields,
 			"stream_messages_seen", streamClosed.MessagesSeen,
@@ -178,9 +254,9 @@ func roomSlotFailureDiagnostics(err error, slot *activeRoomSlot, mapper *roomdom
 			"stream_read_error", streamClosed.ReadError,
 			"stream_wait_error", streamClosed.WaitError,
 		)
-		fields = append(fields, runtimectx.RoundStreamStopDiagnosticLogFields(streamClosed.LastStreamStop)...)
+		fields = append(fields, exec.RoundStreamStopDiagnosticLogFields(streamClosed.LastStreamStop)...)
 	}
-	var streamIdle *runtimectx.RoundStreamIdleTimeoutError
+	var streamIdle *exec.RoundStreamIdleTimeoutError
 	if errors.As(err, &streamIdle) {
 		fields = append(fields,
 			"stream_idle_timeout", streamIdle.IdleTimeout.String(),
@@ -190,7 +266,7 @@ func roomSlotFailureDiagnostics(err error, slot *activeRoomSlot, mapper *roomdom
 			"stream_last_session_id", streamIdle.LastSessionID,
 			"stream_last_message_id", streamIdle.LastMessageID,
 		)
-		fields = append(fields, runtimectx.RoundStreamStopDiagnosticLogFields(streamIdle.LastStreamStop)...)
+		fields = append(fields, exec.RoundStreamStopDiagnosticLogFields(streamIdle.LastStreamStop)...)
 	}
 	if mapper != nil {
 		lastAssistant := mapper.LastAssistantMessage()
@@ -222,8 +298,10 @@ func (s *RealtimeService) handleSlotCancelled(ctx context.Context, roundValue *a
 		"reason", roomSlotInterruptReason(slot),
 	)
 	if mapper != nil {
-		s.recordGoalUsageForSlot(ctx, slot, runtimectx.RoundExecutionResult{}, slot.lastGoalAssistantMessage())
+		s.recordGoalUsageForSlot(ctx, slot, exec.RoundExecutionResult{}, slot.lastGoalAssistantMessage())
 	}
+	s.cancelSourcePublicHandoffs(ctx, roundValue, slot, "interrupted")
+	s.markPublicHandoffTerminal(ctx, roundValue, slot, "interrupted")
 	s.emitInterruptedSlotResult(roundValue, slot, mapper, "")
 	s.broadcastSlotCancelled(ctx, roundValue, slot)
 }
@@ -236,6 +314,7 @@ func (s *RealtimeService) markSlotCancelled(slot *activeRoomSlot) bool {
 }
 
 func (s *RealtimeService) broadcastSlotCancelled(ctx context.Context, roundValue *activeRoomRound, slot *activeRoomSlot) {
+	s.broadcastAgentRoundStatus(ctx, roundValue, slot, "interrupted")
 	s.broadcastSharedEventWithTimeout(ctx, roundValue.SessionKey, roundValue.RoomID, roomdomain.WrapLifecycleEvent(
 		protocol.EventTypeStreamCancelled,
 		roundValue.SessionKey,
@@ -243,6 +322,7 @@ func (s *RealtimeService) broadcastSlotCancelled(ctx context.Context, roundValue
 		roundValue.ConversationID,
 		slot.AgentID,
 		slot.MsgID,
+		roundValue.RootRoundID,
 		slot.AgentRoundID,
 	))
 }
@@ -257,7 +337,8 @@ func (s *RealtimeService) emitInterruptedSlotResult(roundValue *activeRoomRound,
 		"room_id":         roundValue.RoomID,
 		"conversation_id": roundValue.ConversationID,
 		"agent_id":        slot.AgentID,
-		"round_id":        slot.AgentRoundID,
+		"round_id":        roundValue.RootRoundID,
+		"agent_round_id":  slot.AgentRoundID,
 		"parent_id":       slot.MsgID,
 		"role":            "result",
 		"subtype":         "interrupted",
@@ -296,7 +377,7 @@ func (s *RealtimeService) emitInterruptedSlotResult(roundValue *activeRoomRound,
 					roundValue.RoomID,
 					roundValue.ConversationID,
 					projectedMessage,
-					slot.AgentRoundID,
+					roundValue.RootRoundID,
 				),
 			)
 		}

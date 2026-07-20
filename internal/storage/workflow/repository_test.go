@@ -173,8 +173,8 @@ func newTestRepository(t *testing.T) *Repository {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00047_workflows.sql")
-	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00048_workflow_node_runs.sql")
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00050_workflows.sql")
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00051_workflow_node_runs.sql")
 	return NewRepository(config.Config{DatabaseDriver: "sqlite"}, db)
 }
 

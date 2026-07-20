@@ -1,6 +1,6 @@
 ---
 name: goal-manager
-description: 当用户明确要求启动、设定、创建、继续、完成或阻塞当前会话的 Goal，或系统/开发者明确要求启用 Goal 长程执行时使用。先加载本 skill，再调用 mcp__nexus_goal__get_goal/create_goal/update_goal；不要用 /goal 文本命令。
+description: 当用户明确要求启动、设定、创建、继续、纠正、完成或阻塞当前会话的 Goal，或系统/开发者明确要求启用 Goal 长程执行时使用。先加载本 skill，再调用 mcp__nexus_goal__get_goal/create_goal/retarget_goal/update_goal；不要用 /goal 文本命令。
 ---
 
 # goal-manager
@@ -15,9 +15,10 @@ Nexus 中 Goal MCP 工具在模型可见工具列表里通常带完整 MCP 前�
 
 - `mcp__nexus_goal__get_goal`
 - `mcp__nexus_goal__create_goal`
+- `mcp__nexus_goal__retarget_goal`
 - `mcp__nexus_goal__update_goal`
 
-如果运行时暴露的是 Codex/plain-tool 裸名 `get_goal`、`create_goal`、`update_goal`，它们是同一组 Goal 工具。优先调用当前工具列表中实际可见的名字；不要因为裸 `update_goal` 不存在就放弃，先找 `mcp__nexus_goal__update_goal`。
+如果运行时暴露的是 Codex/plain-tool 裸名 `get_goal`、`create_goal`、`retarget_goal`、`update_goal`，它们是同一组 Goal 工具。优先调用当前工具列表中实际可见的名字；不要因为裸名不存在就放弃，先找对应的 `mcp__nexus_goal__*` 工具。
 
 判断工具是否可用，只看当前模型可见工具列表，不看 skill 文档本身。完成目标时，如果 `mcp__nexus_goal__update_goal` 可见，下一步必须调用它；只有运行时实际暴露为裸名时才调用裸 `update_goal`。
 
@@ -28,11 +29,11 @@ Nexus 中 Goal MCP 工具在模型可见工具列表里通常带完整 MCP 前�
 3. 不再使用 `/goal`、`/goal pause`、`/goal resume` 这类文本命令；产品入口是 UI 的“启动 Goal”和 `mcp__nexus_goal__*` 工具。
 4. Goal 属于当前会话。`mcp__nexus_goal__*` 工具会自动绑定当前 session，不要向用户索要 session_key，也不要自己拼 session_key。
 5. `token_budget` 只有在用户明确给出预算时才传；用户没有说预算就不要设置。
-6. 当前会话已有未结束 Goal 时，不要创建第二个 Goal；先说明已有目标，必要时让用户在面板清理/完成后再创建新的。
+6. 当前会话已有未结束 Goal 时，不要创建第二个 Goal。只有用户明确纠正或替换当前 active Goal 的 objective 时，调用 `mcp__nexus_goal__retarget_goal`（或裸名 `retarget_goal`）更新同一个 Goal；绝不能先完成旧 Goal 再创建新 Goal。
 7. 只有目标确实完成且没有剩余必要工作时，才调用 `mcp__nexus_goal__update_goal`（或裸名 `update_goal`）标记 `complete`。
 8. 只有同一个阻塞条件在连续 Goal 续跑中重复出现，且没有用户输入或外部状态变化就无法推进时，才调用 `mcp__nexus_goal__update_goal`（或裸名 `update_goal`）标记 `blocked`；不要因为一次不确定、需要澄清或暂时停顿就标记阻塞。
 9. 暂停、恢复、清理、预算限制和用量限制由用户或系统控制，不要用模型工具模拟这些状态。
-10. 用户要“提醒我、每天/每周、定时做某事”时，使用 `scheduled-task-manager` 和 `nexus_automation`，不要把定时任务创建成 Goal。
+10. 用户要“提醒我、每天/每周、定时做某事”时，直接使用 `nexus_automation` 定时任务工具，不要把定时任务创建成 Goal。
 
 ## Room Goal 负责人
 
@@ -91,6 +92,20 @@ Nexus 中 Goal MCP 工具在模型可见工具列表里通常带完整 MCP 前�
 ```json
 {
   "objective": "完成 Nexus Goal 功能与 Codex 行为对齐，并验证关键路径"
+}
+```
+
+### 纠正 Goal objective
+
+仅适用于用户明确表示此前 Goal 目标说错了、要改成另一个 objective，或明确要求替换当前 active Goal 的目标。普通追问、补充细节、执行建议和模型自行判断不触发重定向。
+
+1. 调用 `mcp__nexus_goal__get_goal`（或裸名 `get_goal`）确认当前 active Goal。
+2. 调用 `mcp__nexus_goal__retarget_goal`（或裸名 `retarget_goal`），传入纠正后的完整 objective。
+3. 保留同一个 Goal；不要把旧 Goal 标记 complete，也不要创建新 Goal。
+
+```json
+{
+  "objective": "分析 M4 和 M5 芯片的差异，并给出适用场景"
 }
 ```
 
@@ -154,11 +169,12 @@ Nexus 中 Goal MCP 工具在模型可见工具列表里通常带完整 MCP 前�
 - “总结一下这段对话”
 - “创建一个 Room”
 
-需要定时任务时转用 `scheduled-task-manager`；需要 Room 协作时转用 `nexus-manager` 或 Room skill。
+需要定时任务时转用 `nexus_automation`；需要 Room 协作时转用 `nexus-manager` 或 Room skill。
 
 ## 回复要求
 
 - 创建成功后，用一句话确认当前 Goal，不解释底层工具。
+- 重定向成功后，用一句话确认已按用户纠正更新同一个 Goal，然后继续执行新 objective。
 - 已有 Goal 时，说明已有目标并给出下一步选择。
 - 完成或阻塞后，按工具结果简短说明状态。
 - 不向用户展示 JSON 参数，除非用户明确要求看调用细节。

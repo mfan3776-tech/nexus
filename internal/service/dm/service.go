@@ -1,9 +1,14 @@
+// INPUT: DM 领域依赖、runtime Manager 与持久存储。
+// OUTPUT: 可串行处理显式输入、队列接力和 Goal continuation 的 Service。
+// POS: DM 服务装配和共享状态所有者。
 package dm
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nexus-research-lab/nexus/internal/config"
 	"github.com/nexus-research-lab/nexus/internal/infra/logx"
@@ -28,21 +33,43 @@ var (
 )
 
 // Request 表示一次 DM 会话写入请求。
+// RoundID / UserMessageID / AgentRoundID 由后端 mint：
+// WS 入口不填，HandleChat 内部生成；后端内部调用方（automation / queue / goal）可预置 RoundID。
 type Request struct {
-	SessionKey           string
-	AgentID              string
-	Content              string
-	GoalContext          string
-	Attachments          []protocol.ChatAttachment
-	RoundID              string
-	ReqID                string
-	DeliveryPolicy       protocol.ChatDeliveryPolicy
-	BroadcastUserMessage bool
-	Internal             bool
-	InputOptions         sdkprotocol.OutboundMessageOptions
-	PermissionMode       sdkpermission.Mode
-	PermissionHandler    sdkpermission.Handler
-	ExternalReplyTarget  *ExternalReplyTarget
+	SessionKey                string
+	AgentID                   string
+	Content                   string
+	GoalContext               string
+	GoalID                    string
+	GoalObjectiveRevision     int64
+	Attachments               []protocol.ChatAttachment
+	ClientRequestID           string
+	ClientMessageID           string
+	RoundID                   string
+	UserMessageID             string
+	AgentRoundID              string
+	DeliveryPolicy            protocol.ChatDeliveryPolicy
+	BroadcastUserMessage      bool
+	RewriteTargetRoundID      string
+	RewriteRemoveMessageUUIDs []string
+	RewriteRemoveRoundIDs     []string
+	RewriteRemoveMessageCount int
+	Internal                  bool
+	InputOptions              sdkprotocol.OutboundMessageOptions
+	PermissionMode            sdkpermission.Mode
+	PermissionHandler         sdkpermission.Handler
+	ExternalReplyTarget       *ExternalReplyTarget
+}
+
+// RewriteRequest 表示一次 DM 最后一条用户消息重写请求。replacement round_id 由后端 mint。
+type RewriteRequest struct {
+	SessionKey      string
+	AgentID         string
+	TargetRoundID   string
+	ClientRequestID string
+	ClientMessageID string
+	Content         string
+	Attachments     []protocol.ChatAttachment
 }
 
 // InterruptRequest 表示一次中断请求。
@@ -60,6 +87,7 @@ type MCPServerBuilder func(
 	sourceContextType string,
 	sourceContextID string,
 	sourceContextLabel string,
+	goalObjectiveRevision *atomic.Int64,
 ) map[string]sdkmcp.ServerConfig
 
 // Service 负责编排 DM 实时链路。
@@ -74,13 +102,18 @@ type Service struct {
 	files      *workspacestore.SessionFileStore
 	history    *workspacestore.AgentHistoryStore
 	inputQueue *workspacestore.InputQueueStore
-	usage      usageRecorder
-	quota      quotaChecker
-	goals      goalContextProvider
-	logger     *slog.Logger
-	mcpServers MCPServerBuilder
-	titles     titleScheduler
-	replies    ExternalReplyDispatcher
+	// inputQueueDispatchMu serializes explicit input, queue handoff, and Goal continuation at the active-check/start boundary.
+	inputQueueDispatchMu sync.Mutex
+	// ponytail: one lock is enough for low-volume DM hooks; split per session only if contention is measured.
+	inputQueueGuidanceMu      sync.Mutex
+	inputQueueGuidancePending map[string][]preparedDMGuidance
+	usage                     usageRecorder
+	quota                     quotaChecker
+	goals                     goalContextProvider
+	logger                    *slog.Logger
+	mcpServers                MCPServerBuilder
+	titles                    titleScheduler
+	replies                   ExternalReplyDispatcher
 }
 
 // ExternalReplyTarget 是 DM 完成后回送外部 IM 通道的最小目标描述。
@@ -130,16 +163,13 @@ type goalContextProvider interface {
 	RecordUsageForSession(context.Context, string, protocol.GoalUsage, string) (*protocol.Goal, error)
 	RecordUsageForGoal(context.Context, string, protocol.GoalUsage, string) (*protocol.Goal, error)
 	UsageLimitForSession(context.Context, string, string, string) (*protocol.Goal, error)
-	RecordContinuationProgress(context.Context, string, string, bool) (*protocol.Goal, error)
-	RecordContinuationFailure(context.Context, string, string, string) (*protocol.Goal, error)
-	RecordCompletionToolMiss(context.Context, string, string, string) (*protocol.Goal, error)
-	RecordGoalActivity(context.Context, string, string) (*protocol.Goal, error)
+	RecordContinuationProgress(context.Context, string, string, bool, ...int64) (*protocol.Goal, error)
+	RecordContinuationFailure(context.Context, string, string, string, ...int64) (*protocol.Goal, error)
+	RecordCompletionToolMiss(context.Context, string, string, string, ...int64) (*protocol.Goal, error)
+	RecordGoalActivity(context.Context, string, string, ...int64) (*protocol.Goal, error)
 	PlanContinuationForSession(context.Context, string, string) (*protocol.GoalContinuation, error)
 	GoalContinuationStillCurrent(context.Context, protocol.GoalContinuation) (bool, error)
-}
-
-type goalContinuationPlanReleaser interface {
-	ReleaseContinuationPlan(context.Context, protocol.GoalContinuation, string) (*protocol.Goal, error)
+	ClaimContinuationPlan(context.Context, protocol.GoalContinuation) (*protocol.Goal, error)
 }
 
 // NewService 创建 DM 会话编排服务。

@@ -1,3 +1,6 @@
+// INPUT: DM round 的模型结果、assistant 快照、usage 与 objective revision。
+// OUTPUT: revision 安全的 Goal usage、进展和终态回调。
+// POS: DM runtime 结果到 Goal 状态机的结算投影层。
 package dm
 
 import (
@@ -10,10 +13,11 @@ import (
 	messageutil "github.com/nexus-research-lab/nexus/internal/message"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	runtimectx "github.com/nexus-research-lab/nexus/internal/runtime"
+	exec "github.com/nexus-research-lab/nexus/internal/runtime/exec"
 	goalsvc "github.com/nexus-research-lab/nexus/internal/service/goal"
 )
 
-func (r *roundRunner) recordGoalUsage(ctx context.Context, result runtimectx.RoundExecutionResult, finalAssistant protocol.Message) {
+func (r *roundRunner) recordGoalUsage(ctx context.Context, result exec.RoundExecutionResult, finalAssistant protocol.Message) {
 	if r.service.goals == nil || r.ignoreGoalRuntime() {
 		return
 	}
@@ -24,7 +28,7 @@ func (r *roundRunner) recordGoalUsage(ctx context.Context, result runtimectx.Rou
 	r.recordGoalUsageSnapshot(ctx, snapshot)
 }
 
-func (r *roundRunner) recordGoalUsageLimit(result runtimectx.RoundExecutionResult) {
+func (r *roundRunner) recordGoalUsageLimit(result exec.RoundExecutionResult) {
 	if r.service.goals == nil || r.ignoreGoalRuntime() || !result.UsageLimitReached {
 		return
 	}
@@ -40,7 +44,7 @@ func (r *roundRunner) recordGoalUsageLimit(result runtimectx.RoundExecutionResul
 }
 
 func (r *roundRunner) flushGoalUsage(ctx context.Context) error {
-	r.recordGoalUsage(ctx, runtimectx.RoundExecutionResult{}, r.lastGoalAssistantMessage())
+	r.recordGoalUsage(ctx, exec.RoundExecutionResult{}, r.lastGoalAssistantMessage())
 	return nil
 }
 
@@ -122,7 +126,7 @@ func (r *roundRunner) recordGoalUsageFromAssistantMessage(message protocol.Messa
 	}
 }
 
-func (r *roundRunner) recordGoalContinuationProgress(result runtimectx.RoundExecutionResult) {
+func (r *roundRunner) recordGoalContinuationProgress(result exec.RoundExecutionResult) {
 	if r.service.goals == nil || r.ignoreGoalRuntime() || strings.TrimSpace(r.goalIDForUsage) == "" {
 		return
 	}
@@ -136,56 +140,57 @@ func (r *roundRunner) recordGoalContinuationProgress(result runtimectx.RoundExec
 			assistantText,
 			"Goal continuation runtime failed",
 		)
-		_, err := r.service.goals.RecordContinuationFailure(context.Background(), r.goalIDForUsage, r.roundID, reason)
-		if err != nil && !errors.Is(err, goalsvc.ErrGoalDisabled) && !errors.Is(err, goalsvc.ErrGoalNotFound) && !errors.Is(err, goalsvc.ErrGoalInvalidState) && !errors.Is(err, goalsvc.ErrGoalVersionStale) {
-			r.service.loggerFor(context.Background()).Warn("记录 Goal 续跑失败原因失败",
-				"session_key", r.sessionKey,
-				"goal_id", r.goalIDForUsage,
-				"round_id", r.roundID,
-				"err", err,
-			)
-		}
+		r.recordGoalMutation("记录 Goal 续跑失败原因失败", func() error {
+			_, err := r.service.goals.RecordContinuationFailure(context.Background(), r.goalIDForUsage, r.roundID, reason, r.currentGoalObjectiveRevision())
+			return err
+		})
 		return
 	}
 	if strings.TrimSpace(r.inputOptions.Purpose) != "goal_continuation" {
-		_, err := r.service.goals.RecordGoalActivity(context.Background(), r.goalIDForUsage, r.roundID)
-		if err != nil && !errors.Is(err, goalsvc.ErrGoalDisabled) && !errors.Is(err, goalsvc.ErrGoalNotFound) && !errors.Is(err, goalsvc.ErrGoalInvalidState) && !errors.Is(err, goalsvc.ErrGoalVersionStale) {
-			r.service.loggerFor(context.Background()).Warn("记录 Goal 显式活动失败",
-				"session_key", r.sessionKey,
-				"goal_id", r.goalIDForUsage,
-				"round_id", r.roundID,
-				"err", err,
-			)
-		}
+		r.recordGoalMutation("记录 Goal 显式活动失败", func() error {
+			_, err := r.service.goals.RecordGoalActivity(context.Background(), r.goalIDForUsage, r.roundID, r.currentGoalObjectiveRevision())
+			return err
+		})
 		return
 	}
 	if messageutil.AssistantMissedGoalCompletionTool(r.lastGoalAssistantMessage()) {
 		reason := "assistant claimed goal completion but did not call mcp__nexus_goal__update_goal"
-		_, err := r.service.goals.RecordCompletionToolMiss(context.Background(), r.goalIDForUsage, r.roundID, reason)
-		if err != nil && !errors.Is(err, goalsvc.ErrGoalDisabled) && !errors.Is(err, goalsvc.ErrGoalNotFound) && !errors.Is(err, goalsvc.ErrGoalInvalidState) && !errors.Is(err, goalsvc.ErrGoalVersionStale) {
-			r.service.loggerFor(context.Background()).Warn("记录 Goal 完成工具漏调用失败",
-				"session_key", r.sessionKey,
-				"goal_id", r.goalIDForUsage,
-				"round_id", r.roundID,
-				"err", err,
-			)
-		}
+		r.recordGoalMutation("记录 Goal 完成工具漏调用失败", func() error {
+			_, err := r.service.goals.RecordCompletionToolMiss(context.Background(), r.goalIDForUsage, r.roundID, reason, r.currentGoalObjectiveRevision())
+			return err
+		})
 		return
 	}
 	progressed := r.hasGoalToolProgress()
 	if !progressed && r.hasRunningSubagentTask() {
 		return
 	}
-	_, err := r.service.goals.RecordContinuationProgress(context.Background(), r.goalIDForUsage, r.roundID, progressed)
-	if err != nil && !errors.Is(err, goalsvc.ErrGoalDisabled) && !errors.Is(err, goalsvc.ErrGoalNotFound) && !errors.Is(err, goalsvc.ErrGoalInvalidState) && !errors.Is(err, goalsvc.ErrGoalVersionStale) {
-		r.service.loggerFor(context.Background()).Warn("记录 Goal 续跑进展失败",
-			"session_key", r.sessionKey,
-			"goal_id", r.goalIDForUsage,
-			"round_id", r.roundID,
-			"progressed", progressed,
-			"err", err,
-		)
+	r.recordGoalMutation("记录 Goal 续跑进展失败", func() error {
+		_, err := r.service.goals.RecordContinuationProgress(context.Background(), r.goalIDForUsage, r.roundID, progressed, r.currentGoalObjectiveRevision())
+		return err
+	}, "progressed", progressed)
+}
+
+func (r *roundRunner) currentGoalObjectiveRevision() int64 {
+	if r == nil || r.goalObjectiveRevision == nil {
+		return 0
 	}
+	return r.goalObjectiveRevision.Load()
+}
+
+func (r *roundRunner) recordGoalMutation(logMessage string, mutation func() error, fields ...any) {
+	err := mutation()
+	if err == nil || goalsvc.IsExpectedMutationError(err) {
+		return
+	}
+	baseFields := []any{
+		"session_key", r.sessionKey,
+		"goal_id", r.goalIDForUsage,
+		"round_id", r.roundID,
+	}
+	baseFields = append(baseFields, fields...)
+	baseFields = append(baseFields, "err", err)
+	r.service.loggerFor(context.Background()).Warn(logMessage, baseFields...)
 }
 
 func (r *roundRunner) rememberGoalToolProgress(progressed bool) {
@@ -204,7 +209,7 @@ func (r *roundRunner) hasGoalToolProgress() bool {
 }
 
 func (r *roundRunner) finalGoalUsageSnapshot(
-	result runtimectx.RoundExecutionResult,
+	result exec.RoundExecutionResult,
 	finalAssistant protocol.Message,
 ) (goalsvc.RuntimeUsageSnapshot, bool) {
 	usage := runtimectx.GoalUsageFromTokenUsage(result.Usage)

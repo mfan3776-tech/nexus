@@ -1,3 +1,9 @@
+/**
+ * INPUT: Workflow protocol payloads returned by the backend API and realtime events.
+ * OUTPUT: Shared Workflow definition, run, node, command, and mutation contracts.
+ * POS: Frontend Workflow protocol type truth source.
+ */
+
 export type WorkflowDefinitionStatus = "draft" | "active" | "archived";
 export type WorkflowRunStatus =
   | "queued"

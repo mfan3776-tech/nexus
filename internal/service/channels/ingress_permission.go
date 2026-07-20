@@ -1,3 +1,6 @@
+// INPUT: 外部 channel ingress 类型与模型工具请求。
+// OUTPUT: 按任务类型限定的默认批准工具集合。
+// POS: channel 入口的工具权限策略边界。
 package channels
 
 import (
@@ -21,26 +24,21 @@ var defaultReadOnlyApprovedTools = map[string]struct{}{
 }
 
 var defaultScheduledTaskApprovedTools = map[string]struct{}{
-	"create_scheduled_task":           {},
-	"delete_scheduled_task":           {},
-	"disable_scheduled_task":          {},
-	"enable_scheduled_task":           {},
-	"get_scheduled_task_daily_report": {},
-	"get_scheduled_task_events":       {},
-	"get_scheduled_task_runs":         {},
-	"get_scheduled_task_status":       {},
-	"list_scheduled_tasks":            {},
-	"recover_scheduled_task":          {},
-	"retry_scheduled_task_delivery":   {},
-	"run_scheduled_task":              {},
-	"search_scheduled_task_history":   {},
-	"update_scheduled_task":           {},
+	"create_scheduled_task":     {},
+	"delete_scheduled_task":     {},
+	"find_scheduled_tasks":      {},
+	"get_scheduled_task_report": {},
+	"inspect_scheduled_task":    {},
+	"repair_scheduled_task":     {},
+	"run_scheduled_task":        {},
+	"update_scheduled_task":     {},
 }
 
 var defaultGoalApprovedTools = map[string]struct{}{
-	"create_goal": {},
-	"get_goal":    {},
-	"update_goal": {},
+	"create_goal":   {},
+	"get_goal":      {},
+	"retarget_goal": {},
+	"update_goal":   {},
 }
 
 var defaultManagedSupportTools = map[string]struct{}{

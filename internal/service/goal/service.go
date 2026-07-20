@@ -1,3 +1,6 @@
+// INPUT: Goal 创建、读取、Room creator/lead 身份、用户更新请求与 Room 终态 readiness。
+// OUTPUT: 持久化 Goal、不可变 creator/可转移 lead 审计身份与受运行中工作保护的后续 runtime 决策。
+// POS: Goal 应用服务主入口。
 package goal
 
 import (
@@ -29,6 +32,7 @@ type Service struct {
 	rewriter         objectiveRewriter
 	externalMutation externalMutationAccountant
 	runtimeInterrupt runtimeInterrupter
+	roomCompletion   roomGoalCompletionReadiness
 	continuations    ContinuationDispatcher
 	wallClock        *goalWallClockAccounting
 	nowFn            func() time.Time
@@ -55,14 +59,34 @@ func (s *Service) Create(ctx context.Context, request protocol.CreateGoalRequest
 	if err != nil {
 		return nil, err
 	}
-	objective, metadata := s.rewriteCreateObjective(ctx, request, objective)
+	if protocol.IsRoomSharedSessionKey(sessionKey) && strings.TrimSpace(request.CreatedBy) == "model" && strings.TrimSpace(request.AgentID) == "" {
+		return nil, newGoalInvalidInputError("model-created Room Goal requires the current agent identity")
+	}
 	current, err := s.repo.GetCurrentGoal(ctx, sessionKey)
 	if err != nil {
 		return nil, err
 	}
 	if current != nil {
-		return nil, ErrGoalConflict
+		if !request.ReplaceExisting {
+			return nil, ErrGoalConflict
+		}
+		metadata := request.Metadata
+		if metadata == nil {
+			metadata = map[string]any{}
+		}
+		return s.Update(ctx, current.ID, protocol.UpdateGoalRequest{
+			Objective:   &objective,
+			TokenBudget: protocol.OptionalInt64{Present: true, Value: request.TokenBudget},
+			OwnerUserID: request.OwnerUserID,
+			Metadata:    metadata,
+		})
 	}
+	objective, metadata := s.rewriteCreateObjective(ctx, request, objective)
+	if metadata != nil {
+		metadata = cloneMap(metadata)
+		delete(metadata, protocol.GoalMetadataObjectiveRevision)
+	}
+	metadata = initializeRoomGoalOwnershipMetadata(sessionKey, metadata, request.AgentID)
 
 	now := s.nowFn()
 	tokenBudget, err := normalizeCreateBudget(request.TokenBudget)
@@ -133,52 +157,118 @@ func (s *Service) Update(ctx context.Context, goalID string, request protocol.Up
 	if err != nil {
 		return nil, err
 	}
-	changed := false
-	payload := map[string]any{}
-	if request.Objective != nil {
-		objective, err := normalizeObjective(*request.Objective)
-		if err != nil {
-			return nil, err
-		}
-		objective, payload = s.rewriteUpdateObjective(ctx, request, item.SessionKey, objective, payload)
-		if item.Objective != objective {
-			item.Objective = objective
-			changed = true
-			payload["objective_updated"] = true
-		}
-	}
-	if request.TokenBudget.Present {
-		tokenBudget, err := normalizeUpdateBudget(request.TokenBudget.Value)
-		if err != nil {
-			return nil, err
-		}
-		if !goalTokenBudgetEqual(item.TokenBudget, tokenBudget) {
-			item.TokenBudget = tokenBudget
-			changed = true
-			if item.TokenBudget != nil {
-				payload["token_budget"] = *item.TokenBudget
-			} else {
-				payload["token_budget"] = nil
-			}
-		}
-	}
-	if request.Metadata != nil {
-		item.Metadata = cloneMap(request.Metadata)
-		changed = true
-		payload["metadata_updated"] = true
-	}
-	if !changed {
-		return item, nil
-	}
-	nextStatus := statusAfterUserGoalUpdate(item.Status, request.Objective != nil)
-	updated, err := s.persistTransition(ctx, *item, nextStatus, protocol.GoalUpdateSourceUser, "updated", "", payload)
+	mutation, err := s.buildGoalUpdateMutation(ctx, item, request)
 	if err != nil {
 		return nil, err
 	}
-	if request.Objective != nil {
+	if !mutation.changed {
+		return item, nil
+	}
+	nextStatus := statusAfterUserGoalUpdate(item.Status, mutation.objectiveRequested)
+	updated, err := s.persistTransition(ctx, *item, nextStatus, protocol.GoalUpdateSourceUser, "updated", "", mutation.payload)
+	if err != nil {
+		return nil, err
+	}
+	if mutation.objectiveRequested {
 		s.updatePreviewFromGoal(ctx, *updated, request.OwnerUserID)
 	}
-	if protocol.NormalizeGoalStatus(updated.Status) == protocol.GoalStatusBudgetLimited && !s.goalBudgetExhausted(*updated) {
+	return s.reconcileUpdatedGoalBudget(ctx, updated)
+}
+
+type goalUpdateMutation struct {
+	changed            bool
+	objectiveRequested bool
+	payload            map[string]any
+}
+
+func (s *Service) buildGoalUpdateMutation(
+	ctx context.Context,
+	item *protocol.Goal,
+	request protocol.UpdateGoalRequest,
+) (goalUpdateMutation, error) {
+	objectiveRevision := item.ObjectiveRevision()
+	mutation := goalUpdateMutation{
+		objectiveRequested: request.Objective != nil,
+		payload:            make(map[string]any),
+	}
+	if err := s.applyGoalObjectiveUpdate(ctx, item, request, &mutation); err != nil {
+		return goalUpdateMutation{}, err
+	}
+	if err := applyGoalBudgetUpdate(item, request, &mutation); err != nil {
+		return goalUpdateMutation{}, err
+	}
+	if request.Metadata != nil {
+		item.Metadata = preserveRoomGoalOwnershipMetadata(*item, request.Metadata)
+		delete(item.Metadata, protocol.GoalMetadataObjectiveRevision)
+		if objectiveRevision > 1 {
+			item.Metadata[protocol.GoalMetadataObjectiveRevision] = objectiveRevision
+		}
+		mutation.changed = true
+		mutation.payload["metadata_updated"] = true
+	}
+	if eventPayloadBool(mutation.payload, "objective_updated") {
+		item.Metadata = cloneMap(item.Metadata)
+		if item.Metadata == nil {
+			item.Metadata = map[string]any{}
+		}
+		item.Metadata[protocol.GoalMetadataObjectiveRevision] = objectiveRevision + 1
+		mutation.payload["objective_revision"] = objectiveRevision + 1
+	}
+	return mutation, nil
+}
+
+func (s *Service) applyGoalObjectiveUpdate(
+	ctx context.Context,
+	item *protocol.Goal,
+	request protocol.UpdateGoalRequest,
+	mutation *goalUpdateMutation,
+) error {
+	if request.Objective == nil {
+		return nil
+	}
+	objective, err := normalizeObjective(*request.Objective)
+	if err != nil {
+		return err
+	}
+	objective, mutation.payload = s.rewriteUpdateObjective(ctx, request, item.SessionKey, objective, mutation.payload)
+	if item.Objective == objective {
+		return nil
+	}
+	item.Objective = objective
+	resetGoalContinuationForObjectiveReplacement(item)
+	mutation.changed = true
+	mutation.payload["objective_updated"] = true
+	return nil
+}
+
+func applyGoalBudgetUpdate(
+	item *protocol.Goal,
+	request protocol.UpdateGoalRequest,
+	mutation *goalUpdateMutation,
+) error {
+	if !request.TokenBudget.Present {
+		return nil
+	}
+	tokenBudget, err := normalizeUpdateBudget(request.TokenBudget.Value)
+	if err != nil {
+		return err
+	}
+	if goalTokenBudgetEqual(item.TokenBudget, tokenBudget) {
+		return nil
+	}
+	item.TokenBudget = tokenBudget
+	mutation.changed = true
+	mutation.payload["token_budget"] = nil
+	if tokenBudget != nil {
+		mutation.payload["token_budget"] = *tokenBudget
+	}
+	return nil
+}
+
+func (s *Service) reconcileUpdatedGoalBudget(ctx context.Context, updated *protocol.Goal) (*protocol.Goal, error) {
+	status := protocol.NormalizeGoalStatus(updated.Status)
+	exhausted := s.goalBudgetExhausted(*updated)
+	if status == protocol.GoalStatusBudgetLimited && !exhausted {
 		resumed, err := s.persistTransition(ctx, *updated, protocol.GoalStatusActive, protocol.GoalUpdateSourceUser, "resumed", "", map[string]any{
 			"reason": "token budget updated",
 		})
@@ -188,7 +278,7 @@ func (s *Service) Update(ctx context.Context, goalID string, request protocol.Up
 		s.maybeDispatchActiveGoalContinuation(ctx, *resumed)
 		return resumed, nil
 	}
-	if protocol.NormalizeGoalStatus(updated.Status) == protocol.GoalStatusActive && s.goalBudgetExhausted(*updated) {
+	if status == protocol.GoalStatusActive && exhausted {
 		return s.limitForSystem(ctx, *updated, protocol.GoalStatusBudgetLimited, "budget_limited", "", "Goal token budget exhausted")
 	}
 	s.maybeDispatchActiveGoalContinuation(ctx, *updated)

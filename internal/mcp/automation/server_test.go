@@ -5,48 +5,49 @@ import (
 	"strings"
 	"testing"
 
+	automationexec "github.com/nexus-research-lab/nexus/internal/automation"
+	automationdomain "github.com/nexus-research-lab/nexus/internal/automation/types"
 	"github.com/nexus-research-lab/nexus/internal/mcp/automation/contract"
-	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
 type stubService struct {
-	createInput       protocol.CreateJobInput
-	updateInput       protocol.UpdateJobInput
+	createInput       automationdomain.CreateJobInput
+	updateInput       automationdomain.UpdateJobInput
 	updateJobID       string
 	statusJobID       string
 	statusEnabled     bool
 	deletedJobID      string
 	runNowJobID       string
-	created           *protocol.CronJob
+	created           *automationdomain.ScheduledTask
 	recoverJobID      string
 	recoverRunID      string
 	redeliverJobID    string
 	redeliverRunID    string
 	listErr           error
 	updateErr         error
-	jobs              []protocol.CronJob
+	jobs              []automationdomain.ScheduledTask
 	missingJobs       map[string]bool
 	listAgentID       string
-	runsByJob         map[string][]protocol.CronRun
-	eventsByJob       map[string][]protocol.CronTaskEvent
-	historyItems      []protocol.CronTaskHistoryItem
-	historyInput      protocol.CronTaskHistorySearchInput
-	taskStatus        *protocol.CronTaskStatus
-	dailyReport       *protocol.CronDailyReport
-	dailyReportsByJob map[string]*protocol.CronDailyReport
-	dailyInput        protocol.CronDailyReportInput
-	dailyInputs       []protocol.CronDailyReportInput
+	runsByJob         map[string][]automationdomain.ScheduledTaskRun
+	eventsByJob       map[string][]automationdomain.ScheduledTaskEvent
+	historyItems      []automationdomain.ScheduledTaskHistoryItem
+	historyInput      automationdomain.ScheduledTaskHistorySearchInput
+	taskStatus        *automationdomain.ScheduledTaskStatus
+	dailyReport       *automationdomain.ScheduledTaskDailyReport
+	dailyReportsByJob map[string]*automationdomain.ScheduledTaskDailyReport
+	dailyInput        automationdomain.ScheduledTaskDailyReportInput
+	dailyInputs       []automationdomain.ScheduledTaskDailyReportInput
 }
 
-func (s *stubService) ListTasks(_ context.Context, agentID string) ([]protocol.CronJob, error) {
+func (s *stubService) ListTasks(_ context.Context, agentID string) ([]automationdomain.ScheduledTask, error) {
 	s.listAgentID = agentID
 	return s.jobs, s.listErr
 }
 
-func (s *stubService) CreateTask(_ context.Context, input protocol.CreateJobInput) (*protocol.CronJob, error) {
+func (s *stubService) CreateTask(_ context.Context, input automationdomain.CreateJobInput) (*automationdomain.ScheduledTask, error) {
 	s.createInput = input
 	if s.created == nil {
-		s.created = &protocol.CronJob{
+		s.created = &automationdomain.ScheduledTask{
 			JobID:         "job-1",
 			Name:          input.Name,
 			AgentID:       input.AgentID,
@@ -61,16 +62,27 @@ func (s *stubService) CreateTask(_ context.Context, input protocol.CreateJobInpu
 	return s.created, nil
 }
 
-func (s *stubService) UpdateTask(_ context.Context, jobID string, input protocol.UpdateJobInput) (*protocol.CronJob, error) {
+func (s *stubService) UpdateTask(_ context.Context, jobID string, input automationdomain.UpdateJobInput) (*automationdomain.ScheduledTask, error) {
 	s.updateJobID = jobID
 	s.updateInput = input
 	if s.updateErr != nil {
 		return nil, s.updateErr
 	}
-	job := protocol.CronJob{
+	job := automationdomain.ScheduledTask{
 		JobID:    jobID,
 		AgentID:  "agent-1",
-		Schedule: protocol.Schedule{Timezone: "Asia/Shanghai"},
+		Schedule: automationdomain.Schedule{Timezone: "Asia/Shanghai"},
+	}
+	for _, current := range s.jobs {
+		if current.JobID == jobID {
+			job = current
+			break
+		}
+	}
+	if input.Enabled != nil {
+		s.statusJobID = jobID
+		s.statusEnabled = *input.Enabled
+		job.Enabled = *input.Enabled
 	}
 	if input.Delivery != nil {
 		job.Delivery = *input.Delivery
@@ -78,21 +90,9 @@ func (s *stubService) UpdateTask(_ context.Context, jobID string, input protocol
 	return &job, nil
 }
 
-func (s *stubService) UpdateTaskStatus(_ context.Context, jobID string, enabled bool) (*protocol.CronJob, error) {
-	s.statusJobID = jobID
-	s.statusEnabled = enabled
-	for _, job := range s.jobs {
-		if job.JobID == jobID {
-			job.Enabled = enabled
-			return &job, nil
-		}
-	}
-	return &protocol.CronJob{JobID: jobID, Enabled: enabled, Schedule: protocol.Schedule{Timezone: "Asia/Shanghai"}}, nil
-}
-
-func (s *stubService) DeleteTask(_ context.Context, jobID string) (*protocol.DeleteJobResult, error) {
+func (s *stubService) DeleteTask(_ context.Context, jobID string) (*automationdomain.DeleteJobResult, error) {
 	s.deletedJobID = jobID
-	result := &protocol.DeleteJobResult{JobID: jobID, Deleted: true}
+	result := &automationdomain.DeleteJobResult{JobID: jobID, Deleted: true}
 	for _, job := range s.jobs {
 		if job.JobID != jobID {
 			continue
@@ -108,31 +108,68 @@ func (s *stubService) DeleteTask(_ context.Context, jobID string) (*protocol.Del
 	return result, nil
 }
 
-func (s *stubService) RunTaskNow(_ context.Context, jobID string) (*protocol.ExecutionResult, error) {
+func (s *stubService) RunTaskNow(_ context.Context, jobID string) (*automationdomain.ExecutionResult, error) {
 	s.runNowJobID = jobID
-	return &protocol.ExecutionResult{JobID: jobID, Status: "succeeded"}, nil
+	return &automationdomain.ExecutionResult{JobID: jobID, Status: "succeeded"}, nil
 }
 
-func (s *stubService) ListTaskRuns(_ context.Context, jobID string) ([]protocol.CronRun, error) {
+func (s *stubService) ListTaskRuns(_ context.Context, jobID string) ([]automationdomain.ScheduledTaskRun, error) {
 	if s.runsByJob == nil {
 		return nil, nil
 	}
 	return s.runsByJob[jobID], nil
 }
 
-func (s *stubService) ListTaskEvents(_ context.Context, jobID string, _ int) ([]protocol.CronTaskEvent, error) {
+func (s *stubService) ListTaskEvents(_ context.Context, jobID string, _ int) ([]automationdomain.ScheduledTaskEvent, error) {
 	if s.eventsByJob == nil {
 		return nil, nil
 	}
 	return s.eventsByJob[jobID], nil
 }
 
-func (s *stubService) SearchTaskHistory(_ context.Context, input protocol.CronTaskHistorySearchInput) ([]protocol.CronTaskHistoryItem, error) {
+func (s *stubService) SearchTaskHistory(_ context.Context, input automationdomain.ScheduledTaskHistorySearchInput) ([]automationdomain.ScheduledTaskHistoryItem, error) {
 	s.historyInput = input
-	return s.historyItems, nil
+	s.listAgentID = input.AgentID
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	items := make([]automationdomain.ScheduledTaskHistoryItem, 0, len(s.jobs)+len(s.historyItems))
+	if input.IncludeActive {
+		for _, job := range s.jobs {
+			if input.AgentID != "" && job.AgentID != input.AgentID {
+				continue
+			}
+			if input.Query != "" && !automationexec.ScheduledTaskMatchesQuery(job, input.Query) {
+				continue
+			}
+			enabled := job.Enabled
+			items = append(items, automationdomain.ScheduledTaskHistoryItem{
+				JobID:              job.JobID,
+				Name:               job.Name,
+				AgentID:            job.AgentID,
+				Enabled:            &enabled,
+				Running:            job.Running,
+				NextRunAt:          job.NextRunAt,
+				LastRunAt:          job.LastRunAt,
+				LastRunStatus:      job.LastRunStatus,
+				LastDeliveryStatus: job.LastDeliveryStatus,
+			})
+		}
+	}
+	if input.IncludeDeleted {
+		for _, item := range s.historyItems {
+			if item.Deleted {
+				items = append(items, item)
+			}
+		}
+	}
+	if input.Limit > 0 && len(items) > input.Limit {
+		items = items[:input.Limit]
+	}
+	return items, nil
 }
 
-func (s *stubService) GetTaskStatus(_ context.Context, jobID string, _ int, _ int) (*protocol.CronTaskStatus, error) {
+func (s *stubService) GetTaskStatus(_ context.Context, jobID string, _ int, _ int) (*automationdomain.ScheduledTaskStatus, error) {
 	if s.taskStatus != nil {
 		return s.taskStatus, nil
 	}
@@ -143,15 +180,15 @@ func (s *stubService) GetTaskStatus(_ context.Context, jobID string, _ int, _ in
 	if job == nil {
 		return nil, nil
 	}
-	return &protocol.CronTaskStatus{
+	return &automationdomain.ScheduledTaskStatus{
 		Job:          *job,
-		Health:       protocol.CronTaskHealth{State: "scheduled"},
+		Health:       automationdomain.ScheduledTaskHealth{State: "scheduled"},
 		RecentRuns:   s.runsByJob[jobID],
 		RecentEvents: s.eventsByJob[jobID],
 	}, nil
 }
 
-func (s *stubService) GetDailyReport(_ context.Context, input protocol.CronDailyReportInput) (*protocol.CronDailyReport, error) {
+func (s *stubService) GetDailyReport(_ context.Context, input automationdomain.ScheduledTaskDailyReportInput) (*automationdomain.ScheduledTaskDailyReport, error) {
 	s.dailyInput = input
 	s.dailyInputs = append(s.dailyInputs, input)
 	s.listAgentID = input.AgentID
@@ -163,7 +200,7 @@ func (s *stubService) GetDailyReport(_ context.Context, input protocol.CronDaily
 	if s.dailyReport != nil {
 		return s.dailyReport, nil
 	}
-	return &protocol.CronDailyReport{
+	return &automationdomain.ScheduledTaskDailyReport{
 		Date:     input.Date,
 		Timezone: input.Timezone,
 		AgentID:  input.AgentID,
@@ -171,24 +208,24 @@ func (s *stubService) GetDailyReport(_ context.Context, input protocol.CronDaily
 	}, nil
 }
 
-func (s *stubService) RetryRunDelivery(_ context.Context, jobID string, runID string) (*protocol.CronRun, error) {
+func (s *stubService) RetryRunDelivery(_ context.Context, jobID string, runID string) (*automationdomain.ScheduledTaskRun, error) {
 	s.redeliverJobID = jobID
 	s.redeliverRunID = runID
-	return &protocol.CronRun{
+	return &automationdomain.ScheduledTaskRun{
 		JobID:          jobID,
 		RunID:          runID,
-		Status:         protocol.RunStatusSucceeded,
-		DeliveryStatus: protocol.DeliveryStatusSucceeded,
+		Status:         automationdomain.RunStatusSucceeded,
+		DeliveryStatus: automationdomain.DeliveryStatusSucceeded,
 	}, nil
 }
 
-func (s *stubService) RecoverTaskRunningRun(_ context.Context, jobID string, runID string) (*protocol.CronJob, error) {
+func (s *stubService) RecoverTaskRunningRun(_ context.Context, jobID string, runID string) (*automationdomain.ScheduledTask, error) {
 	s.recoverJobID = jobID
 	s.recoverRunID = runID
-	return &protocol.CronJob{JobID: jobID, AgentID: "agent-1", Schedule: protocol.Schedule{Timezone: "Asia/Shanghai"}}, nil
+	return &automationdomain.ScheduledTask{JobID: jobID, AgentID: "agent-1", Schedule: automationdomain.Schedule{Timezone: "Asia/Shanghai"}}, nil
 }
 
-func (s *stubService) GetTask(_ context.Context, jobID string) (*protocol.CronJob, error) {
+func (s *stubService) GetTask(_ context.Context, jobID string) (*automationdomain.ScheduledTask, error) {
 	if s.missingJobs[jobID] {
 		return nil, nil
 	}
@@ -200,7 +237,7 @@ func (s *stubService) GetTask(_ context.Context, jobID string) (*protocol.CronJo
 	if s.created != nil && s.created.JobID == jobID {
 		return s.created, nil
 	}
-	return &protocol.CronJob{JobID: jobID}, nil
+	return &automationdomain.ScheduledTask{JobID: jobID}, nil
 }
 
 func newInterval(v int) *int { return &v }
@@ -304,11 +341,24 @@ func dailySchedule(hhmm string) map[string]any {
 
 func TestToolsListIncludesSearchHints(t *testing.T) {
 	tools := listTools(t, &stubService{}, contract.ServerContext{})
-	if len(tools) == 0 {
-		t.Fatal("expected automation tools")
+	wantNames := []string{
+		"create_scheduled_task",
+		"find_scheduled_tasks",
+		"update_scheduled_task",
+		"delete_scheduled_task",
+		"inspect_scheduled_task",
+		"get_scheduled_task_report",
+		"run_scheduled_task",
+		"repair_scheduled_task",
 	}
-	for _, tool := range tools {
+	if len(tools) != len(wantNames) {
+		t.Fatalf("tools count = %d, want %d", len(tools), len(wantNames))
+	}
+	for index, tool := range tools {
 		name, _ := tool["name"].(string)
+		if name != wantNames[index] {
+			t.Fatalf("tool[%d] = %q, want %q", index, name, wantNames[index])
+		}
 		meta, ok := tool["_meta"].(map[string]any)
 		if !ok {
 			t.Fatalf("%s missing _meta", name)

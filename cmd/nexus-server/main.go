@@ -18,6 +18,8 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/infra/appfs"
 	"github.com/nexus-research-lab/nexus/internal/infra/logx"
 	"github.com/nexus-research-lab/nexus/internal/infra/syslimit"
+	"github.com/nexus-research-lab/nexus/internal/migration"
+	agentsvc "github.com/nexus-research-lab/nexus/internal/service/agent"
 	authsvc "github.com/nexus-research-lab/nexus/internal/service/auth"
 	"github.com/nexus-research-lab/nexus/internal/storage"
 
@@ -196,10 +198,23 @@ func runServer() error {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return err
 	}
+	if err := migration.RunWorkspaceFiles(appfs.ConfigDir(), agentsvc.WorkspaceBasePath(cfg), logger); err != nil {
+		logger.Error("工作区文件迁移失败", "err", err)
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return err
+	}
 	if err := ensureOwnerFromEnv(context.Background(), cfg, logger); err != nil {
 		logger.Error("owner bootstrap 失败", "err", err)
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return err
+	}
+	// Provider scope 补偿只属于桌面 App 的本地 SQLite，Web/服务器部署不触碰用户数据。
+	if strings.EqualFold(strings.TrimSpace(cfg.AppMode), "desktop") && storage.IsSQLiteSQLDriver(cfg.DatabaseDriver) {
+		if err := migration.RepairDesktopProviderScope(context.Background(), cfg, logger); err != nil {
+			logger.Error("桌面 Provider scope 补偿迁移失败", "err", err)
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			return err
+		}
 	}
 
 	server, err := serverapp.NewWithLogger(cfg, logger)

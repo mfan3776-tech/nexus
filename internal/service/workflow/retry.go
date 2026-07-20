@@ -200,7 +200,7 @@ func (s *Service) dispatchRetriedNodeRun(
 		Content:              renderRoomNodeRetryInstruction(definition, run, previous, retry),
 		TargetAgentIDs:       targetAgentIDs,
 		RoundID:              s.idFactory("workflow_round"),
-		ReqID:                retry.NodeRunID,
+		ClientRequestID:      retry.NodeRunID,
 		BroadcastUserMessage: true,
 		Internal:             true,
 		EventObserver:        s.observeRoomWorkflowEvent(run, retry.NodeRunID),

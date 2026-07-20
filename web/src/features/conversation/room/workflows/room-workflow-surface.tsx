@@ -1,3 +1,9 @@
+/**
+ * INPUT: Current Room/conversation identity and Workflow HTTP/realtime resources.
+ * OUTPUT: Definition editor, run controls, node attempts, artifacts, and event timeline.
+ * POS: Room auxiliary Workflow orchestration surface.
+ */
+
 "use client";
 
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -35,14 +41,15 @@ import {
   resumeWorkflowRunApi,
   retryWorkflowNodeRunApi,
   updateWorkflowApi,
-} from "@/lib/api/workflow-api";
+} from "@/lib/api/conversation/workflow-api";
 import { buildRoomSharedSessionKey } from "@/lib/conversation/session-key";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime } from "@/lib/format/relative-time";
 import { getDesktopWebsocketProtocols } from "@/config/desktop-runtime";
-import { getAgentWsUrl } from "@/config/options";
+import { getAgentWsUrl } from "@/config/runtime-endpoints";
 import { useAppEventSubscription, useWebSocket } from "@/lib/websocket";
 import { useI18n } from "@/shared/i18n/i18n-context";
-import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/workspace-surface-header";
+import { cn } from "@/shared/ui/class-name";
+import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/workspace-surface-toolbar-action";
 import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
 import type {
   UpdateWorkflowDefinitionInput,
@@ -55,7 +62,7 @@ import type {
   WorkflowRun,
   WorkflowRunStatus,
 } from "@/types/conversation/workflow";
-import type { EventMessage } from "@/types/conversation/message";
+import type { EventMessage } from "@/types/generated/protocol";
 
 const WORKFLOW_ACTIVE_REFRESH_INTERVAL_MS = 3000;
 
@@ -385,13 +392,11 @@ export function RoomWorkflowSurface({
 
   return (
     <WorkspaceSurfaceView
-      action={action}
       bodyClassName="px-3 py-3 sm:px-4 xl:px-5"
       bodyScrollable={false}
       contentClassName="flex h-full min-h-0 min-w-0 gap-4"
-      eyebrow={t("room.workflows")}
+      header={{ action, kind: "page" }}
       maxWidthClassName="max-w-none"
-      showEyebrow={false}
       title={t("room.workflows_title")}
     >
       <aside className="flex w-[290px] min-w-[250px] shrink-0 flex-col border-r border-(--divider-subtle-color) pr-4">

@@ -1,3 +1,6 @@
+// INPUT: Room Agent slot 的 runtime、状态与轮内普通排队输入。
+// OUTPUT: 并发安全的 slot 状态快照、普通输入 drain 与客户端绑定。
+// POS: 单个 Room Agent 执行槽的内存状态所有者。
 package room
 
 import (
@@ -13,6 +16,7 @@ func (s *RealtimeService) finishSlot(slot *activeRoomSlot) {
 	if slot == nil {
 		return
 	}
+	s.forgetRoomSlotGuidance(slot)
 	slot.doneOnce.Do(func() {
 		close(slot.Done)
 	})
@@ -81,6 +85,20 @@ func (slot *activeRoomSlot) getSDKSessionID() string {
 	return strings.TrimSpace(slot.SDKSessionID)
 }
 
+func (slot *activeRoomSlot) drainQueuedInputs() []roomQueuedInput {
+	if slot == nil {
+		return nil
+	}
+	slot.inputMu.Lock()
+	defer slot.inputMu.Unlock()
+	if len(slot.QueuedInputs) == 0 {
+		return nil
+	}
+	inputs := slices.Clone(slot.QueuedInputs)
+	slot.QueuedInputs = nil
+	return inputs
+}
+
 func (slot *activeRoomSlot) setClient(client runtimectx.Client) {
 	if slot == nil {
 		return
@@ -97,6 +115,15 @@ func (slot *activeRoomSlot) getClient() runtimectx.Client {
 	slot.stateMu.RLock()
 	defer slot.stateMu.RUnlock()
 	return slot.Client
+}
+
+func (slot *activeRoomSlot) setRuntimeKind(runtimeKind string) {
+	if slot == nil {
+		return
+	}
+	slot.stateMu.Lock()
+	slot.RuntimeKind = strings.TrimSpace(runtimeKind)
+	slot.stateMu.Unlock()
 }
 
 func (slot *activeRoomSlot) setInterruptReason(reason string) {
@@ -154,6 +181,18 @@ func (slot *activeRoomSlot) suppressOutput() {
 	}
 	slot.stateMu.Lock()
 	slot.SuppressOutput = true
+	slot.stateMu.Unlock()
+}
+
+func (slot *activeRoomSlot) markPublicMessagePublished() {
+	if slot == nil {
+		return
+	}
+	slot.stateMu.Lock()
+	slot.PublicMessagePublished = true
+	slot.SuppressOutput = true
+	slot.PendingStream = nil
+	slot.NoReplyCandidate = false
 	slot.stateMu.Unlock()
 }
 
@@ -237,19 +276,20 @@ func (slot *activeRoomSlot) rememberSubagentTaskMessage(message protocol.Message
 	}
 	subtype := strings.TrimSpace(anyString(metadata["subtype"]))
 	status := strings.TrimSpace(anyString(metadata["status"]))
-	if subtype == "task_started" && !metadataLooksLikeSubagentTask(metadata) {
-		return
-	}
-	if subtype == "task_updated" && !isTerminalSubagentTaskStatus(status) && !metadataLooksLikeSubagentTask(metadata) {
+	if !metadataLooksLikeSubagentTask(metadata) && !slot.knowsSubagentTask(taskID) {
 		return
 	}
 	slot.stateMu.Lock()
 	defer slot.stateMu.Unlock()
+	if runtimeKind := strings.TrimSpace(slot.RuntimeKind); runtimeKind != "" {
+		metadata["runtime_kind"] = runtimeKind
+	}
+	slot.SubagentHistory = true
 	if slot.SubagentTasks == nil {
 		slot.SubagentTasks = map[string]struct{}{}
 	}
 	switch subtype {
-	case "task_started", "task_updated":
+	case "task_started", "task_progress", "task_updated":
 		if isTerminalSubagentTaskStatus(status) {
 			delete(slot.SubagentTasks, taskID)
 			return
@@ -260,6 +300,25 @@ func (slot *activeRoomSlot) rememberSubagentTaskMessage(message protocol.Message
 			delete(slot.SubagentTasks, taskID)
 		}
 	}
+}
+
+func (slot *activeRoomSlot) knowsSubagentTask(taskID string) bool {
+	if slot == nil || strings.TrimSpace(taskID) == "" {
+		return false
+	}
+	slot.stateMu.RLock()
+	defer slot.stateMu.RUnlock()
+	_, ok := slot.SubagentTasks[strings.TrimSpace(taskID)]
+	return ok
+}
+
+func (slot *activeRoomSlot) hasSubagentHistory() bool {
+	if slot == nil {
+		return false
+	}
+	slot.stateMu.RLock()
+	defer slot.stateMu.RUnlock()
+	return slot.SubagentHistory
 }
 
 func (slot *activeRoomSlot) hasRunningSubagentTask() bool {
@@ -275,9 +334,15 @@ func metadataLooksLikeSubagentTask(metadata map[string]any) bool {
 	if len(metadata) == 0 {
 		return false
 	}
+	taskType := strings.ToLower(strings.TrimSpace(anyString(metadata["task_type"])))
+	if taskType == "local_shell" {
+		return false
+	}
+	if taskType != "" {
+		return taskType == "local_agent"
+	}
 	return strings.TrimSpace(anyString(metadata["agent_id"])) != "" ||
-		strings.TrimSpace(anyString(metadata["agent_type"])) != "" ||
-		strings.TrimSpace(anyString(metadata["task_type"])) == "local_agent"
+		strings.TrimSpace(anyString(metadata["agent_type"])) != ""
 }
 
 func isTerminalSubagentTaskStatus(status string) bool {

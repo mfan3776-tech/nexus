@@ -414,10 +414,10 @@
   grid-template-columns: 280px minmax(0, 1fr);
   margin-top: 36px;
   overflow: hidden;
-  border: 1px solid var(--material-shell-border, rgba(255, 255, 255, 0.48));
+  border: 1px solid var(--landing-line);
   border-radius: 12px;
-  background: var(--material-shell-background, rgba(255, 255, 255, 0.46));
-  box-shadow: var(--material-shell-shadow, var(--landing-shadow));
+  background: var(--card, rgba(255, 255, 255, 0.46));
+  box-shadow: var(--landing-shadow);
 }
 
 .landing-real-sidebar,
@@ -438,7 +438,8 @@
 
 .landing-real-sidebar-header {
   display: grid;
-  min-height: 78px;
+  height: 52px;
+  min-height: 52px;
   grid-template-columns: 58px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
@@ -450,7 +451,7 @@
 .landing-real-nexus-button {
   display: flex;
   width: 58px;
-  height: 48px;
+  height: 42px;
   align-items: center;
   justify-content: center;
   border: 0;
@@ -469,7 +470,7 @@
   min-width: 0;
   font-size: 21px;
   font-weight: 280;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
 }
 
 .landing-real-sidebar-tabs {
@@ -581,6 +582,7 @@
 }
 
 .landing-real-chat {
+  position: relative;
   display: flex;
   min-width: 0;
   flex: 1;
@@ -897,9 +899,9 @@
 }
 
 .landing-ledger {
-  border: 1px solid rgba(255, 255, 255, 0.48);
+  border: 1px solid var(--landing-line);
   border-radius: 28px;
-  background: var(--material-panel-background, linear-gradient(180deg, rgba(255, 255, 255, 0.56), rgba(247, 250, 255, 0.28) 100%));
+  background: var(--card, rgba(255, 255, 255, 0.56));
   box-shadow: var(--landing-shadow);
 }
 

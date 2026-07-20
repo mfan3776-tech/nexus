@@ -130,23 +130,36 @@ func (s *RealtimeService) buildRoomDirectedMessageRecord(
 	if err := validateRoomDirectedMessageDelay(wakePolicy, request.DelaySeconds); err != nil {
 		return nil, err
 	}
+	wakeTargets, err := normalizeRoomDirectedMessageWakeTargets(request.WakeTargets, recipients, wakePolicy)
+	if err != nil {
+		return nil, err
+	}
 	replyRoute, err := normalizeRoomReplyRoute(request.ReplyRoute, memberAgentIDs)
 	if err != nil {
 		return nil, err
 	}
 
+	rootRoundID, causedByRoundID, hopIndex := s.resolveRoomMessageCausality(
+		contextValue.Conversation.ID,
+		sourceAgentID,
+		request.RootRoundID,
+	)
 	return &protocol.RoomDirectedMessageRecord{
-		MessageID:      newRealtimeID(),
-		RoomID:         contextValue.Room.ID,
-		ConversationID: contextValue.Conversation.ID,
-		SourceAgentID:  sourceAgentID,
-		Recipients:     recipients,
-		Content:        content,
-		WakePolicy:     wakePolicy,
-		ReplyRoute:     replyRoute,
-		DelaySeconds:   request.DelaySeconds,
-		CorrelationID:  strings.TrimSpace(request.CorrelationID),
-		Timestamp:      time.Now().UnixMilli(),
+		MessageID:       newRealtimeID(),
+		RoomID:          contextValue.Room.ID,
+		ConversationID:  contextValue.Conversation.ID,
+		SourceAgentID:   sourceAgentID,
+		Recipients:      recipients,
+		WakeTargets:     wakeTargets,
+		Content:         content,
+		WakePolicy:      wakePolicy,
+		ReplyRoute:      replyRoute,
+		DelaySeconds:    request.DelaySeconds,
+		CorrelationID:   strings.TrimSpace(request.CorrelationID),
+		RootRoundID:     rootRoundID,
+		CausedByRoundID: causedByRoundID,
+		HopIndex:        hopIndex,
+		Timestamp:       time.Now().UnixMilli(),
 	}, nil
 }
 
@@ -171,6 +184,29 @@ func validateRoomDirectedMessageRecipients(recipients []string, memberAgentIDs [
 	return nil
 }
 
+func normalizeRoomDirectedMessageWakeTargets(
+	values []string,
+	recipients []string,
+	wakePolicy protocol.RoomWakePolicy,
+) ([]string, error) {
+	targets := normalizeRoomDirectedMessageRecipients(values)
+	if wakePolicy == protocol.RoomWakePolicyNone {
+		if len(targets) > 0 {
+			return nil, errors.New("wake_targets 仅支持会触发运行的 wake_policy")
+		}
+		return nil, nil
+	}
+	if len(targets) == 0 {
+		return slices.Clone(recipients), nil
+	}
+	for _, target := range targets {
+		if !slices.Contains(recipients, target) {
+			return nil, errors.New("wake_targets must be a subset of recipients")
+		}
+	}
+	return targets, nil
+}
+
 func normalizeRoomReplyRoute(
 	route protocol.RoomReplyRoute,
 	memberAgentIDs []string,
@@ -192,49 +228,62 @@ func normalizeRoomReplyRouteDepth(
 	}
 	switch mode {
 	case protocol.RoomReplyRoutePublic:
-		if route.NextReplyRoute != nil {
-			return protocol.RoomReplyRoute{}, errors.New("next_reply_route 仅支持 reply_route=private")
-		}
-		return protocol.RoomReplyRoute{Mode: protocol.RoomReplyRoutePublic}, nil
+		return normalizeTerminalRoomReplyRoute(route, protocol.RoomReplyRoutePublic)
 	case protocol.RoomReplyRouteNone:
-		if route.NextReplyRoute != nil {
-			return protocol.RoomReplyRoute{}, errors.New("next_reply_route 仅支持 reply_route=private")
-		}
-		return protocol.RoomReplyRoute{Mode: protocol.RoomReplyRouteNone}, nil
+		return normalizeTerminalRoomReplyRoute(route, protocol.RoomReplyRouteNone)
 	case protocol.RoomReplyRoutePrivate:
-		recipients := normalizeRoomDirectedMessageRecipients(route.Recipients)
-		if len(recipients) == 0 {
-			return protocol.RoomReplyRoute{}, errors.New("reply_route private requires recipients")
-		}
-		if err := validateRoomDirectedMessageRecipients(recipients, memberAgentIDs); err != nil {
-			return protocol.RoomReplyRoute{}, err
-		}
-		wakePolicy := route.WakePolicy
-		if wakePolicy == "" {
-			wakePolicy = protocol.RoomWakePolicyNone
-		}
-		if wakePolicy != protocol.RoomWakePolicyNone && wakePolicy != protocol.RoomWakePolicyImmediate {
-			return protocol.RoomReplyRoute{}, errors.New("reply_route private wake_policy must be none or immediate")
-		}
-		normalized := protocol.RoomReplyRoute{
-			Mode:       protocol.RoomReplyRoutePrivate,
-			Recipients: recipients,
-			WakePolicy: wakePolicy,
-		}
-		if route.NextReplyRoute != nil {
-			if wakePolicy != protocol.RoomWakePolicyImmediate {
-				return protocol.RoomReplyRoute{}, errors.New("next_reply_route requires reply_route private wake_policy=immediate")
-			}
-			nextReplyRoute, err := normalizeRoomReplyRouteDepth(*route.NextReplyRoute, memberAgentIDs, depth+1)
-			if err != nil {
-				return protocol.RoomReplyRoute{}, err
-			}
-			normalized.NextReplyRoute = &nextReplyRoute
-		}
-		return normalized, nil
+		return normalizePrivateRoomReplyRoute(route, memberAgentIDs, depth)
 	default:
 		return protocol.RoomReplyRoute{}, errors.New("reply_route mode 不支持")
 	}
+}
+
+func normalizeTerminalRoomReplyRoute(
+	route protocol.RoomReplyRoute,
+	mode protocol.RoomReplyRouteMode,
+) (protocol.RoomReplyRoute, error) {
+	if route.NextReplyRoute != nil {
+		return protocol.RoomReplyRoute{}, errors.New("next_reply_route 仅支持 reply_route=private")
+	}
+	return protocol.RoomReplyRoute{Mode: mode}, nil
+}
+
+func normalizePrivateRoomReplyRoute(
+	route protocol.RoomReplyRoute,
+	memberAgentIDs []string,
+	depth int,
+) (protocol.RoomReplyRoute, error) {
+	recipients := normalizeRoomDirectedMessageRecipients(route.Recipients)
+	if len(recipients) == 0 {
+		return protocol.RoomReplyRoute{}, errors.New("reply_route private requires recipients")
+	}
+	if err := validateRoomDirectedMessageRecipients(recipients, memberAgentIDs); err != nil {
+		return protocol.RoomReplyRoute{}, err
+	}
+	wakePolicy := route.WakePolicy
+	if wakePolicy == "" {
+		wakePolicy = protocol.RoomWakePolicyNone
+	}
+	if wakePolicy != protocol.RoomWakePolicyNone && wakePolicy != protocol.RoomWakePolicyImmediate {
+		return protocol.RoomReplyRoute{}, errors.New("reply_route private wake_policy must be none or immediate")
+	}
+	normalized := protocol.RoomReplyRoute{
+		Mode:       protocol.RoomReplyRoutePrivate,
+		Recipients: recipients,
+		WakePolicy: wakePolicy,
+	}
+	if route.NextReplyRoute == nil {
+		return normalized, nil
+	}
+	if wakePolicy != protocol.RoomWakePolicyImmediate {
+		return protocol.RoomReplyRoute{}, errors.New("next_reply_route requires reply_route private wake_policy=immediate")
+	}
+	nextReplyRoute, err := normalizeRoomReplyRouteDepth(*route.NextReplyRoute, memberAgentIDs, depth+1)
+	if err != nil {
+		return protocol.RoomReplyRoute{}, err
+	}
+	normalized.NextReplyRoute = &nextReplyRoute
+	return normalized, nil
 }
 
 func validateRoomDirectedMessageWakePolicy(wakePolicy protocol.RoomWakePolicy) error {
@@ -264,14 +313,18 @@ func validateRoomDirectedMessageDelay(wakePolicy protocol.RoomWakePolicy, delayS
 
 func newRoomDirectedMessageEvent(message protocol.RoomDirectedMessageRecord) protocol.EventMessage {
 	data := map[string]any{
-		"message_id":      message.MessageID,
-		"event_kind":      "created",
-		"room_id":         message.RoomID,
-		"conversation_id": message.ConversationID,
-		"source_agent_id": message.SourceAgentID,
-		"recipients":      slices.Clone(message.Recipients),
-		"reply_route":     message.ReplyRoute,
-		"content_chars":   utf8.RuneCountInString(message.Content),
+		"message_id":         message.MessageID,
+		"event_kind":         "created",
+		"room_id":            message.RoomID,
+		"conversation_id":    message.ConversationID,
+		"source_agent_id":    message.SourceAgentID,
+		"recipients":         slices.Clone(message.Recipients),
+		"wake_targets":       slices.Clone(message.WakeTargets),
+		"reply_route":        message.ReplyRoute,
+		"content_chars":      utf8.RuneCountInString(message.Content),
+		"root_round_id":      message.RootRoundID,
+		"caused_by_round_id": message.CausedByRoundID,
+		"hop_index":          message.HopIndex,
 	}
 	if message.WakePolicy != "" {
 		data["wake_policy"] = string(message.WakePolicy)
@@ -314,7 +367,6 @@ func newRoomDirectedMessageWakeEvent(
 	event.ConversationID = roundValue.ConversationID
 	event.AgentID = strings.TrimSpace(wake.SourceAgentID)
 	event.MessageID = strings.TrimSpace(wake.MessageID)
-	event.CausedBy = strings.TrimSpace(wake.MessageID)
 	return event
 }
 
@@ -326,6 +378,7 @@ func newRoomDirectedMessageScheduledWakeEvent(message protocol.RoomDirectedMessa
 		"conversation_id": message.ConversationID,
 		"source_agent_id": message.SourceAgentID,
 		"recipients":      slices.Clone(message.Recipients),
+		"wake_targets":    slices.Clone(message.WakeTargets),
 		"reply_route":     message.ReplyRoute,
 		"wake_policy":     string(message.WakePolicy),
 		"delay_seconds":   message.DelaySeconds,
@@ -336,6 +389,5 @@ func newRoomDirectedMessageScheduledWakeEvent(message protocol.RoomDirectedMessa
 	event.ConversationID = message.ConversationID
 	event.AgentID = message.SourceAgentID
 	event.MessageID = message.MessageID
-	event.CausedBy = strings.TrimSpace(message.MessageID)
 	return event
 }

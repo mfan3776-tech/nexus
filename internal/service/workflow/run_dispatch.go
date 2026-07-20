@@ -64,7 +64,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 		}
 		return s.recordRunScriptFailure(ctx, *current, err)
 	}
-	if len(scriptResult.AgentCalls) == 0 {
+	if len(scriptResult.AgentCalls) == 0 && len(scriptResult.WorkflowCalls) == 0 {
 		current, err := s.recordRunResumed(ctx, *run, dispatchOptions.ResumeEvent)
 		if err != nil {
 			return nil, err
@@ -74,26 +74,24 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 		}
 		return s.recordRunScriptCompleted(ctx, *current, scriptResult)
 	}
-	return s.dispatchWorkflowAgentCalls(ctx, definition, *run, scriptResult, dispatchOptions)
+	return s.dispatchWorkflowPendingCalls(ctx, definition, *run, scriptResult, dispatchOptions)
 }
 
-func (s *Service) dispatchWorkflowAgentCalls(
+func (s *Service) dispatchWorkflowPendingCalls(
 	ctx context.Context,
 	definition protocol.WorkflowDefinition,
 	run protocol.WorkflowRun,
 	scriptResult workflowScriptResult,
 	options workflowDispatchOptions,
 ) (*protocol.WorkflowRun, error) {
-	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
-	if err != nil {
-		return s.recordRunDispatchFailure(ctx, run, err)
-	}
 	current := run
 	resumeSource := ""
 	if options.ResumeEvent != nil {
 		resumeSource = strings.TrimSpace(options.ResumeEvent.Source)
 	}
-	mayDispatch := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options.RedispatchActiveCalls)
+	mayDispatchAgents := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options.RedispatchActiveCalls)
+	mayDispatchWorkflows := workflowChildCallsMayDispatch(current, scriptResult.WorkflowCalls, options.RedispatchActiveCalls)
+	mayDispatch := mayDispatchAgents || mayDispatchWorkflows
 	if options.ResumeEvent != nil && (mayDispatch || current.Status == protocol.WorkflowRunStatusPaused) {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
 		if err != nil {
@@ -112,6 +110,22 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		if updatedRun != nil {
 			current = *updatedRun
 		}
+	}
+	if len(scriptResult.WorkflowCalls) > 0 {
+		updatedRun, err := s.dispatchWorkflowChildCalls(ctx, definition, current, scriptResult.WorkflowCalls, options, resumeSource)
+		if err != nil {
+			return updatedRun, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+	}
+	if len(scriptResult.AgentCalls) == 0 {
+		return &current, nil
+	}
+	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
+	if err != nil {
+		return s.recordRunDispatchFailure(ctx, run, err)
 	}
 	usedNodeRuns := map[string]struct{}{}
 	for index, call := range scriptResult.AgentCalls {
@@ -159,6 +173,47 @@ func (s *Service) dispatchWorkflowAgentCalls(
 	return &current, nil
 }
 
+func (s *Service) dispatchWorkflowChildCalls(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	calls []workflowScriptWorkflowCall,
+	options workflowDispatchOptions,
+	resumeSource string,
+) (*protocol.WorkflowRun, error) {
+	current := run
+	usedNodeRuns := map[string]struct{}{}
+	for index, call := range calls {
+		selected, selectedTracked := workflowTrackedWorkflowCallNodeRun(current.NodeRuns, call.Key, usedNodeRuns)
+		nextRun := current
+		redispatchSource := ""
+		if resumeSource == "startup_recovery" {
+			redispatchSource = resumeSource
+		}
+		if selectedTracked {
+			if !options.RedispatchActiveCalls || !workflowChildNodeRunStartupRedispatchable(current.Events, selected) {
+				continue
+			}
+		} else {
+			var err error
+			selected, nextRun, err = s.nodeRunForWorkflowCall(ctx, current, call, usedNodeRuns, index)
+			if err != nil {
+				return s.recordRunDispatchFailure(ctx, current, err)
+			}
+		}
+		current = nextRun
+		usedNodeRuns[selected.NodeRunID] = struct{}{}
+		updatedRun, err := s.dispatchWorkflowNodeWorkflowCall(ctx, definition, current, selected, call, index, redispatchSource)
+		if err != nil {
+			return updatedRun, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+	}
+	return &current, nil
+}
+
 func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptAgentCall, redispatchActiveCalls bool) bool {
 	usedNodeRuns := map[string]struct{}{}
 	for _, call := range calls {
@@ -168,6 +223,21 @@ func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScr
 		}
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
 		if redispatchActiveCalls && workflowNodeRunStartupRedispatchable(run.Events, selected) {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowChildCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptWorkflowCall, redispatchActiveCalls bool) bool {
+	usedNodeRuns := map[string]struct{}{}
+	for _, call := range calls {
+		selected, selectedTracked := workflowTrackedWorkflowCallNodeRun(run.NodeRuns, call.Key, usedNodeRuns)
+		if !selectedTracked {
+			return true
+		}
+		usedNodeRuns[selected.NodeRunID] = struct{}{}
+		if redispatchActiveCalls && workflowChildNodeRunStartupRedispatchable(run.Events, selected) {
 			return true
 		}
 	}
@@ -539,6 +609,9 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, runStatus, summary, errorMessage, &now, &now, event)
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_completed", *updatedRun)
+		if _, parentErr := s.recordWorkflowChildRunTerminal(ctx, *updatedRun); parentErr != nil && err == nil {
+			err = parentErr
+		}
 	}
 	return updatedRun, err
 }
@@ -610,6 +683,9 @@ func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.Workf
 	}
 	if failedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_failed", *failedRun)
+		if _, parentErr := s.recordWorkflowChildRunTerminal(ctx, *failedRun); parentErr != nil && err == nil {
+			err = parentErr
+		}
 	}
 	return failedRun, cause
 }
@@ -633,8 +709,91 @@ func (s *Service) recordRunDispatchFailure(ctx context.Context, run protocol.Wor
 	}
 	if failedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "room_dispatch_failed", *failedRun)
+		if _, parentErr := s.recordWorkflowChildRunTerminal(ctx, *failedRun); parentErr != nil && err == nil {
+			err = parentErr
+		}
 	}
 	return failedRun, cause
+}
+
+func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun protocol.WorkflowRun) (*protocol.WorkflowRun, error) {
+	parentRunID := workflowString(childRun.Input["parent_run_id"])
+	parentNodeRunID := workflowString(childRun.Input["parent_node_run_id"])
+	if parentRunID == "" || parentNodeRunID == "" {
+		return nil, nil
+	}
+	parentRun, err := s.repo.GetRun(ctx, childRun.OwnerUserID, parentRunID)
+	if err != nil || parentRun == nil {
+		return parentRun, err
+	}
+	if parentRun.Status == protocol.WorkflowRunStatusCancelled {
+		return parentRun, nil
+	}
+	parentNodeRun, ok := findWorkflowNodeRunByID(parentRun.NodeRuns, parentNodeRunID)
+	if !ok {
+		return parentRun, nil
+	}
+	if workflowNodeRunChildRunID(parentNodeRun) == childRun.RunID && workflowNodeRunStatusTerminal(parentNodeRun.Status) {
+		return parentRun, nil
+	}
+
+	now := s.nowFn()
+	nodeStatus, terminal := workflowNodeRunStatusFromChildRunStatus(childRun.Status)
+	if !terminal {
+		return parentRun, nil
+	}
+	call := workflowWorkflowCallFromParentNodeRun(parentNodeRun, childRun)
+	output := workflowChildRunNodeOutput(call, childRun)
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     parentRun.RunID,
+		NodeID:    parentNodeRun.NodeID,
+		EventType: "workflow_child_run_completed",
+		Message:   "Workflow child run completed.",
+		Payload: map[string]any{
+			"node_run_id":       parentNodeRun.NodeRunID,
+			"node_key":          parentNodeRun.NodeKey,
+			"call_key":          workflowNodeRunCallKey(parentNodeRun),
+			"child_workflow_id": childRun.WorkflowID,
+			"child_run_id":      childRun.RunID,
+			"child_status":      childRun.Status,
+		},
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateNodeRunResult(
+		ctx,
+		parentRun.OwnerUserID,
+		parentRun.RunID,
+		parentNodeRun.NodeRunID,
+		nodeStatus,
+		workflowChildRunNodeError(childRun),
+		output,
+		&now,
+		&now,
+		protocol.WorkflowRunStatusRunning,
+		nil,
+		event,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if updatedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, "workflow_child_run_completed", *updatedRun, parentNodeRun)
+		if workflowRunStatusAutoResumable(updatedRun.Status) {
+			resumedRun, resumeErr := s.resumeWorkflowRunUnlocked(ctx, parentRun.OwnerUserID, parentRun.RunID, workflowResumeOptions{
+				ResumeEvent: &workflowResumeEvent{
+					Source: "workflow_child_run_completed",
+				},
+			})
+			if resumeErr != nil {
+				return resumedRun, resumeErr
+			}
+			if resumedRun != nil {
+				updatedRun = resumedRun
+			}
+		}
+	}
+	return updatedRun, nil
 }
 
 func (s *Service) dispatchWorkflowNodeAgentCall(
@@ -667,7 +826,7 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		Content:              renderRoomNodeInstruction(definition, run, nodeRun, call, metadata),
 		TargetAgentIDs:       targetAgentIDs,
 		RoundID:              s.idFactory("workflow_round"),
-		ReqID:                nodeRun.NodeRunID,
+		ClientRequestID:      nodeRun.NodeRunID,
 		BroadcastUserMessage: true,
 		Internal:             true,
 		EventObserver:        s.observeRoomWorkflowEvent(run, nodeRun.NodeRunID),
@@ -720,6 +879,119 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 	return updatedRun, err
 }
 
+func (s *Service) dispatchWorkflowNodeWorkflowCall(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	nodeRun protocol.WorkflowNodeRun,
+	call workflowScriptWorkflowCall,
+	callIndex int,
+	redispatchSource string,
+) (*protocol.WorkflowRun, error) {
+	nodeRun = workflowNodeRunWithWorkflowCallInput(nodeRun, call)
+	persistedRun, err := s.repo.UpdateNodeRunInput(ctx, run.OwnerUserID, run.RunID, nodeRun.NodeRunID, nodeRun.Input)
+	if err != nil {
+		return nil, err
+	}
+	if persistedRun != nil {
+		run = *persistedRun
+		if persistedNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+			nodeRun = persistedNodeRun
+		}
+	}
+	childRun, childErr := s.createWorkflowChildRun(ctx, run, nodeRun, call)
+	if childRun == nil {
+		return s.recordWorkflowChildDispatchFailure(ctx, run, nodeRun, call, childErr)
+	}
+	nodeStatus, childTerminal := workflowNodeRunStatusFromChildRunStatus(childRun.Status)
+	if childTerminal {
+		currentRun, getErr := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if currentRun != nil {
+			if currentNodeRun, ok := findWorkflowNodeRunByID(currentRun.NodeRuns, nodeRun.NodeRunID); ok &&
+				workflowNodeRunChildRunID(currentNodeRun) == childRun.RunID &&
+				workflowNodeRunStatusTerminal(currentNodeRun.Status) {
+				return currentRun, nil
+			}
+		}
+	}
+
+	now := s.nowFn()
+	var finishedAt *time.Time
+	eventType := "workflow_child_run_started"
+	message := "Workflow child run started."
+	if childTerminal {
+		finishedAt = &now
+		eventType = "workflow_child_run_completed"
+		message = "Workflow child run completed."
+	}
+	output := workflowChildRunNodeOutput(call, *childRun)
+	payload := map[string]any{
+		"node_run_id":       nodeRun.NodeRunID,
+		"node_key":          nodeRun.NodeKey,
+		"call_key":          call.Key,
+		"call_index":        callIndex,
+		"label":             call.Label,
+		"checkpoint":        call.Checkpoint,
+		"workflow_id":       call.WorkflowID,
+		"name":              call.Name,
+		"child_workflow_id": childRun.WorkflowID,
+		"child_run_id":      childRun.RunID,
+		"child_status":      childRun.Status,
+	}
+	if redispatchSource != "" {
+		payload["redispatch_source"] = redispatchSource
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    nodeRun.NodeID,
+		EventType: eventType,
+		Message:   message,
+		Payload:   payload,
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.UpdateNodeRunResult(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		nodeRun.NodeRunID,
+		nodeStatus,
+		workflowChildRunNodeError(*childRun),
+		output,
+		&now,
+		finishedAt,
+		protocol.WorkflowRunStatusRunning,
+		nil,
+		event,
+	)
+	if updatedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, eventType, *updatedRun, nodeRun)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if childTerminal && updatedRun != nil && workflowRunStatusAutoResumable(updatedRun.Status) {
+		resumedRun, resumeErr := s.resumeWorkflowRunUnlocked(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+			ResumeEvent: &workflowResumeEvent{
+				Source: "workflow_child_run_completed",
+			},
+		})
+		if resumeErr != nil {
+			return resumedRun, resumeErr
+		}
+		if resumedRun != nil {
+			updatedRun = resumedRun
+		}
+	}
+	if childErr != nil && childTerminal {
+		childErr = nil
+	}
+	return updatedRun, childErr
+}
+
 func workflowNodeRunWithAgentCallInput(nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) protocol.WorkflowNodeRun {
 	input := cloneMap(nodeRun.Input)
 	if input == nil {
@@ -755,12 +1027,230 @@ func workflowNodeRunWithAgentCallInput(nodeRun protocol.WorkflowNodeRun, call wo
 	return nodeRun
 }
 
+func workflowNodeRunWithWorkflowCallInput(nodeRun protocol.WorkflowNodeRun, call workflowScriptWorkflowCall) protocol.WorkflowNodeRun {
+	nodeRun.Input = workflowNodeRunWorkflowCallInput(cloneMap(nodeRun.Input), call)
+	if nodeRun.ExecutorType == "" {
+		nodeRun.ExecutorType = protocol.WorkflowExecutorTypeWorkflow
+	}
+	if nodeRun.ExecutorRef == "" {
+		nodeRun.ExecutorRef = workflowChildCallExecutorRef(call)
+	}
+	return nodeRun
+}
+
+func workflowNodeRunWorkflowCallInput(input map[string]any, call workflowScriptWorkflowCall) map[string]any {
+	if input == nil {
+		input = map[string]any{}
+	}
+	workflowSetNodeRunInputString(input, "call_key", call.Key)
+	workflowSetNodeRunInputString(input, "workflow_call_key", call.Key)
+	workflowSetNodeRunInputString(input, "label", call.Label)
+	workflowSetNodeRunInputString(input, "checkpoint", call.Checkpoint)
+	workflowSetNodeRunInputString(input, "phase", call.Phase)
+	workflowSetNodeRunInputString(input, "workflow_name", call.Name)
+	workflowSetNodeRunInputString(input, "workflow_id", call.WorkflowID)
+	if call.Args != nil {
+		input["args"] = call.Args
+	}
+	if len(call.Metadata) > 0 {
+		metadata := make(map[string]any, len(call.Metadata))
+		for key, value := range call.Metadata {
+			key = strings.TrimSpace(key)
+			value = strings.TrimSpace(value)
+			if key == "" || value == "" {
+				continue
+			}
+			metadata[key] = value
+		}
+		if len(metadata) > 0 {
+			input["metadata"] = metadata
+		}
+	}
+	return input
+}
+
 func workflowSetNodeRunInputString(input map[string]any, key string, value string) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return
 	}
 	input[key] = value
+}
+
+func (s *Service) createWorkflowChildRun(
+	ctx context.Context,
+	parentRun protocol.WorkflowRun,
+	parentNodeRun protocol.WorkflowNodeRun,
+	call workflowScriptWorkflowCall,
+) (*protocol.WorkflowRun, error) {
+	request := protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    parentRun.OwnerUserID,
+		RoomID:         parentRun.RoomID,
+		ConversationID: parentRun.ConversationID,
+		SessionKey:     parentRun.SessionKey,
+		GoalID:         parentRun.GoalID,
+		GoalTaskID:     parentRun.GoalTaskID,
+		Input:          workflowChildRunInput(parentRun, parentNodeRun, call),
+	}
+	if workflowID := strings.TrimSpace(call.WorkflowID); workflowID != "" {
+		return s.CreateRun(ctx, workflowID, request)
+	}
+	if name := normalizeCommandName(call.Name); name != "" {
+		return s.CreateRunFromCommand(ctx, name, request)
+	}
+	return nil, newInvalidInputError("workflow child call 缺少 workflow_id 或 name")
+}
+
+func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protocol.WorkflowNodeRun, call workflowScriptWorkflowCall) map[string]any {
+	input := map[string]any{
+		"trigger":             "workflow_child",
+		"parent_workflow_id":  parentRun.WorkflowID,
+		"parent_run_id":       parentRun.RunID,
+		"parent_node_run_id":  parentNodeRun.NodeRunID,
+		"parent_node_key":     parentNodeRun.NodeKey,
+		"workflow_call_key":   call.Key,
+		"workflow_call_label": call.Label,
+		"checkpoint":          call.Checkpoint,
+		"phase":               call.Phase,
+		"args":                call.Args,
+	}
+	if call.WorkflowID != "" {
+		input["workflow_id"] = call.WorkflowID
+	}
+	if call.Name != "" {
+		input["command_name"] = normalizeCommandName(call.Name)
+	}
+	if len(call.Metadata) > 0 {
+		metadata := make(map[string]any, len(call.Metadata))
+		for key, value := range call.Metadata {
+			key = strings.TrimSpace(key)
+			value = strings.TrimSpace(value)
+			if key == "" || value == "" {
+				continue
+			}
+			metadata[key] = value
+		}
+		if len(metadata) > 0 {
+			input["metadata"] = metadata
+		}
+	}
+	return input
+}
+
+func workflowChildRunNodeOutput(call workflowScriptWorkflowCall, childRun protocol.WorkflowRun) map[string]any {
+	output := map[string]any{
+		"workflow_call_key": call.Key,
+		"child_run_id":      childRun.RunID,
+		"child_workflow_id": childRun.WorkflowID,
+		"status":            string(childRun.Status),
+	}
+	if call.WorkflowID != "" {
+		output["workflow_id"] = call.WorkflowID
+	}
+	if call.Name != "" {
+		output["workflow_name"] = normalizeCommandName(call.Name)
+	}
+	if childRun.Summary != "" {
+		output["summary"] = childRun.Summary
+	}
+	if childRun.Error != "" {
+		output["error"] = childRun.Error
+	}
+	return output
+}
+
+func workflowChildRunNodeError(childRun protocol.WorkflowRun) string {
+	if childRun.Status != protocol.WorkflowRunStatusFailed && childRun.Status != protocol.WorkflowRunStatusCancelled {
+		return ""
+	}
+	return workflowFirstNonEmpty(childRun.Error, childRun.Summary)
+}
+
+func workflowNodeRunStatusFromChildRunStatus(status protocol.WorkflowRunStatus) (protocol.WorkflowNodeRunStatus, bool) {
+	switch status {
+	case protocol.WorkflowRunStatusSucceeded:
+		return protocol.WorkflowNodeRunStatusSucceeded, true
+	case protocol.WorkflowRunStatusFailed:
+		return protocol.WorkflowNodeRunStatusFailed, true
+	case protocol.WorkflowRunStatusCancelled:
+		return protocol.WorkflowNodeRunStatusCancelled, true
+	default:
+		return protocol.WorkflowNodeRunStatusRunning, false
+	}
+}
+
+func workflowWorkflowCallFromParentNodeRun(nodeRun protocol.WorkflowNodeRun, childRun protocol.WorkflowRun) workflowScriptWorkflowCall {
+	return workflowScriptWorkflowCall{
+		Key:        workflowNodeRunCallKey(nodeRun),
+		Name:       workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_name"]), workflowString(childRun.Input["command_name"])),
+		WorkflowID: workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_id"]), childRun.WorkflowID),
+		Label:      workflowString(nodeRun.Input["label"]),
+		Checkpoint: workflowString(nodeRun.Input["checkpoint"]),
+		Phase:      workflowString(nodeRun.Input["phase"]),
+		Args:       nodeRun.Input["args"],
+	}
+}
+
+func (s *Service) recordWorkflowChildDispatchFailure(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	nodeRun protocol.WorkflowNodeRun,
+	call workflowScriptWorkflowCall,
+	cause error,
+) (*protocol.WorkflowRun, error) {
+	nodeRun = workflowNodeRunWithWorkflowCallInput(nodeRun, call)
+	persistedRun, err := s.repo.UpdateNodeRunInput(ctx, run.OwnerUserID, run.RunID, nodeRun.NodeRunID, nodeRun.Input)
+	if err != nil {
+		return nil, err
+	}
+	if persistedRun != nil {
+		run = *persistedRun
+		if persistedNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+			nodeRun = persistedNodeRun
+		}
+	}
+	now := s.nowFn()
+	message := "Workflow child run could not be started."
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		NodeID:    nodeRun.NodeID,
+		EventType: "workflow_child_dispatch_failed",
+		Message:   message,
+		Payload: map[string]any{
+			"node_run_id": nodeRun.NodeRunID,
+			"node_key":    nodeRun.NodeKey,
+			"call_key":    call.Key,
+			"workflow_id": call.WorkflowID,
+			"name":        call.Name,
+			"label":       call.Label,
+			"checkpoint":  call.Checkpoint,
+		},
+		CreatedAt: now,
+	}
+	failedRun, err := s.repo.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		nodeRun.NodeRunID,
+		protocol.WorkflowNodeRunStatusFailed,
+		message,
+		nil,
+		&now,
+		protocol.WorkflowRunStatusFailed,
+		&now,
+		event,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if failedRun != nil {
+		s.notifyWorkflowNodeRunChanged(ctx, "workflow_child_dispatch_failed", *failedRun, nodeRun)
+	}
+	return failedRun, cause
 }
 
 func (s *Service) recordNodeDispatchFailure(ctx context.Context, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall, cause error) (*protocol.WorkflowRun, error) {
@@ -1153,6 +1643,100 @@ func (s *Service) createDynamicNodeRunForAgentCall(
 	return createdNodeRun, *createdRun, nil
 }
 
+func (s *Service) nodeRunForWorkflowCall(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	call workflowScriptWorkflowCall,
+	used map[string]struct{},
+	callIndex int,
+) (protocol.WorkflowNodeRun, protocol.WorkflowRun, error) {
+	if nodeRunID := workflowScriptWorkflowMetadata(call, "node_run_id"); nodeRunID != "" {
+		nodeRun, ok := findAvailableWorkflowNodeRunByID(run.NodeRuns, nodeRunID, used)
+		if !ok || !workflowNodeRunUsesWorkflowExecutor(nodeRun) {
+			return protocol.WorkflowNodeRun{}, run, fmt.Errorf("workflow script referenced unavailable workflow node_run_id %q", nodeRunID)
+		}
+		return nodeRun, run, nil
+	}
+
+	preferredKey := normalizeSlug(workflowFirstNonEmpty(workflowScriptWorkflowMetadata(call, "node_key"), call.Label))
+	if preferredKey != "" {
+		if nodeRun, ok := findAvailableWorkflowNodeRunByKey(run.NodeRuns, preferredKey, used); ok {
+			if !workflowNodeRunUsesWorkflowExecutor(nodeRun) {
+				return protocol.WorkflowNodeRun{}, run, fmt.Errorf("workflow script referenced non-workflow node %q", preferredKey)
+			}
+			return nodeRun, run, nil
+		}
+		return s.createDynamicNodeRunForWorkflowCall(ctx, run, call, preferredKey, callIndex)
+	}
+
+	if nodeRun, ok := singleAvailableWorkflowExecutorNodeRun(run.NodeRuns, used); ok {
+		return nodeRun, run, nil
+	}
+	return s.createDynamicNodeRunForWorkflowCall(ctx, run, call, "", callIndex)
+}
+
+func (s *Service) createDynamicNodeRunForWorkflowCall(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	call workflowScriptWorkflowCall,
+	parentNodeKey string,
+	callIndex int,
+) (protocol.WorkflowNodeRun, protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	nodeKey := uniqueDynamicWorkflowChildNodeKey(run.NodeRuns, call, parentNodeKey, callIndex)
+	input := workflowNodeRunWorkflowCallInput(map[string]any{
+		"dynamic":    true,
+		"call_index": callIndex,
+		"run_input":  cloneMap(run.Input),
+	}, call)
+	if parentNodeKey != "" {
+		input["parent_node_key"] = parentNodeKey
+	}
+	nodeRun := protocol.WorkflowNodeRun{
+		NodeRunID:    s.idFactory("wfnr"),
+		RunID:        run.RunID,
+		NodeKey:      nodeKey,
+		Attempt:      1,
+		Status:       protocol.WorkflowNodeRunStatusPending,
+		ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+		ExecutorRef:  workflowChildCallExecutorRef(call),
+		SessionKey:   run.SessionKey,
+		Input:        input,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "dynamic_node_queued",
+		Message:   "Workflow script created a dynamic workflow node run.",
+		Payload: map[string]any{
+			"node_run_id":     nodeRun.NodeRunID,
+			"node_key":        nodeRun.NodeKey,
+			"call_key":        call.Key,
+			"workflow_id":     call.WorkflowID,
+			"name":            call.Name,
+			"parent_node_key": parentNodeKey,
+			"label":           call.Label,
+			"checkpoint":      call.Checkpoint,
+			"call_index":      callIndex,
+		},
+		CreatedAt: now,
+	}
+	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	if err != nil {
+		return protocol.WorkflowNodeRun{}, run, err
+	}
+	if createdRun == nil {
+		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound
+	}
+	createdNodeRun, ok := findWorkflowNodeRunByID(createdRun.NodeRuns, nodeRun.NodeRunID)
+	if !ok {
+		return protocol.WorkflowNodeRun{}, *createdRun, fmt.Errorf("dynamic workflow child node run not found after create: %s", nodeRun.NodeRunID)
+	}
+	return createdNodeRun, *createdRun, nil
+}
+
 func workflowNodeCallMetadata(definition protocol.WorkflowDefinition, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) map[string]string {
 	metadata := map[string]string{
 		"workflow_id": definition.WorkflowID,
@@ -1372,11 +1956,28 @@ func singleAvailableWorkflowNodeRun(nodeRuns []protocol.WorkflowNodeRun, used ma
 	return selected, count == 1
 }
 
+func singleAvailableWorkflowExecutorNodeRun(nodeRuns []protocol.WorkflowNodeRun, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
+	var selected protocol.WorkflowNodeRun
+	count := 0
+	for _, nodeRun := range nodeRuns {
+		if !workflowNodeRunDispatchable(nodeRun, used) || !workflowNodeRunUsesWorkflowExecutor(nodeRun) {
+			continue
+		}
+		selected = nodeRun
+		count++
+	}
+	return selected, count == 1
+}
+
 func workflowNodeRunDispatchable(nodeRun protocol.WorkflowNodeRun, used map[string]struct{}) bool {
 	if _, exists := used[nodeRun.NodeRunID]; exists {
 		return false
 	}
 	return nodeRun.Status == protocol.WorkflowNodeRunStatusPending && strings.TrimSpace(nodeRun.TaskID) == ""
+}
+
+func workflowNodeRunUsesWorkflowExecutor(nodeRun protocol.WorkflowNodeRun) bool {
+	return nodeRun.ExecutorType == protocol.WorkflowExecutorTypeWorkflow
 }
 
 func workflowTrackedAgentCallNodeRun(nodeRuns []protocol.WorkflowNodeRun, callKey string, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
@@ -1390,6 +1991,29 @@ func workflowTrackedAgentCallNodeRun(nodeRuns []protocol.WorkflowNodeRun, callKe
 			continue
 		}
 		if workflowNodeRunCallKey(nodeRun) != callKey {
+			continue
+		}
+		if strings.TrimSpace(selected.NodeRunID) == "" || workflowNodeRunNewer(nodeRun, selected) {
+			selected = nodeRun
+		}
+	}
+	if strings.TrimSpace(selected.NodeRunID) == "" {
+		return protocol.WorkflowNodeRun{}, false
+	}
+	return selected, true
+}
+
+func workflowTrackedWorkflowCallNodeRun(nodeRuns []protocol.WorkflowNodeRun, callKey string, used map[string]struct{}) (protocol.WorkflowNodeRun, bool) {
+	callKey = strings.TrimSpace(callKey)
+	if callKey == "" {
+		return protocol.WorkflowNodeRun{}, false
+	}
+	var selected protocol.WorkflowNodeRun
+	for _, nodeRun := range nodeRuns {
+		if _, exists := used[nodeRun.NodeRunID]; exists {
+			continue
+		}
+		if !workflowNodeRunUsesWorkflowExecutor(nodeRun) || workflowNodeRunCallKey(nodeRun) != callKey {
 			continue
 		}
 		if strings.TrimSpace(selected.NodeRunID) == "" || workflowNodeRunNewer(nodeRun, selected) {
@@ -1419,6 +2043,22 @@ func workflowNodeRunStartupRedispatchable(events []protocol.WorkflowEvent, nodeR
 	}
 }
 
+func workflowChildNodeRunStartupRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun) bool {
+	if workflowNodeRunChildRunID(nodeRun) != "" || workflowChildNodeRunHasRedispatch(events, nodeRun.NodeRunID) {
+		return false
+	}
+	if workflowChildNodeRunStartedCount(events, nodeRun.NodeRunID) > 1 {
+		return false
+	}
+	switch nodeRun.Status {
+	case protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 func workflowNodeRunHasRedispatch(events []protocol.WorkflowEvent, nodeRunID string) bool {
 	nodeRunID = strings.TrimSpace(nodeRunID)
 	if nodeRunID == "" {
@@ -1426,6 +2066,22 @@ func workflowNodeRunHasRedispatch(events []protocol.WorkflowEvent, nodeRunID str
 	}
 	for _, event := range events {
 		if event.EventType != "node_dispatch_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+			continue
+		}
+		if workflowString(event.Payload["redispatch_source"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowChildNodeRunHasRedispatch(events []protocol.WorkflowEvent, nodeRunID string) bool {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	if nodeRunID == "" {
+		return false
+	}
+	for _, event := range events {
+		if event.EventType != "workflow_child_run_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
 			continue
 		}
 		if workflowString(event.Payload["redispatch_source"]) != "" {
@@ -1450,6 +2106,33 @@ func workflowNodeDispatchStartedCount(events []protocol.WorkflowEvent, nodeRunID
 	return count
 }
 
+func workflowChildNodeRunStartedCount(events []protocol.WorkflowEvent, nodeRunID string) int {
+	nodeRunID = strings.TrimSpace(nodeRunID)
+	if nodeRunID == "" {
+		return 0
+	}
+	count := 0
+	for _, event := range events {
+		if event.EventType != "workflow_child_run_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+func workflowNodeRunChildRunID(nodeRun protocol.WorkflowNodeRun) string {
+	for _, source := range []map[string]any{nodeRun.Output, nodeRun.Input} {
+		if source == nil {
+			continue
+		}
+		if value := workflowString(source["child_run_id"]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID string) (protocol.WorkflowNodeRun, bool) {
 	nodeRunID = strings.TrimSpace(nodeRunID)
 	for _, nodeRun := range nodeRuns {
@@ -1460,10 +2143,47 @@ func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID stri
 	return protocol.WorkflowNodeRun{}, false
 }
 
+func workflowScriptWorkflowMetadata(call workflowScriptWorkflowCall, key string) string {
+	if call.Metadata == nil {
+		return ""
+	}
+	return strings.TrimSpace(call.Metadata[key])
+}
+
+func workflowChildCallExecutorRef(call workflowScriptWorkflowCall) string {
+	if workflowID := strings.TrimSpace(call.WorkflowID); workflowID != "" {
+		return workflowID
+	}
+	if name := normalizeCommandName(call.Name); name != "" {
+		return "/" + name
+	}
+	return ""
+}
+
 func uniqueDynamicWorkflowNodeKey(nodeRuns []protocol.WorkflowNodeRun, call workflowScriptAgentCall, parentNodeKey string, callIndex int) string {
 	base := normalizeSlug(workflowFirstNonEmpty(parentNodeKey, workflowScriptMetadata(call, "node_key"), call.Label, call.Checkpoint))
 	if base == "" {
 		base = "agent"
+	}
+	existing := make(map[string]struct{}, len(nodeRuns))
+	for _, nodeRun := range nodeRuns {
+		existing[normalizeSlug(nodeRun.NodeKey)] = struct{}{}
+	}
+	if _, exists := existing[base]; !exists {
+		return base
+	}
+	for suffix := callIndex + 1; ; suffix++ {
+		candidate := fmt.Sprintf("%s-%d", base, suffix+1)
+		if _, exists := existing[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
+func uniqueDynamicWorkflowChildNodeKey(nodeRuns []protocol.WorkflowNodeRun, call workflowScriptWorkflowCall, parentNodeKey string, callIndex int) string {
+	base := normalizeSlug(workflowFirstNonEmpty(parentNodeKey, workflowScriptWorkflowMetadata(call, "node_key"), call.Label, call.Name, call.WorkflowID, call.Checkpoint))
+	if base == "" {
+		base = "workflow"
 	}
 	existing := make(map[string]struct{}, len(nodeRuns))
 	for _, nodeRun := range nodeRuns {

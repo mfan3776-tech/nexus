@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -16,14 +17,26 @@ import (
 )
 
 type fakeRuntimeClient struct {
-	reconfigureCalls int
-	lastOptions      agentclient.Options
-	sentContents     []string
-	reconfigureErr   error
-	disconnectCalls  int
-	stoppedTasks     []string
-	stopTaskErr      error
-	messages         <-chan sdkprotocol.ReceivedMessage
+	reconfigureCalls   int
+	lastOptions        agentclient.Options
+	sentContents       []string
+	reconfigureErr     error
+	disconnectCalls    int
+	stoppedTasks       []string
+	taskMessages       []fakeTaskMessage
+	stopTaskErr        error
+	permissionModes    []sdkpermission.Mode
+	environmentUpdates []map[string]string
+	hookResponseAck    bool
+	messages           <-chan sdkprotocol.ReceivedMessage
+	receiveStarted     chan struct{}
+	receiveStopped     chan struct{}
+}
+
+type fakeTaskMessage struct {
+	TaskID  string
+	Message string
+	Summary string
 }
 
 func (c *fakeRuntimeClient) Connect(context.Context) error { return nil }
@@ -31,6 +44,12 @@ func (c *fakeRuntimeClient) Connect(context.Context) error { return nil }
 func (c *fakeRuntimeClient) Query(context.Context, string) error { return nil }
 
 func (c *fakeRuntimeClient) ReceiveMessages(ctx context.Context) <-chan sdkprotocol.ReceivedMessage {
+	if c.receiveStarted != nil {
+		select {
+		case c.receiveStarted <- struct{}{}:
+		default:
+		}
+	}
 	if c.messages == nil {
 		closed := make(chan sdkprotocol.ReceivedMessage)
 		close(closed)
@@ -39,6 +58,14 @@ func (c *fakeRuntimeClient) ReceiveMessages(ctx context.Context) <-chan sdkproto
 	out := make(chan sdkprotocol.ReceivedMessage)
 	go func() {
 		defer close(out)
+		defer func() {
+			if c.receiveStopped != nil {
+				select {
+				case c.receiveStopped <- struct{}{}:
+				default:
+				}
+			}
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -72,7 +99,15 @@ func (c *fakeRuntimeClient) StopTask(_ context.Context, taskID string) error {
 	return c.stopTaskErr
 }
 
-func (c *fakeRuntimeClient) SendTaskMessage(context.Context, string, string, string) error {
+func (c *fakeRuntimeClient) SendTaskMessage(_ context.Context, taskID string, message string, summary string) error {
+	c.taskMessages = append(c.taskMessages, fakeTaskMessage{TaskID: taskID, Message: message, Summary: summary})
+	return nil
+}
+
+func (c *fakeRuntimeClient) RemoveMessages(context.Context, []string) error { return nil }
+
+func (c *fakeRuntimeClient) SetPermissionMode(_ context.Context, mode sdkpermission.Mode) error {
+	c.permissionModes = append(c.permissionModes, mode)
 	return nil
 }
 
@@ -90,7 +125,25 @@ func (c *fakeRuntimeClient) Reconfigure(_ context.Context, options agentclient.O
 	return nil
 }
 
+func (c *fakeRuntimeClient) UpdateEnvironment(_ context.Context, environment map[string]string) error {
+	c.environmentUpdates = append(c.environmentUpdates, maps.Clone(environment))
+	return nil
+}
+
+func (c *fakeRuntimeClient) Supports(capability agentclient.Capability) bool {
+	return c.hookResponseAck && capability == agentclient.CapabilityHookResponseAck
+}
+
 func (c *fakeRuntimeClient) SessionID() string { return "" }
+
+func TestSDKClientAdapterWaitReturnsStreamError(t *testing.T) {
+	processErr := errors.New("process: command exited with error: exit status 2")
+	client := &sdkClientAdapter{streamErr: processErr}
+
+	if err := client.Wait(); !errors.Is(err, processErr) {
+		t.Fatalf("Wait() error = %v，期望返回 stream error", err)
+	}
+}
 
 type fakeSDKMCPServer struct {
 	tools []map[string]any
@@ -139,6 +192,54 @@ func (f *fakeRuntimeFactory) New(agentclient.Options) Client {
 	return f.client
 }
 
+func TestManagerSetPermissionModeForAgentUpdatesMatchingClients(t *testing.T) {
+	manager := NewManager()
+	matching := &fakeRuntimeClient{}
+	other := &fakeRuntimeClient{}
+	manager.sessions["agent:agent-a:conversation:1"] = &sessionState{Client: matching}
+	manager.sessions["agent:agent-b:conversation:1"] = &sessionState{Client: other}
+
+	if err := manager.SetPermissionModeForAgent(context.Background(), "agent-a", sdkpermission.ModePlan); err != nil {
+		t.Fatalf("SetPermissionModeForAgent() error = %v", err)
+	}
+	if len(matching.permissionModes) != 1 || matching.permissionModes[0] != sdkpermission.ModePlan {
+		t.Fatalf("matching permission modes = %#v，期望 [plan]", matching.permissionModes)
+	}
+	if len(other.permissionModes) != 0 {
+		t.Fatalf("other permission modes = %#v，期望空", other.permissionModes)
+	}
+}
+
+func TestManagerUpdateEnvironmentForAgentUpdatesMatchingNXSClients(t *testing.T) {
+	manager := NewManager()
+	matching := &fakeRuntimeClient{}
+	otherRuntime := &fakeRuntimeClient{}
+	otherAgent := &fakeRuntimeClient{}
+	manager.sessions["agent:agent-a:conversation:1"] = &sessionState{
+		Client:      matching,
+		RuntimeKind: agentclient.RuntimeNXS,
+	}
+	manager.sessions["agent:agent-a:conversation:2"] = &sessionState{
+		Client:      otherRuntime,
+		RuntimeKind: agentclient.RuntimeClaude,
+	}
+	manager.sessions["agent:agent-b:conversation:1"] = &sessionState{
+		Client:      otherAgent,
+		RuntimeKind: agentclient.RuntimeNXS,
+	}
+
+	environment := map[string]string{"NEXUS_WEBSEARCH_CONFIG": `{"enabled":false}`}
+	if err := manager.UpdateEnvironmentForAgent(context.Background(), "agent-a", environment); err != nil {
+		t.Fatalf("UpdateEnvironmentForAgent() error = %v", err)
+	}
+	if len(matching.environmentUpdates) != 1 || matching.environmentUpdates[0]["NEXUS_WEBSEARCH_CONFIG"] == "" {
+		t.Fatalf("matching environment updates = %#v", matching.environmentUpdates)
+	}
+	if len(otherRuntime.environmentUpdates) != 0 || len(otherAgent.environmentUpdates) != 0 {
+		t.Fatalf("non-matching clients were updated: runtime=%#v other=%#v", otherRuntime.environmentUpdates, otherAgent.environmentUpdates)
+	}
+}
+
 func TestManagerGetOrCreateReconfiguresExistingClient(t *testing.T) {
 	client := &fakeRuntimeClient{}
 	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: client})
@@ -173,6 +274,48 @@ func TestManagerGetOrCreateReconfiguresExistingClient(t *testing.T) {
 	}
 }
 
+func TestManagerGetOrCreateWithFactoryUsesRoomSlotFactory(t *testing.T) {
+	defaultClient := &fakeRuntimeClient{}
+	slotClient := &fakeRuntimeClient{}
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: defaultClient})
+	sessionKey := "agent:host:ws:group:conversation-1"
+
+	got, err := manager.GetOrCreateWithFactory(
+		context.Background(),
+		sessionKey,
+		agentclient.Options{Runtime: agentclient.RuntimeOptions{Kind: agentclient.RuntimeClaude}},
+		&fakeRuntimeFactory{client: slotClient},
+	)
+	if err != nil {
+		t.Fatalf("GetOrCreateWithFactory() error = %v", err)
+	}
+	if got != slotClient {
+		t.Fatalf("client = %#v, want Room slot factory client", got)
+	}
+	if kind := manager.RuntimeKind(sessionKey); kind != agentclient.RuntimeClaude {
+		t.Fatalf("RuntimeKind() = %q, want claude", kind)
+	}
+	manager.MarkSubagentHistory(sessionKey)
+	if !manager.HasSubagentHistory(sessionKey) {
+		t.Fatal("Room slot 的 subagent history 标记未保留")
+	}
+}
+
+func TestManagerKeepsUnknownRuntimeKindConservative(t *testing.T) {
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: &fakeRuntimeClient{}})
+	sessionKey := "agent:host:ws:dm:unknown-runtime"
+	if _, err := manager.GetOrCreate(
+		context.Background(),
+		sessionKey,
+		agentclient.Options{Runtime: agentclient.RuntimeOptions{Kind: agentclient.RuntimeKind("custom")}},
+	); err != nil {
+		t.Fatalf("GetOrCreate() error = %v", err)
+	}
+	if kind := manager.RuntimeKind(sessionKey); kind != "" {
+		t.Fatalf("unknown RuntimeKind() = %q, want empty conservative kind", kind)
+	}
+}
+
 func TestManagerStopTaskForwardsToRuntimeClient(t *testing.T) {
 	client := &fakeRuntimeClient{}
 	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: client})
@@ -186,6 +329,36 @@ func TestManagerStopTaskForwardsToRuntimeClient(t *testing.T) {
 	}
 	if len(client.stoppedTasks) != 1 || client.stoppedTasks[0] != "task-1" {
 		t.Fatalf("stoppedTasks = %+v, want task-1", client.stoppedTasks)
+	}
+}
+
+func TestManagerTaskControlsRefreshIdleDeadline(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	client := &fakeRuntimeClient{}
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: client})
+	manager.now = func() time.Time { return now }
+	sessionKey := "agent:nexus:ws:dm:task-control-touch"
+	if _, err := manager.GetOrCreate(context.Background(), sessionKey, agentclient.Options{}); err != nil {
+		t.Fatalf("创建 runtime client 失败: %v", err)
+	}
+
+	now = now.Add(5 * time.Minute)
+	if err := manager.StopTask(context.Background(), sessionKey, "task-1"); err != nil {
+		t.Fatalf("StopTask() error = %v", err)
+	}
+	if got := manager.sessions[sessionKey].LastUsedAt; !got.Equal(now) {
+		t.Fatalf("StopTask LastUsedAt = %s, want %s", got, now)
+	}
+
+	now = now.Add(3 * time.Minute)
+	if err := manager.SendTaskMessage(context.Background(), sessionKey, "task-1", "继续", "继续"); err != nil {
+		t.Fatalf("SendTaskMessage() error = %v", err)
+	}
+	if got := manager.sessions[sessionKey].LastUsedAt; !got.Equal(now) {
+		t.Fatalf("SendTaskMessage LastUsedAt = %s, want %s", got, now)
+	}
+	if len(client.taskMessages) != 1 || client.taskMessages[0].TaskID != "task-1" {
+		t.Fatalf("taskMessages = %+v, want task-1", client.taskMessages)
 	}
 }
 
@@ -548,6 +721,7 @@ func TestIsRuntimeTransportClosedError(t *testing.T) {
 		errors.New("write payload failed: file already closed"),
 		errors.New("broken pipe"),
 		errors.New("Error in hook callback hook_1: Stream closed"),
+		errors.New("client: send control response failed: process: stdin unavailable"),
 	}
 	for _, err := range cases {
 		if !IsRuntimeTransportClosedError(err) {
@@ -766,6 +940,75 @@ func TestManagerGuidanceHookInjectsContextualAdditionalContext(t *testing.T) {
 	}
 }
 
+func TestManagerContextualGuidanceRunsConsumedCallbackOnlyAtPostToolUse(t *testing.T) {
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: &fakeRuntimeClient{}})
+	sessionKey := "agent:nexus:ws:group:goal-retarget"
+	if _, err := manager.GetOrCreate(context.Background(), sessionKey, agentclient.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	manager.StartRound(sessionKey, "round-recipient", func() {})
+	consumed := false
+	if _, err := manager.QueueContextualGuidanceInputOnConsumed(
+		context.Background(),
+		sessionKey,
+		"goal-event-retarget",
+		"goal",
+		"The objective changed.",
+		func() { consumed = true },
+	); err != nil {
+		t.Fatal(err)
+	}
+	if consumed {
+		t.Fatal("callback ran while guidance was only queued")
+	}
+
+	options := manager.WithGuidanceHook(agentclient.Options{}, sessionKey)
+	output, err := options.Hooks.Matchers[sdkhook.EventPostToolUse][0].Hooks[0](
+		context.Background(),
+		sdkhook.Input{EventName: sdkhook.EventPostToolUse},
+		"tool-before-retarget",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.SpecificOutput == nil || !strings.Contains(output.SpecificOutput.AdditionalContext, "The objective changed.") {
+		t.Fatalf("output = %#v, want retarget context", output)
+	}
+	if !consumed {
+		t.Fatal("callback did not run when PostToolUse consumed guidance")
+	}
+}
+
+func TestManagerContextualGuidanceWaitsForRuntimeAppliedAck(t *testing.T) {
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: &fakeRuntimeClient{hookResponseAck: true}})
+	sessionKey := "agent:nexus:ws:group:goal-retarget-ack"
+	if _, err := manager.GetOrCreate(context.Background(), sessionKey, agentclient.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	manager.StartRound(sessionKey, "round-recipient", func() {})
+	consumed := false
+	if _, err := manager.QueueContextualGuidanceInputOnConsumed(
+		context.Background(), sessionKey, "goal-event-retarget", "goal", "The objective changed.", func() { consumed = true },
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	options := manager.WithGuidanceHook(agentclient.Options{}, sessionKey)
+	output, err := options.Hooks.Matchers[sdkhook.EventPostToolUse][0].Hooks[0](
+		context.Background(), sdkhook.Input{EventName: sdkhook.EventPostToolUse}, "tool-before-retarget",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if consumed || output.OnApplied == nil {
+		t.Fatalf("consumed=%v OnApplied=%v, want callback deferred until applied ACK", consumed, output.OnApplied != nil)
+	}
+	output.OnApplied(sdkhook.AppliedAck{RequestID: "hook-request-1"})
+	if !consumed {
+		t.Fatal("callback did not run after runtime applied ACK")
+	}
+}
+
 func TestManagerCloseIdleSessionsClosesOnlyIdleClients(t *testing.T) {
 	now := time.Date(2026, 6, 2, 15, 0, 0, 0, time.UTC)
 	idleClient := &fakeRuntimeClient{}
@@ -816,6 +1059,40 @@ func TestManagerCloseIdleSessionsClosesOnlyIdleClients(t *testing.T) {
 	}
 	if got := manager.GetRunningRoundIDs(activeKey); len(got) != 1 || got[0] != "round-active" {
 		t.Fatalf("active round 不应被清理: %+v", got)
+	}
+}
+
+func TestManagerCloseIdleSessionsCancelsSubagentMessageDrain(t *testing.T) {
+	now := time.Date(2026, 7, 10, 15, 0, 0, 0, time.UTC)
+	messages := make(chan sdkprotocol.ReceivedMessage)
+	client := &fakeRuntimeClient{
+		messages:       messages,
+		receiveStarted: make(chan struct{}, 1),
+		receiveStopped: make(chan struct{}, 1),
+	}
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: client})
+	manager.now = func() time.Time { return now }
+	sessionKey := "agent:nexus:ws:dm:idle-subagent-drain"
+	if _, err := manager.GetOrCreate(context.Background(), sessionKey, agentclient.Options{}); err != nil {
+		t.Fatalf("创建 runtime client 失败: %v", err)
+	}
+	manager.MarkSubagentHistory(sessionKey)
+	manager.StartIdleMessageDrain(sessionKey, func(context.Context, sdkprotocol.ReceivedMessage) bool { return true })
+	select {
+	case <-client.receiveStarted:
+	case <-time.After(time.Second):
+		t.Fatal("idle message drain 未启动")
+	}
+
+	now = now.Add(11 * time.Minute)
+	closed, err := manager.CloseIdleSessions(context.Background(), 10*time.Minute)
+	if err != nil || closed != 1 {
+		t.Fatalf("CloseIdleSessions() closed=%d err=%v", closed, err)
+	}
+	select {
+	case <-client.receiveStopped:
+	case <-time.After(time.Second):
+		t.Fatal("idle reaper 未取消 subagent message drain")
 	}
 }
 

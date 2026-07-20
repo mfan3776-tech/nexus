@@ -1,40 +1,23 @@
 /**
- * =====================================================
- * @File   : group-thread-state.ts
- * @Date   : 2026-04-07 17:55
- * @Author : leemysw
- * 2026-04-07 17:55   Create
- * =====================================================
+ * INPUT: Room root、Agent 与可选 agent_round_id。
+ * OUTPUT: 精确到一次 Agent 执行轮的 Thread 选择态与开关协议。
+ * POS: Room Thread 控制上下文的身份契约。
  */
-
 import { createContext, useContext } from "react";
 
-import { Message } from "@/types/conversation/message";
-import { PendingPermission, PermissionDecisionPayload } from "@/types/conversation/permission";
-
-interface ThreadTarget {
+export interface ThreadTarget {
   roundId: string;
   agentId: string;
+  agentRoundId: string | null;
 }
 
-/** Thread 面板展示数据，由消费侧从 room-thread-live store 派生（见 use-room-thread-panel-data）。 */
-export interface ThreadPanelData {
-  messages: Message[];
-  agentName: string | null;
-  agentAvatar: string | null;
-  userAvatar?: string | null;
-  isLoading: boolean;
-  pendingPermissions: PendingPermission[];
-  onPermissionResponse?: (payload: PermissionDecisionPayload) => boolean;
-  canRespondToPermissions?: boolean;
-  permissionReadOnlyReason?: string;
-  onStopMessage?: (msgId: string) => void;
-  onOpenWorkspaceFile?: (path: string) => void;
-}
-
-interface ThreadControlState {
+export interface ThreadControlState {
   activeThread: ThreadTarget | null;
-  openThread: (roundId: string, agentId: string) => void;
+  openThread: (
+    roundId: string,
+    agentId: string,
+    agentRoundId?: string | null,
+  ) => void;
   closeThread: () => void;
 }
 
@@ -47,8 +30,3 @@ export function useGroupThread(): ThreadControlState {
   }
   return context;
 }
-
-export type {
-  ThreadControlState,
-  ThreadTarget,
-};

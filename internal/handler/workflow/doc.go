@@ -1,0 +1,9 @@
+// Package workflow exposes authenticated HTTP handlers for Workflow definitions and runs.
+//
+// L2 | 父级: internal/handler（L1 见 AGENTS.md）
+//
+// 成员清单：
+//   - handlers.go：Workflow 定义、命令、运行、恢复、暂停、取消与节点重试端点。
+//
+// [PROTOCOL]: 变更时更新此头部，然后检查父级入口 doc.go（L2）
+package workflow

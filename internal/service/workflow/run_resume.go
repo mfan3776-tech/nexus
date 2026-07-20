@@ -106,7 +106,10 @@ func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, run
 	}
 	s.resumeMu.Lock()
 	defer s.resumeMu.Unlock()
+	return s.resumeWorkflowRunUnlocked(ctx, ownerUserID, runID, options)
+}
 
+func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID string, runID string, options workflowResumeOptions) (*protocol.WorkflowRun, error) {
 	run, err := s.repo.GetRun(ctx, strings.TrimSpace(ownerUserID), strings.TrimSpace(runID))
 	if err != nil {
 		return nil, err
