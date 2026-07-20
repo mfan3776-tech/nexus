@@ -164,13 +164,15 @@ type WorkflowArtifact struct {
 
 // WorkflowCommand 表示 slash command 可发现入口。
 type WorkflowCommand struct {
-	CommandName string `json:"command_name"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	WhenToUse   string `json:"when_to_use,omitempty"`
-	Source      string `json:"source"`
-	WorkflowID  string `json:"workflow_id,omitempty"`
-	Enabled     bool   `json:"enabled"`
+	CommandName                  string `json:"command_name"`
+	Title                        string `json:"title"`
+	Description                  string `json:"description,omitempty"`
+	WhenToUse                    string `json:"when_to_use,omitempty"`
+	ArgumentHint                 string `json:"argument_hint,omitempty"`
+	RequiresCommandOrchestration bool   `json:"requires_command_orchestration,omitempty"`
+	Source                       string `json:"source"`
+	WorkflowID                   string `json:"workflow_id,omitempty"`
+	Enabled                      bool   `json:"enabled"`
 }
 
 // WorkflowChangeEvent 表示 workflow 变更广播的轻量 payload。

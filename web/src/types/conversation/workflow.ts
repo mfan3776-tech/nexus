@@ -118,6 +118,8 @@ export interface WorkflowCommand {
   title: string;
   description?: string;
   when_to_use?: string;
+  argument_hint?: string;
+  requires_command_orchestration?: boolean;
   source: string;
   workflow_id?: string;
   enabled: boolean;

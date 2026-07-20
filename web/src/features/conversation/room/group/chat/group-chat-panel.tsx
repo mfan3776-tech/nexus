@@ -143,12 +143,18 @@ export function GroupChatPanel({
       const commandList = await listWorkflowCommandsApi({ room_id: roomId });
       setWorkflowSlashCommands(commandList.items
         .filter((item) => item.enabled)
-        .map((item) => ({
-          commandName: item.command_name,
-          title: item.title,
-          description: item.when_to_use || item.description,
-          source: item.source,
-        })));
+        .map((item) => {
+          const description = item.when_to_use || item.description;
+          const argumentHint = item.argument_hint?.trim();
+          return {
+            commandName: item.command_name,
+            title: item.title,
+            description: argumentHint
+              ? (description ? `${description} (${argumentHint})` : argumentHint)
+              : description,
+            source: item.source,
+          };
+        }));
     } catch (error) {
       console.error("Failed to load workflow slash commands:", error);
       setWorkflowSlashCommands([]);

@@ -459,10 +459,14 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 	commandName := normalizeCommandName(definition.CommandName)
 	title := definition.Title
 	description := workflowCommandDescription(definition)
+	argumentHint := ""
+	requiresCommandOrchestration := false
 	if alias.CommandName != "" {
 		commandName = normalizeCommandName(alias.CommandName)
 		title = alias.CommandName
 		description = workflowFirstNonEmpty(alias.Description, description)
+		argumentHint = alias.ArgumentHint
+		requiresCommandOrchestration = workflowCommandAliasRequiresOrchestration(alias)
 	}
 	if commandName == "" {
 		return items
@@ -472,13 +476,15 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 	}
 	seen[commandName] = struct{}{}
 	return append(items, protocol.WorkflowCommand{
-		CommandName: commandName,
-		Title:       title,
-		Description: description,
-		WhenToUse:   workflowString(definition.Metadata["when_to_use"]),
-		Source:      "workflow",
-		WorkflowID:  definition.WorkflowID,
-		Enabled:     definition.CommandEnabled,
+		CommandName:                  commandName,
+		Title:                        title,
+		Description:                  description,
+		WhenToUse:                    workflowString(definition.Metadata["when_to_use"]),
+		ArgumentHint:                 argumentHint,
+		RequiresCommandOrchestration: requiresCommandOrchestration,
+		Source:                       "workflow",
+		WorkflowID:                   definition.WorkflowID,
+		Enabled:                      definition.CommandEnabled,
 	})
 }
 

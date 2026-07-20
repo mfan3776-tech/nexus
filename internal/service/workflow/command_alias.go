@@ -70,13 +70,23 @@ func workflowCommandAliasNeedsOrchestration(input map[string]any, alias workflow
 	if alias.CommandName == "" || alias.CommandBody == "" {
 		return false
 	}
-	if len(alias.ArgsTemplate) > 0 {
+	if !workflowCommandAliasRequiresOrchestration(alias) {
 		return false
 	}
 	if _, ok := input["args"].(map[string]any); ok {
 		return false
 	}
 	if _, ok := input["args"].([]any); ok {
+		return false
+	}
+	return true
+}
+
+func workflowCommandAliasRequiresOrchestration(alias workflowCommandAlias) bool {
+	if alias.CommandName == "" || alias.CommandBody == "" {
+		return false
+	}
+	if len(alias.ArgsTemplate) > 0 {
 		return false
 	}
 	return len(workflowCommandWorkflowBlocks(alias.CommandBody)) > 0

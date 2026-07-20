@@ -3360,6 +3360,10 @@ Workflow({
 	if pluginAliasCommand.WhenToUse != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
 		t.Fatalf("plugin workflow command when_to_use = %q", pluginAliasCommand.WhenToUse)
 	}
+	if pluginAliasCommand.ArgumentHint != "<system-dir> [--show-secrets] | --portfolio <parent-dir>" ||
+		!pluginAliasCommand.RequiresCommandOrchestration {
+		t.Fatalf("plugin workflow command launch hints = %+v", pluginAliasCommand)
+	}
 	var primaryPluginCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
 		if item.CommandName == "modernize-portfolio-assess" {
@@ -3369,6 +3373,9 @@ Workflow({
 	}
 	if primaryPluginCommand.WorkflowID != pluginAliasCommand.WorkflowID || primaryPluginCommand.Description != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
 		t.Fatalf("primary plugin workflow command = %+v", primaryPluginCommand)
+	}
+	if primaryPluginCommand.ArgumentHint != "" || primaryPluginCommand.RequiresCommandOrchestration {
+		t.Fatalf("primary plugin workflow command launch hints = %+v", primaryPluginCommand)
 	}
 	pluginDefinition, err := service.GetDefinition(ctx, "owner-1", pluginAliasCommand.WorkflowID)
 	if err != nil {
@@ -3488,6 +3495,10 @@ Workflow({
 		aliasCommand.Description != "Security vulnerability scan with a reviewable remediation patch" ||
 		aliasCommand.WhenToUse != "Invoked by /modernize-harden when the Workflow tool is available." {
 		t.Fatalf("alias command = %+v in %+v", aliasCommand, commands.Items)
+	}
+	if aliasCommand.ArgumentHint != "<system-dir> [--show-secrets]" ||
+		aliasCommand.RequiresCommandOrchestration {
+		t.Fatalf("alias command launch hints = %+v", aliasCommand)
 	}
 
 	run, err := service.CreateRunFromCommand(ctx, "modernize-harden", protocol.CreateWorkflowRunRequest{

@@ -358,6 +358,12 @@ func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 		if strings.TrimSpace(item.WhenToUse) != "" {
 			output["when_to_use"] = item.WhenToUse
 		}
+		if strings.TrimSpace(item.ArgumentHint) != "" {
+			output["argument_hint"] = item.ArgumentHint
+		}
+		if item.RequiresCommandOrchestration {
+			output["requires_command_orchestration"] = true
+		}
 		result = append(result, output)
 	}
 	return result
