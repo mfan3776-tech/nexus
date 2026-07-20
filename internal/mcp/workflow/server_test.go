@@ -12,10 +12,11 @@ import (
 )
 
 type stubWorkflowMCPService struct {
-	commands protocol.WorkflowCommandList
-	runs     protocol.WorkflowRunList
-	run      *protocol.WorkflowRun
-	runsByID map[string]*protocol.WorkflowRun
+	commands   protocol.WorkflowCommandList
+	definition *protocol.WorkflowDefinition
+	runs       protocol.WorkflowRunList
+	run        *protocol.WorkflowRun
+	runsByID   map[string]*protocol.WorkflowRun
 
 	listOwnerUserID string
 	listRoomID      string
@@ -31,6 +32,9 @@ type stubWorkflowMCPService struct {
 
 	getOwnerUserID string
 	getRunID       string
+
+	getDefinitionOwnerUserID string
+	getDefinitionWorkflowID  string
 
 	pauseRunID   string
 	pauseRequest protocol.PauseWorkflowRunRequest
@@ -51,6 +55,27 @@ func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID s
 	s.listRoomID = roomID
 	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
 	return s.commands, nil
+}
+
+func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error) {
+	s.getDefinitionOwnerUserID = ownerUserID
+	s.getDefinitionWorkflowID = workflowID
+	if s.definition != nil {
+		return s.definition, nil
+	}
+	return &protocol.WorkflowDefinition{
+		WorkflowID:     workflowID,
+		OwnerUserID:    ownerUserID,
+		Scope:          "room",
+		RoomID:         "room-1",
+		Name:           "launch-flow",
+		Title:          "Launch",
+		Description:    "Launch workflow",
+		CommandName:    "launch-flow",
+		CommandEnabled: true,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         "return await agent(\"launch\")",
+	}, nil
 }
 
 func (s *stubWorkflowMCPService) ListRoomRuns(_ context.Context, ownerUserID string, roomID string, conversationID string, limit int) (protocol.WorkflowRunList, error) {
@@ -233,8 +258,8 @@ func (s *stubWorkflowMCPService) RetryNodeRun(_ context.Context, runID string, n
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 8 {
-		t.Fatalf("tools count = %d, want 8", len(tools))
+	if len(tools) != 9 {
+		t.Fatalf("tools count = %d, want 9", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -251,6 +276,162 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 		if _, ok := tool["inputSchema"].(map[string]any); !ok {
 			t.Fatalf("%s missing inputSchema", name)
 		}
+	}
+}
+
+func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
+	svc := &stubWorkflowMCPService{
+		commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+			{
+				CommandName:      "launch-flow",
+				Title:            "Launch",
+				Description:      "Run launch",
+				WhenToUse:        "Use when launching a coordinated Room workflow.",
+				DefinitionSource: "file",
+				FilePath:         "/workspace/.claude/workflows/launch-flow.js",
+				Phases: []protocol.WorkflowCommandPhase{
+					{Title: "Plan", Detail: "Shape the launch plan"},
+				},
+				Source:     "workflow",
+				WorkflowID: "wf-1",
+				Enabled:    true,
+			},
+			{CommandName: "draft-flow", Source: "workflow", WorkflowID: "wf-draft", Enabled: false},
+		}},
+		definition: &protocol.WorkflowDefinition{
+			WorkflowID:     "wf-1",
+			OwnerUserID:    "user-1",
+			Scope:          "room",
+			RoomID:         "room-1",
+			Name:           "launch-flow",
+			Title:          "Launch",
+			Description:    "Run launch",
+			CommandName:    "launch-flow",
+			CommandEnabled: true,
+			Status:         protocol.WorkflowDefinitionStatusActive,
+			Script:         "export const meta = { name: 'launch-flow' }\nreturn await agent('launch')",
+			Nodes: []protocol.WorkflowNode{
+				{NodeID: "node-1", NodeKey: "plan", Title: "Plan", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+			},
+			Metadata: map[string]any{
+				"source":    "file",
+				"file_path": "/workspace/.claude/workflows/launch-flow.js",
+				"phases": []any{
+					map[string]any{"title": "Plan", "detail": "Shape the launch plan"},
+				},
+				"command_aliases": []any{
+					map[string]any{
+						"command_name":      "launch",
+						"command_file_path": "/workspace/.claude/commands/launch.md",
+						"argument_hint":     "<topic>",
+						"command_body":      "Workflow({ scriptPath: 'launch-flow.js' })",
+					},
+				},
+			},
+		},
+	}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_definition", map[string]any{
+		"workflow_id": "wf-1",
+	})
+	if isError {
+		t.Fatalf("get_workflow_definition 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.listOwnerUserID != "user-1" || svc.listRoomID != "room-1" ||
+		svc.getDefinitionOwnerUserID != "user-1" || svc.getDefinitionWorkflowID != "wf-1" {
+		t.Fatalf("scope 未注入: list=%s/%s get=%s/%s", svc.listOwnerUserID, svc.listRoomID, svc.getDefinitionOwnerUserID, svc.getDefinitionWorkflowID)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	definition := payload["definition"].(map[string]any)
+	if definition["workflow_id"] != "wf-1" ||
+		definition["script"] != "export const meta = { name: 'launch-flow' }\nreturn await agent('launch')" ||
+		definition["script_available"] != true {
+		t.Fatalf("definition output = %+v", definition)
+	}
+	nodes := definition["nodes"].([]any)
+	if len(nodes) != 1 || nodes[0].(map[string]any)["node_key"] != "plan" {
+		t.Fatalf("definition nodes = %+v", definition["nodes"])
+	}
+	metadata := definition["metadata"].(map[string]any)
+	aliases := metadata["command_aliases"].([]any)
+	firstAlias := aliases[0].(map[string]any)
+	if firstAlias["command_file_path"] != "/workspace/.claude/commands/launch.md" {
+		t.Fatalf("definition command aliases = %+v", aliases)
+	}
+	if _, exists := firstAlias["command_body"]; exists {
+		t.Fatalf("command_body should be hidden by default: %+v", firstAlias)
+	}
+	matched := payload["matched_command"].(map[string]any)
+	if matched["name"] != "launch-flow" || matched["workflow_id"] != "wf-1" {
+		t.Fatalf("matched command = %+v", matched)
+	}
+}
+
+func TestGetWorkflowDefinitionCanOmitScriptAndIncludeCommandBody(t *testing.T) {
+	svc := &stubWorkflowMCPService{
+		commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+			{CommandName: "launch-flow", Source: "workflow", WorkflowID: "wf-1", Enabled: true},
+		}},
+		definition: &protocol.WorkflowDefinition{
+			WorkflowID: "wf-1",
+			Name:       "launch-flow",
+			Title:      "Launch",
+			Status:     protocol.WorkflowDefinitionStatusActive,
+			Script:     "return await agent('launch')",
+			Metadata: map[string]any{
+				"command_aliases": []map[string]any{
+					{
+						"command_name": "launch",
+						"command_body": "Workflow({ name: 'launch-flow' })",
+					},
+				},
+			},
+		},
+	}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_definition", map[string]any{
+		"name":                 "/launch-flow",
+		"include_script":       false,
+		"include_command_body": true,
+	})
+	if isError {
+		t.Fatalf("get_workflow_definition 不应失败: %s", extractWorkflowText(t, result))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	definition := payload["definition"].(map[string]any)
+	if _, exists := definition["script"]; exists {
+		t.Fatalf("script should be omitted: %+v", definition)
+	}
+	if definition["script_available"] != true || definition["script_size_bytes"] == nil {
+		t.Fatalf("script availability lost: %+v", definition)
+	}
+	metadata := definition["metadata"].(map[string]any)
+	aliases := metadata["command_aliases"].([]any)
+	firstAlias := aliases[0].(map[string]any)
+	if firstAlias["command_body"] != "Workflow({ name: 'launch-flow' })" {
+		t.Fatalf("command_body should be included: %+v", firstAlias)
+	}
+}
+
+func TestGetWorkflowDefinitionRequiresVisibleWorkflowCommand(t *testing.T) {
+	svc := &stubWorkflowMCPService{
+		commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+			{CommandName: "hidden-flow", Source: "workflow", WorkflowID: "wf-hidden", Enabled: false},
+			{CommandName: "other-flow", Source: "workflow", WorkflowID: "wf-other", Enabled: true},
+		}},
+	}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_definition", map[string]any{
+		"workflow_id": "wf-hidden",
+	})
+	if !isError {
+		t.Fatalf("get_workflow_definition 应拒绝不可见 workflow: %s", extractWorkflowText(t, result))
+	}
+	if svc.getDefinitionWorkflowID != "" {
+		t.Fatalf("不可见 workflow 不应读取 definition: %s", svc.getDefinitionWorkflowID)
 	}
 }
 

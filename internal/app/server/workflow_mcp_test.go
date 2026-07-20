@@ -16,6 +16,10 @@ func (stubWorkflowMCPAppService) ListCommands(context.Context, string, string) (
 	return protocol.WorkflowCommandList{}, nil
 }
 
+func (stubWorkflowMCPAppService) GetDefinition(context.Context, string, string) (*protocol.WorkflowDefinition, error) {
+	return &protocol.WorkflowDefinition{}, nil
+}
+
 func (stubWorkflowMCPAppService) ListRoomRuns(context.Context, string, string, string, int) (protocol.WorkflowRunList, error) {
 	return protocol.WorkflowRunList{}, nil
 }

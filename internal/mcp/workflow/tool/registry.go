@@ -11,6 +11,7 @@ import (
 func BuildAll(svc contract.Service, sctx contract.ServerContext) []sdktool.Tool {
 	return []sdktool.Tool{
 		listWorkflows(svc, sctx),
+		getWorkflowDefinition(svc, sctx),
 		startWorkflow(svc, sctx),
 		listWorkflowRuns(svc, sctx),
 		getWorkflowRun(svc, sctx),

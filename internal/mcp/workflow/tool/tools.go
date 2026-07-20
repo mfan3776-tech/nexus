@@ -47,6 +47,47 @@ func listWorkflows(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	}
 }
 
+func getWorkflowDefinition(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
+	return sdktool.Tool{
+		Name:        "get_workflow_definition",
+		Description: "Inspect one reusable workflow definition before starting it. Use after list_workflows when you need the JS script, phases, DAG nodes, or slash-command alias details to decide whether and how to run it.",
+		SearchHint:  "workflow definition script phases DAG nodes slash command alias args template inspect before start_workflow",
+		AlwaysLoad:  true,
+		InputSchema: getWorkflowDefinitionSchema(),
+		Annotations: &sdktool.ToolAnnotations{
+			ReadOnlyHint: true,
+			ReadOnly:     true,
+		},
+		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
+			if svc == nil {
+				return errorResult(errWorkflowServiceMissing), nil
+			}
+			ownerUserID, _, _, err := requireWorkflowScope(sctx)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			command, err := visibleWorkflowCommand(ctx, svc, sctx, args)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			definition, err := svc.GetDefinition(scopedToolContext(ctx, sctx), ownerUserID, command.WorkflowID)
+			if err != nil {
+				return errorResult(err), nil
+			}
+			return jsonResult(map[string]any{
+				"domain":          "workflow",
+				"action":          "get_workflow_definition",
+				"matched_command": workflowCommandOutput(command),
+				"definition": workflowDefinitionOutput(
+					definition,
+					boolArg(args, "include_script", true),
+					boolArg(args, "include_command_body", false),
+				),
+			}), nil
+		},
+	}
+}
+
 func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
 	return sdktool.Tool{
 		Name: "start_workflow",
@@ -370,39 +411,157 @@ func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 		if item.Source != "workflow" || !item.Enabled {
 			continue
 		}
-		output := map[string]any{
-			"name":        item.CommandName,
-			"title":       item.Title,
-			"description": item.Description,
-			"workflow_id": item.WorkflowID,
-		}
-		if strings.TrimSpace(item.WhenToUse) != "" {
-			output["when_to_use"] = item.WhenToUse
-		}
-		if strings.TrimSpace(item.ArgumentHint) != "" {
-			output["argument_hint"] = item.ArgumentHint
-		}
-		if item.RequiresCommandOrchestration {
-			output["requires_command_orchestration"] = true
-		}
-		if strings.TrimSpace(item.DefinitionSource) != "" {
-			output["definition_source"] = item.DefinitionSource
-		}
-		if strings.TrimSpace(item.FilePath) != "" {
-			output["file_path"] = item.FilePath
-		}
-		if strings.TrimSpace(item.CommandFilePath) != "" {
-			output["command_file_path"] = item.CommandFilePath
-		}
-		if len(item.ArgsTemplate) > 0 {
-			output["args_template"] = item.ArgsTemplate
-		}
-		if len(item.Phases) > 0 {
-			output["phases"] = item.Phases
-		}
-		result = append(result, output)
+		result = append(result, workflowCommandOutput(item))
 	}
 	return result
+}
+
+func workflowCommandOutput(item protocol.WorkflowCommand) map[string]any {
+	output := map[string]any{
+		"name":        item.CommandName,
+		"title":       item.Title,
+		"description": item.Description,
+		"workflow_id": item.WorkflowID,
+	}
+	if strings.TrimSpace(item.WhenToUse) != "" {
+		output["when_to_use"] = item.WhenToUse
+	}
+	if strings.TrimSpace(item.ArgumentHint) != "" {
+		output["argument_hint"] = item.ArgumentHint
+	}
+	if item.RequiresCommandOrchestration {
+		output["requires_command_orchestration"] = true
+	}
+	if strings.TrimSpace(item.DefinitionSource) != "" {
+		output["definition_source"] = item.DefinitionSource
+	}
+	if strings.TrimSpace(item.FilePath) != "" {
+		output["file_path"] = item.FilePath
+	}
+	if strings.TrimSpace(item.CommandFilePath) != "" {
+		output["command_file_path"] = item.CommandFilePath
+	}
+	if len(item.ArgsTemplate) > 0 {
+		output["args_template"] = item.ArgsTemplate
+	}
+	if len(item.Phases) > 0 {
+		output["phases"] = item.Phases
+	}
+	return output
+}
+
+func visibleWorkflowCommand(ctx context.Context, svc contract.Service, sctx contract.ServerContext, args map[string]any) (protocol.WorkflowCommand, error) {
+	ownerUserID, roomID, _, err := requireWorkflowScope(sctx)
+	if err != nil {
+		return protocol.WorkflowCommand{}, err
+	}
+	workflowID := workflowIDArg(args)
+	commandName := workflowNameArg(args)
+	if workflowID == "" && commandName == "" {
+		return protocol.WorkflowCommand{}, errors.New("missing workflow_id or name")
+	}
+	commands, err := svc.ListCommands(scopedToolContext(ctx, sctx), ownerUserID, roomID)
+	if err != nil {
+		return protocol.WorkflowCommand{}, err
+	}
+	for _, item := range commands.Items {
+		if item.Source != "workflow" || !item.Enabled {
+			continue
+		}
+		if workflowID != "" && strings.TrimSpace(item.WorkflowID) != workflowID {
+			continue
+		}
+		if commandName != "" && !strings.EqualFold(workflowStringValue(item.CommandName), commandName) {
+			continue
+		}
+		if strings.TrimSpace(item.WorkflowID) == "" {
+			continue
+		}
+		return item, nil
+	}
+	return protocol.WorkflowCommand{}, errors.New("workflow definition is not available in the current Room; call list_workflows first")
+}
+
+func workflowDefinitionOutput(definition *protocol.WorkflowDefinition, includeScript bool, includeCommandBody bool) map[string]any {
+	if definition == nil {
+		return map[string]any{}
+	}
+	output := map[string]any{
+		"workflow_id":     definition.WorkflowID,
+		"scope":           definition.Scope,
+		"room_id":         definition.RoomID,
+		"name":            definition.Name,
+		"title":           definition.Title,
+		"description":     definition.Description,
+		"command_name":    definition.CommandName,
+		"command_enabled": definition.CommandEnabled,
+		"status":          definition.Status,
+		"nodes":           definition.Nodes,
+		"created_at":      definition.CreatedAt,
+		"updated_at":      definition.UpdatedAt,
+	}
+	if metadata := workflowDefinitionMetadataOutput(definition.Metadata, includeCommandBody); len(metadata) > 0 {
+		output["metadata"] = metadata
+	}
+	if len(definition.Script) > 0 {
+		output["script_available"] = true
+		output["script_size_bytes"] = len([]byte(definition.Script))
+		if includeScript {
+			output["script"] = definition.Script
+		}
+	}
+	return output
+}
+
+func workflowDefinitionMetadataOutput(metadata map[string]any, includeCommandBody bool) map[string]any {
+	if len(metadata) == 0 {
+		return nil
+	}
+	output := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		if key == "command_aliases" {
+			if aliases := workflowCommandAliasMetadataOutputs(value, includeCommandBody); len(aliases) > 0 {
+				output[key] = aliases
+			}
+			continue
+		}
+		output[key] = value
+	}
+	return output
+}
+
+func workflowCommandAliasMetadataOutputs(value any, includeCommandBody bool) []map[string]any {
+	switch typed := value.(type) {
+	case []map[string]any:
+		items := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			items = append(items, workflowCommandAliasMetadataOutput(item, includeCommandBody))
+		}
+		return items
+	case []any:
+		items := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			values, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			items = append(items, workflowCommandAliasMetadataOutput(values, includeCommandBody))
+		}
+		return items
+	default:
+		return nil
+	}
+}
+
+func workflowCommandAliasMetadataOutput(item map[string]any, includeCommandBody bool) map[string]any {
+	output := make(map[string]any, len(item))
+	for key, value := range item {
+		if key == "command_body" && !includeCommandBody {
+			continue
+		}
+		output[key] = value
+	}
+	return output
 }
 
 func workflowRunSummaries(items []protocol.WorkflowRun) []map[string]any {
@@ -1038,6 +1197,26 @@ func intArg(args map[string]any, key string) int {
 	return 0
 }
 
+func boolArg(args map[string]any, key string, fallback bool) bool {
+	switch v := args[key].(type) {
+	case nil:
+		return fallback
+	case bool:
+		return v
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes":
+			return true
+		case "false", "0", "no":
+			return false
+		default:
+			return fallback
+		}
+	default:
+		return fallback
+	}
+}
+
 func stringValue(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -1115,6 +1294,27 @@ func startWorkflowSchema() map[string]any {
 		"correlation_id": map[string]any{
 			"type":        "string",
 			"description": "Optional caller-provided id for UI/log correlation.",
+		},
+	})
+}
+
+func getWorkflowDefinitionSchema() map[string]any {
+	return objectSchema(map[string]any{
+		"workflow_id": map[string]any{
+			"type":        "string",
+			"description": "Workflow id returned by list_workflows.",
+		},
+		"name": map[string]any{
+			"type":        "string",
+			"description": "Workflow command name without the leading slash. Used when workflow_id is not provided.",
+		},
+		"include_script": map[string]any{
+			"type":        "boolean",
+			"description": "Include the workflow JS source. Defaults to true.",
+		},
+		"include_command_body": map[string]any{
+			"type":        "boolean",
+			"description": "Include raw Claude command markdown bodies for aliases. Defaults to false.",
 		},
 	})
 }
