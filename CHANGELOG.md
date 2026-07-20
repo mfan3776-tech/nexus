@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserved Workflow trigger and slash-command names in Workflow change events, Goal activity, and websocket broadcasts so model-started and user-started runs remain traceable.
 - Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
 - Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.
+- Parsed multiline Claude Workflow `meta.description` and `meta.whenToUse` strings so official plugin workflows keep command descriptions and usage guidance after file sync.
 - Kept file Workflow slash-command conflict reasons visible when a synced Claude-compatible workflow cannot publish its requested command.
 - Preserved Workflow retry policies across retry attempts so automatic retries can continue until the script-declared max attempt count is reached.
 - Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.

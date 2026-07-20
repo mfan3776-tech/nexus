@@ -13,11 +13,7 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
-var workflowMetaStringPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?m)\b(name|description|whenToUse)\s*:\s*'([^']*)'`),
-	regexp.MustCompile(`(?m)\b(name|description|whenToUse)\s*:\s*"([^"]*)"`),
-}
-
+var workflowMetaPattern = regexp.MustCompile(`(?m)\bmeta\s*=`)
 var workflowPhasesPattern = regexp.MustCompile(`(?m)\bphases\s*:`)
 
 // DefaultWorkflowFileDirs returns Claude-compatible workflow file locations.
@@ -123,14 +119,59 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 
 func workflowFileMeta(script string) map[string]string {
 	result := map[string]string{}
-	for _, pattern := range workflowMetaStringPatterns {
-		for _, match := range pattern.FindAllStringSubmatch(script, -1) {
-			if len(match) == 3 {
-				result[match[1]] = strings.TrimSpace(match[2])
-			}
+	source := workflowFileMetaRaw(script)
+	if source == "" {
+		source = script
+	}
+	for _, key := range []string{"name", "description", "whenToUse"} {
+		if value := workflowPhaseStringField(source, key); value != "" {
+			result[key] = value
 		}
 	}
 	return result
+}
+
+func workflowFileMetaRaw(script string) string {
+	match := workflowMetaPattern.FindStringIndex(script)
+	if match == nil {
+		return ""
+	}
+	start := workflowSkipJSSpace(script, match[1])
+	if start >= len(script) || script[start] != '{' {
+		return ""
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for index := start; index < len(script); index++ {
+		character := script[index]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if character == '\\' {
+				escaped = true
+				continue
+			}
+			if character == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch character {
+		case '\'', '"', '`':
+			quote = character
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(script[start : index+1])
+			}
+		}
+	}
+	return ""
 }
 
 func workflowFilePhases(script string) any {

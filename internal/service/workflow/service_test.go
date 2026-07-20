@@ -3017,7 +3017,10 @@ return await agent("research " + question, { label: "research" })
 	}
 	pluginScript := `export const meta = {
   name: 'modernize-assess',
-  description: 'Portfolio modernization assessment',
+  description:
+    'Portfolio modernization assessment',
+  whenToUse:
+    'Invoked by /modernize-assess --portfolio when the Workflow tool is available.',
 }
 return await agent("assess " + args, { label: "survey" })
 `
@@ -3056,8 +3059,19 @@ return await agent("assess " + args, { label: "survey" })
 	if pluginCommand.WorkflowID == "" || pluginCommand.Source != "workflow" || !pluginCommand.Enabled {
 		t.Fatalf("plugin workflow command = %+v", commands.Items)
 	}
-	if pluginCommand.Description != "Portfolio modernization assessment" {
+	if pluginCommand.Description != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
 		t.Fatalf("plugin workflow command description = %q", pluginCommand.Description)
+	}
+	if pluginCommand.WhenToUse != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
+		t.Fatalf("plugin workflow command when_to_use = %q", pluginCommand.WhenToUse)
+	}
+	pluginDefinition, err := service.GetDefinition(ctx, "owner-1", pluginCommand.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pluginDefinition.Description != "Portfolio modernization assessment" ||
+		workflowString(pluginDefinition.Metadata["when_to_use"]) != "Invoked by /modernize-assess --portfolio when the Workflow tool is available." {
+		t.Fatalf("plugin workflow definition metadata = %+v", pluginDefinition)
 	}
 	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
 	if err != nil {
