@@ -12,6 +12,9 @@ import (
 func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	return s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
 		IncludePaused: true,
+		Dispatch: workflowDispatchOptions{
+			RedispatchMissingTasks: true,
+		},
 		ResumeEvent: &workflowResumeEvent{
 			Reason: request.Reason,
 			Source: "manual",
@@ -42,6 +45,9 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 			continue
 		}
 		resumed, resumeErr := s.resumeWorkflowRun(ctx, request.OwnerUserID, run.RunID, workflowResumeOptions{
+			Dispatch: workflowDispatchOptions{
+				RedispatchMissingTasks: true,
+			},
 			ResumeEvent: &workflowResumeEvent{
 				Reason: request.Reason,
 				Source: "active_scan",

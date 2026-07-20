@@ -2368,7 +2368,7 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 }
 
-func TestResumeAllActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
+func TestResumeActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
 	service.nowFn = func() time.Time {
@@ -2421,38 +2421,122 @@ func TestResumeAllActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 1 {
-		t.Fatalf("room requests after surface recovery = %d, want 1", len(room.requests))
-	}
-
-	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resumed != 1 {
-		t.Fatalf("resumed runs = %d, want 1", resumed)
-	}
 	if len(room.requests) != 2 {
-		t.Fatalf("room requests after startup recovery = %d, want 2", len(room.requests))
+		t.Fatalf("room requests after surface recovery = %d, want 2", len(room.requests))
 	}
 	recoveredRequest := room.requests[1]
 	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "missing-task:first" ||
 		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
-		t.Fatalf("startup recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+		t.Fatalf("surface recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
 	}
 	recoveredRun, err := service.GetRun(ctx, "owner-missing-task", run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	recoveredResumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
-	if !ok || recoveredResumeEvent.Payload["source"] != "startup_recovery" {
+	if !ok || recoveredResumeEvent.Payload["source"] != "active_scan" {
 		t.Fatalf("recovered resume event = %+v", recoveredResumeEvent)
+	}
+	foundRedispatchEvent := false
+	for _, event := range recoveredRun.Events {
+		if event.EventType == "node_dispatch_started" && event.Payload["redispatch_source"] == "active_scan" {
+			foundRedispatchEvent = true
+			break
+		}
+	}
+	if !foundRedispatchEvent {
+		t.Fatalf("surface redispatch event missing: %+v", recoveredRun.Events)
 	}
 	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
 	if len(room.requests) != 2 {
 		t.Fatalf("room requests after idempotent missing-task recovery = %d, want 2", len(room.requests))
+	}
+}
+
+func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 12, 45, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("manual-missing:first", "manual-missing:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-manual-missing",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "manual-missing-task-flow",
+		Title:       "Manual missing task flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-manual-missing",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 || len(run.NodeRuns) != 1 || run.NodeRuns[0].TaskID != "" {
+		t.Fatalf("initial run requests=%d nodeRuns=%+v", len(room.requests), run.NodeRuns)
+	}
+
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-manual-missing",
+		Reason:      "recover missing task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after manual recovery = %d, want 2", len(room.requests))
+	}
+	recoveredRequest := room.requests[1]
+	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "manual-missing:first" ||
+		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
+		t.Fatalf("manual recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	}
+	recoveredRun, err := service.GetRun(ctx, "owner-manual-missing", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
+	if !ok || resumeEvent.Payload["source"] != "manual" || resumeEvent.Payload["reason"] != "recover missing task" {
+		t.Fatalf("manual resume event = %+v", resumeEvent)
+	}
+	foundRedispatchEvent := false
+	for _, event := range recoveredRun.Events {
+		if event.EventType == "node_dispatch_started" && event.Payload["redispatch_source"] == "manual" {
+			foundRedispatchEvent = true
+			break
+		}
+	}
+	if !foundRedispatchEvent {
+		t.Fatalf("manual redispatch event missing: %+v", recoveredRun.Events)
+	}
+
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-manual-missing",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests after idempotent manual recovery = %d, want 2", len(room.requests))
 	}
 }
 

@@ -20,8 +20,9 @@ type roomRunner interface {
 }
 
 type workflowDispatchOptions struct {
-	RedispatchActiveCalls bool
-	ResumeEvent           *workflowResumeEvent
+	RedispatchActiveCalls  bool
+	RedispatchMissingTasks bool
+	ResumeEvent            *workflowResumeEvent
 }
 
 type workflowResumeEvent struct {
@@ -52,6 +53,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 	if len(options) > 0 {
 		dispatchOptions = options[0]
 	}
+	dispatchOptions = workflowDispatchOptionsForRun(*run, dispatchOptions)
 	executor := s.scriptExecutor
 	if executor == nil {
 		executor = executeWorkflowScriptWithNode
@@ -89,8 +91,8 @@ func (s *Service) dispatchWorkflowPendingCalls(
 	if options.ResumeEvent != nil {
 		resumeSource = strings.TrimSpace(options.ResumeEvent.Source)
 	}
-	mayDispatchAgents := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options.RedispatchActiveCalls)
-	mayDispatchWorkflows := workflowChildCallsMayDispatch(current, scriptResult.WorkflowCalls, options.RedispatchActiveCalls)
+	mayDispatchAgents := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options)
+	mayDispatchWorkflows := workflowChildCallsMayDispatch(current, scriptResult.WorkflowCalls, options)
 	mayDispatch := mayDispatchAgents || mayDispatchWorkflows
 	if options.ResumeEvent != nil && (mayDispatch || current.Status == protocol.WorkflowRunStatusPaused) {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
@@ -132,11 +134,11 @@ func (s *Service) dispatchWorkflowPendingCalls(
 		selected, selectedTracked := workflowTrackedAgentCallNodeRun(current.NodeRuns, call.Key, usedNodeRuns)
 		nextRun := current
 		redispatchSource := ""
-		if resumeSource == "startup_recovery" {
+		if resumeSource != "" {
 			redispatchSource = resumeSource
 		}
 		if selectedTracked {
-			if !options.RedispatchActiveCalls || !workflowNodeRunStartupRedispatchable(current.Events, selected) {
+			if !workflowAgentCallRedispatchable(current.Events, selected, options) {
 				continue
 			}
 		} else {
@@ -187,11 +189,11 @@ func (s *Service) dispatchWorkflowChildCalls(
 		selected, selectedTracked := workflowTrackedWorkflowCallNodeRun(current.NodeRuns, call.Key, usedNodeRuns)
 		nextRun := current
 		redispatchSource := ""
-		if resumeSource == "startup_recovery" {
+		if resumeSource != "" {
 			redispatchSource = resumeSource
 		}
 		if selectedTracked {
-			if !options.RedispatchActiveCalls || !workflowChildNodeRunStartupRedispatchable(current.Events, selected) {
+			if !workflowChildCallRedispatchable(current.Events, selected, options) {
 				continue
 			}
 		} else {
@@ -214,7 +216,7 @@ func (s *Service) dispatchWorkflowChildCalls(
 	return &current, nil
 }
 
-func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptAgentCall, redispatchActiveCalls bool) bool {
+func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptAgentCall, options workflowDispatchOptions) bool {
 	usedNodeRuns := map[string]struct{}{}
 	for _, call := range calls {
 		selected, selectedTracked := workflowTrackedAgentCallNodeRun(run.NodeRuns, call.Key, usedNodeRuns)
@@ -222,14 +224,14 @@ func workflowAgentCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScr
 			return true
 		}
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
-		if redispatchActiveCalls && workflowNodeRunStartupRedispatchable(run.Events, selected) {
+		if workflowAgentCallRedispatchable(run.Events, selected, options) {
 			return true
 		}
 	}
 	return false
 }
 
-func workflowChildCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptWorkflowCall, redispatchActiveCalls bool) bool {
+func workflowChildCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScriptWorkflowCall, options workflowDispatchOptions) bool {
 	usedNodeRuns := map[string]struct{}{}
 	for _, call := range calls {
 		selected, selectedTracked := workflowTrackedWorkflowCallNodeRun(run.NodeRuns, call.Key, usedNodeRuns)
@@ -237,11 +239,32 @@ func workflowChildCallsMayDispatch(run protocol.WorkflowRun, calls []workflowScr
 			return true
 		}
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
-		if redispatchActiveCalls && workflowChildNodeRunStartupRedispatchable(run.Events, selected) {
+		if workflowChildCallRedispatchable(run.Events, selected, options) {
 			return true
 		}
 	}
 	return false
+}
+
+func workflowAgentCallRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun, options workflowDispatchOptions) bool {
+	if options.RedispatchActiveCalls && workflowNodeRunStartupRedispatchable(events, nodeRun) {
+		return true
+	}
+	return options.RedispatchMissingTasks && workflowNodeRunMissingTaskRedispatchable(events, nodeRun)
+}
+
+func workflowChildCallRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun, options workflowDispatchOptions) bool {
+	if options.RedispatchActiveCalls && workflowChildNodeRunStartupRedispatchable(events, nodeRun) {
+		return true
+	}
+	return options.RedispatchMissingTasks && workflowChildNodeRunMissingTaskRedispatchable(events, nodeRun)
+}
+
+func workflowDispatchOptionsForRun(run protocol.WorkflowRun, options workflowDispatchOptions) workflowDispatchOptions {
+	if run.Status == protocol.WorkflowRunStatusPaused {
+		options.RedispatchMissingTasks = false
+	}
+	return options
 }
 
 func (s *Service) shouldDispatchRoomRun(run *protocol.WorkflowRun) bool {
@@ -2043,7 +2066,39 @@ func workflowNodeRunStartupRedispatchable(events []protocol.WorkflowEvent, nodeR
 	}
 }
 
+func workflowNodeRunMissingTaskRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun) bool {
+	if workflowNodeRunHasRedispatch(events, nodeRun.NodeRunID) {
+		return false
+	}
+	if workflowNodeDispatchStartedCount(events, nodeRun.NodeRunID) > 1 {
+		return false
+	}
+	switch nodeRun.Status {
+	case protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning:
+		return strings.TrimSpace(nodeRun.TaskID) == ""
+	default:
+		return false
+	}
+}
+
 func workflowChildNodeRunStartupRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun) bool {
+	if workflowNodeRunChildRunID(nodeRun) != "" || workflowChildNodeRunHasRedispatch(events, nodeRun.NodeRunID) {
+		return false
+	}
+	if workflowChildNodeRunStartedCount(events, nodeRun.NodeRunID) > 1 {
+		return false
+	}
+	switch nodeRun.Status {
+	case protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+func workflowChildNodeRunMissingTaskRedispatchable(events []protocol.WorkflowEvent, nodeRun protocol.WorkflowNodeRun) bool {
 	if workflowNodeRunChildRunID(nodeRun) != "" || workflowChildNodeRunHasRedispatch(events, nodeRun.NodeRunID) {
 		return false
 	}

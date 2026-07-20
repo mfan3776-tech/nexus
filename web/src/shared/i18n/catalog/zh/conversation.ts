@@ -144,6 +144,7 @@ export const zhConversationMessages = {
   "room.workflow_cancel_edit": "取消",
   "room.workflow_pause": "暂停",
   "room.workflow_resume": "恢复",
+  "room.workflow_resume_checkpoint": "恢复断点",
   "room.workflow_cancel_run": "取消运行",
   "room.workflow_field_title": "标题",
   "room.workflow_field_command": "斜杠命令",

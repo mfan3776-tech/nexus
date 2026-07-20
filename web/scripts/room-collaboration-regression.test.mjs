@@ -46,6 +46,67 @@ test("Room mention Markdown keeps the internal URL for the avatar chip", async (
   );
 });
 
+test("Room Workflow recovery controls expose missing-task checkpoints only", async () => {
+  const {
+    workflowRunCanResumeFromSurface: canResume,
+    workflowRunNeedsManualResume: needsManualResume,
+    workflowRunHasActiveNode: hasActiveNode,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-recovery-model.ts",
+  );
+
+  const baseRun = {
+    run_id: "run-1",
+    workflow_id: "wf-1",
+    status: "running",
+    created_at: "2026-07-04T12:00:00Z",
+    updated_at: "2026-07-04T12:00:00Z",
+  };
+
+  const missingTaskRun = {
+    ...baseRun,
+    node_runs: [{
+      node_run_id: "node-1",
+      run_id: "run-1",
+      node_key: "discover",
+      attempt: 1,
+      status: "running",
+      executor_type: "agent",
+      created_at: "2026-07-04T12:00:00Z",
+      updated_at: "2026-07-04T12:00:00Z",
+    }],
+  };
+  assert.equal(canResume(missingTaskRun), true);
+  assert.equal(needsManualResume(missingTaskRun), true);
+  assert.equal(hasActiveNode(missingTaskRun), false);
+
+  const activeTaskRun = {
+    ...baseRun,
+    node_runs: [{
+      ...missingTaskRun.node_runs[0],
+      task_id: "task-1",
+    }],
+  };
+  assert.equal(canResume(activeTaskRun), false);
+  assert.equal(needsManualResume(activeTaskRun), false);
+  assert.equal(hasActiveNode(activeTaskRun), true);
+
+  const activeChildWorkflowRun = {
+    ...baseRun,
+    node_runs: [{
+      ...missingTaskRun.node_runs[0],
+      executor_type: "workflow",
+      output: { child_run_id: "child-run-1" },
+    }],
+  };
+  assert.equal(canResume(activeChildWorkflowRun), false);
+  assert.equal(needsManualResume(activeChildWorkflowRun), false);
+  assert.equal(hasActiveNode(activeChildWorkflowRun), true);
+
+  assert.equal(canResume({ ...baseRun, status: "paused", node_runs: activeTaskRun.node_runs }), true);
+  assert.equal(canResume({ ...baseRun, status: "failed", node_runs: [] }), false);
+});
+
 test("real Room cancellation guidance is projected once into Amy Thread", async () => {
   const { buildGroupRoundCardModel } = await server.ssrLoadModule(
     "/src/features/conversation/room/group/thread/round-card/group-round-card-model.ts",

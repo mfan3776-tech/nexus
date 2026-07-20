@@ -147,6 +147,7 @@ export const enConversationMessages = {
   "room.workflow_cancel_edit": "Cancel",
   "room.workflow_pause": "Pause",
   "room.workflow_resume": "Resume",
+  "room.workflow_resume_checkpoint": "Resume checkpoint",
   "room.workflow_cancel_run": "Cancel run",
   "room.workflow_field_title": "Title",
   "room.workflow_field_command": "Slash command",

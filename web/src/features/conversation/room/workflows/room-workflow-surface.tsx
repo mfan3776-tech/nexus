@@ -51,6 +51,10 @@ import { useI18n } from "@/shared/i18n/i18n-context";
 import { cn } from "@/shared/ui/class-name";
 import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/workspace-surface-toolbar-action";
 import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
+import {
+  isWorkflowRunActive,
+  workflowRunCanResumeFromSurface,
+} from "./room-workflow-recovery-model";
 import type {
   UpdateWorkflowDefinitionInput,
   WorkflowEvent,
@@ -111,7 +115,7 @@ export function RoomWorkflowSurface({
     return runs.filter((run) => run.workflow_id === selected_definition.workflow_id);
   }, [runs, selected_definition]);
 
-  const has_active_runs = useMemo(() => runs.some(is_workflow_run_active), [runs]);
+  const has_active_runs = useMemo(() => runs.some(isWorkflowRunActive), [runs]);
 
   const reload = useCallback(async (options?: { silent?: boolean; resumeActive?: boolean }) => {
     if (!options?.silent) {
@@ -1037,9 +1041,10 @@ function WorkflowRunItem({
   const failed_node_count = node_runs.filter((node_run) => node_run.status === "failed").length;
   const running_node_count = node_runs.filter((node_run) => node_run.status === "running").length;
   const retryable_node_runs = latest_retryable_node_runs(node_runs);
-  const can_resume = run.status === "paused";
+  const can_resume = workflowRunCanResumeFromSurface(run);
+  const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = run.status === "queued" || run.status === "running";
-  const can_cancel = is_workflow_run_active(run);
+  const can_cancel = isWorkflowRunActive(run);
   return (
     <div className="rounded-[8px] border border-(--divider-subtle-color) px-3 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -1097,7 +1102,7 @@ function WorkflowRunItem({
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
                     disabled={resumingRunId === run.run_id}
                     onClick={() => onResumeRun(run)}
-                    title={t("room.workflow_resume")}
+                    title={resume_label}
                     type="button"
                   >
                     {resumingRunId === run.run_id ? (
@@ -1105,7 +1110,7 @@ function WorkflowRunItem({
                     ) : (
                       <RefreshCw className="h-3 w-3 shrink-0" />
                     )}
-                    <span className="truncate">{t("room.workflow_resume")}</span>
+                    <span className="truncate">{resume_label}</span>
                   </button>
                 ) : null}
                 {can_cancel ? (
@@ -1571,10 +1576,6 @@ function string_record_value(record: Record<string, unknown> | undefined, key: s
 
 function short_identifier(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
-}
-
-function is_workflow_run_active(run: WorkflowRun): boolean {
-  return run.status === "queued" || run.status === "running" || run.status === "paused";
 }
 
 function workflow_event_matches_room(
