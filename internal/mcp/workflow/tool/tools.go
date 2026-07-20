@@ -734,8 +734,62 @@ func latestRunPhaseValue(run protocol.WorkflowRun) string {
 		if value := workflowStringValue(payload["workflow_phase"]); value != "" {
 			return value
 		}
+		if value := latestRunPhaseFromPhases(payload["phases"]); value != "" {
+			return value
+		}
+		if value := latestRunPhaseFromCheckpoints(payload["checkpoints"]); value != "" {
+			return value
+		}
 	}
 	return ""
+}
+
+func latestRunPhaseFromPhases(value any) string {
+	switch phases := value.(type) {
+	case []any:
+		for index := len(phases) - 1; index >= 0; index-- {
+			if phase := strings.TrimSpace(stringValue(phases[index])); phase != "" {
+				return phase
+			}
+		}
+	case []string:
+		for index := len(phases) - 1; index >= 0; index-- {
+			if phase := strings.TrimSpace(phases[index]); phase != "" {
+				return phase
+			}
+		}
+	}
+	return ""
+}
+
+func latestRunPhaseFromCheckpoints(value any) string {
+	switch checkpoints := value.(type) {
+	case []any:
+		for index := len(checkpoints) - 1; index >= 0; index-- {
+			checkpoint, ok := checkpoints[index].(map[string]any)
+			if !ok {
+				continue
+			}
+			if phase := checkpointPhaseName(checkpoint); phase != "" {
+				return phase
+			}
+		}
+	case []map[string]any:
+		for index := len(checkpoints) - 1; index >= 0; index-- {
+			if phase := checkpointPhaseName(checkpoints[index]); phase != "" {
+				return phase
+			}
+		}
+	}
+	return ""
+}
+
+func checkpointPhaseName(checkpoint map[string]any) string {
+	data, _ := checkpoint["data"].(map[string]any)
+	if workflowStringValue(data["type"]) != "phase" {
+		return ""
+	}
+	return strings.TrimSpace(stringValue(checkpoint["name"]))
 }
 
 func requireWorkflowScope(sctx contract.ServerContext) (string, string, string, error) {

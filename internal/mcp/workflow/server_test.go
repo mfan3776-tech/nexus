@@ -97,8 +97,10 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 				EventType: "script_waiting",
 				Message:   "Workflow waiting for agent calls.",
 				Payload: map[string]any{
-					"latest_phase": "Verify",
-					"checkpoints":  []any{map[string]any{"name": "Verify"}},
+					"checkpoints": []any{
+						map[string]any{"name": "Discovery", "data": map[string]any{"type": "phase"}},
+						map[string]any{"name": "Verify", "data": map[string]any{"type": "phase"}},
+					},
 				},
 			},
 		},
@@ -376,6 +378,14 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			ConversationID: "conversation-1",
 			Status:         protocol.WorkflowRunStatusFailed,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
+			Events: []protocol.WorkflowEvent{
+				{
+					EventID:   "event-phases",
+					RunID:     "run-1",
+					EventType: "script_yielded",
+					Payload:   map[string]any{"phases": []any{"Discovery", "Verify"}},
+				},
+			},
 			NodeRuns: []protocol.WorkflowNodeRun{
 				{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
 			},
@@ -445,6 +455,9 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("list output 不是 JSON: %v", err)
 	}
 	items := listPayload["items"].([]any)
+	if items[0].(map[string]any)["latest_phase"] != "Verify" {
+		t.Fatalf("run list latest_phase 未从 phases 输出: %+v", items[0])
+	}
 	retryable := items[0].(map[string]any)["retryable_node_runs"].([]any)
 	if len(retryable) != 1 || retryable[0].(map[string]any)["node_run_id"] != "node-failed" {
 		t.Fatalf("retryable nodes 未输出: %+v", listPayload)
@@ -510,6 +523,9 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("get output 不是 JSON: %v", err)
 	}
 	getRun := getPayload["run"].(map[string]any)
+	if getRun["latest_phase"] != "Verify" {
+		t.Fatalf("run detail latest_phase 未从 phase checkpoint 输出: %+v", getRun)
+	}
 	events := getRun["events"].([]any)
 	if len(events) != 1 || events[0].(map[string]any)["event_type"] != "script_waiting" {
 		t.Fatalf("run events 未输出: %+v", getRun["events"])
