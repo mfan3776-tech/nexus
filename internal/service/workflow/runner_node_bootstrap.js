@@ -49,6 +49,10 @@ function metadata_text(value) {
   return String(value ?? "").trim();
 }
 
+function normalize_command_name(value) {
+  return String(value ?? "").trim().replace(/^\/+/, "");
+}
+
 function set_metadata_option(metadata, key, value) {
   const text = metadata_text(value);
   if (!text || metadata[key]) {
@@ -528,6 +532,41 @@ async function main() {
     return pending_agent_result();
   }
 
+  function slash(command_name, args_value = undefined, options = {}) {
+    const value = command_name && typeof command_name === "object" && !Array.isArray(command_name)
+      ? command_name
+      : null;
+    const option_source = value
+      ? { ...value, ...(options && typeof options === "object" && !Array.isArray(options) ? options : {}) }
+      : (options && typeof options === "object" && !Array.isArray(options) ? options : {});
+    const name = normalize_command_name(
+      value
+        ? first_defined(value.commandName, value.command_name, value.name, value.workflow)
+        : command_name,
+    );
+    if (!name) {
+      throw new Error("slash(...) requires a command name");
+    }
+    const args = value && Object.prototype.hasOwnProperty.call(value, "args")
+      ? value.args
+      : args_value;
+    const metadata = normalize_metadata(option_source.metadata);
+    set_metadata_option(metadata, "workflow_invocation", "slash_command");
+    set_metadata_option(metadata, "workflow_command_name", name);
+    set_metadata_option(metadata, "slash_command", "/" + name);
+    const label = String(first_defined(option_source.label, "command:" + name));
+    return Workflow({
+      name,
+      args,
+      label,
+      checkpoint: first_defined(option_source.checkpoint, label),
+      phase: String(option_source.phase || "Slash command"),
+      metadata,
+      key: first_defined(option_source.key, option_source.callKey, option_source.call_key),
+      retry: option_source.retry,
+    });
+  }
+
   async function parallel(tasks, options = {}) {
     const values = Array.isArray(tasks) ? tasks : [];
     const rawConcurrency = Number(options.concurrency || options.maxConcurrency || 16);
@@ -680,6 +719,10 @@ async function main() {
     agent,
     room,
     Workflow,
+    slash,
+    slashCommand: slash,
+    slash_command: slash,
+    command: slash,
     parallel,
     pipeline,
     checkpoint,

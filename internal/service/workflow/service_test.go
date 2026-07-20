@@ -4499,6 +4499,57 @@ return await Workflow({
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeCapturesSlashCommandCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-command-parent",
+		Name:       "command-parent-flow",
+		Title:      "Command parent flow",
+		Script: `phase("Command");
+return await slash("/modernize-harden", { path: "web/src" }, {
+  key: "modernize",
+  label: "modernize",
+  checkpoint: "command:modernize",
+  phase: "Command",
+  retry: { maxAttempts: 2 },
+  metadata: {
+    node_key: "modernize",
+    target_agent_name: "Reviewer",
+  },
+});`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-command-parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.WorkflowCalls) != 1 || len(result.AgentCalls) != 0 {
+		t.Fatalf("slash command call result = %+v", result)
+	}
+	call := result.WorkflowCalls[0]
+	args, _ := workflowMap(call.Args)
+	if call.Key != "workflow:modernize" ||
+		call.Name != "modernize-harden" ||
+		call.WorkflowID != "" ||
+		call.Label != "modernize" ||
+		call.Checkpoint != "command:modernize" ||
+		call.Phase != "Command" ||
+		workflowScriptBudgetInt(call.Retry["maxAttempts"]) != 2 ||
+		workflowString(args["path"]) != "web/src" ||
+		call.Metadata["node_key"] != "modernize" ||
+		call.Metadata["target_agent_name"] != "Reviewer" ||
+		call.Metadata["workflow_invocation"] != "slash_command" ||
+		call.Metadata["workflow_command_name"] != "modernize-harden" ||
+		call.Metadata["slash_command"] != "/modernize-harden" {
+		t.Fatalf("slash command workflow call = %+v", call)
+	}
+	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Command" {
+		t.Fatalf("slash command checkpoints = %+v", result.Checkpoints)
+	}
+}
+
 func TestCreateRunDispatchesWorkflowCallAndResumesParent(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

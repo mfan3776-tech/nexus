@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
+- Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added structured Claude command alias args templates so nested object/array args, `$ARGUMENTS`, and embedded positional placeholders such as `deep-$2` can launch reusable JS workflows directly when fully renderable.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
