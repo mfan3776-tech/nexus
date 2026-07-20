@@ -4158,8 +4158,12 @@ func TestCreateRunFromClaudeCommandAliasAppliesArgsTemplate(t *testing.T) {
   whenToUse: 'Invoked by /modernize-harden when the Workflow tool is available.',
 }
 const system = args && args.system
-if (!system) throw new Error("system required")
-return await agent("scan " + system, { label: "scan" })
+const checks = Array.isArray(args && args.checks) ? args.checks : []
+const options = args && args.options ? args.options : {}
+if (!system || checks[0] !== system || checks[1] !== "deep-auth" || options.mode !== "harden" || options.raw !== "--show-secrets billing auth") {
+  throw new Error("structured args required")
+}
+return await agent("scan " + system + " " + checks.join("|") + " " + options.mode, { label: "scan" })
 `
 	if err := os.WriteFile(filepath.Join(workflowDir, "harden-scan.js"), []byte(script), 0o600); err != nil {
 		t.Fatal(err)
@@ -4171,7 +4175,11 @@ argument-hint: <system-dir> [--show-secrets]
 
 Workflow({
   scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js",
-  args: { system: "$1" }
+  args: {
+    system: "$1",
+    checks: ["$1", "deep-$2"],
+    options: { mode: "harden", raw: "$ARGUMENTS" }
+  }
 })
 `
 	if err := os.WriteFile(filepath.Join(commandDir, "modernize-harden.md"), []byte(command), 0o600); err != nil {
@@ -4215,16 +4223,23 @@ Workflow({
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
 		Input: map[string]any{
-			"args": "--show-secrets billing",
+			"args": "--show-secrets billing auth",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args, ok := workflowMap(run.Input["args"])
+	checks, _ := args["checks"].([]any)
+	options, _ := workflowMap(args["options"])
 	if !ok ||
 		workflowString(args["system"]) != "billing" ||
-		workflowString(run.Input["command_args_raw"]) != "--show-secrets billing" {
+		len(checks) != 2 ||
+		workflowString(checks[0]) != "billing" ||
+		workflowString(checks[1]) != "deep-auth" ||
+		workflowString(options["mode"]) != "harden" ||
+		workflowString(options["raw"]) != "--show-secrets billing auth" ||
+		workflowString(run.Input["command_args_raw"]) != "--show-secrets billing auth" {
 		t.Fatalf("run input = %+v", run.Input)
 	}
 	commandContext, ok := workflowMap(run.Input["command_context"])
@@ -4235,7 +4250,7 @@ Workflow({
 		t.Fatalf("run command context = %+v", run.Input["command_context"])
 	}
 	if len(room.requests) != 1 ||
-		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing") ||
+		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing billing|deep-auth harden") ||
 		!strings.Contains(room.requests[0].Content, "Claude slash command context:") ||
 		!strings.Contains(room.requests[0].Content, "Command: /modernize-harden") ||
 		!strings.Contains(room.requests[0].Content, "Command markdown:") ||
@@ -4244,6 +4259,39 @@ Workflow({
 	}
 	if room.requests[0].InputOptions.Metadata["workflow_call_label"] != "scan" {
 		t.Fatalf("room request metadata = %+v", room.requests[0].InputOptions.Metadata)
+	}
+
+	orchestrationRun, err := service.CreateRunFromCommand(ctx, "modernize-harden", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Input: map[string]any{
+			"args": "--show-secrets billing",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowString(orchestrationRun.Input["args"]) != "--show-secrets billing" ||
+		orchestrationRun.Input[workflowCommandAliasArgsRenderFailedKey] != true {
+		t.Fatalf("orchestration run input = %+v", orchestrationRun.Input)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("room requests = %+v", room.requests)
+	}
+	orchestrationRequest := room.requests[1]
+	if orchestrationRequest.InputOptions.Metadata["workflow_call_label"] != "command:modernize-harden" ||
+		orchestrationRequest.InputOptions.Metadata["target_workflow_name"] != "modernize-harden-scan" {
+		t.Fatalf("orchestration request metadata = %+v", orchestrationRequest.InputOptions.Metadata)
+	}
+	for _, expected := range []string{
+		"Execute this Claude slash command in the current Room.",
+		"Raw invocation args: --show-secrets billing",
+		"Do not invoke this slash command alias again.",
+	} {
+		if !strings.Contains(orchestrationRequest.Content, expected) {
+			t.Fatalf("orchestration request content missing %q:\n%s", expected, orchestrationRequest.Content)
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
+- Added structured Claude command alias args templates so nested object/array args, `$ARGUMENTS`, and embedded positional placeholders such as `deep-$2` can launch reusable JS workflows directly when fully renderable.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
 - Added a command-orchestration path for Claude command aliases whose Workflow args require prerequisite Room work before the referenced JS workflow can be started.
 - Added a model-visible Room Workflow MCP toolset so agents can list and start reusable workflows with current Room and Goal context, mirroring Claude-style `Workflow({name,args})` orchestration.
@@ -75,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserved terminal Workflow node output evidence in JS recovery values so failed child workflows keep `child_run_id`, `child_workflow_id`, summary, and error details inside parent `.catch(...)` branches.
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
 - Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
+- Sent Claude command aliases back through command orchestration when their structured args templates cannot be fully rendered from the slash-command invocation.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.

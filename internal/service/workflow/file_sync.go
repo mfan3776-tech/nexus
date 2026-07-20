@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -241,9 +242,9 @@ func workflowCommandArgsTemplate(source string, workflowFileName string) map[str
 		if raw == "" {
 			continue
 		}
-		fields, ok := workflowJSStringObjectFields(raw)
+		fields, ok := workflowJSObjectFields(raw)
 		if ok && len(fields) > 0 {
-			return fields
+			return workflowCommandAliasArgsTemplate(fields)
 		}
 	}
 	return nil
@@ -284,7 +285,7 @@ func workflowCommandArgsRaw(block string) string {
 	return workflowJSBalancedValue(block, start, '{', '}')
 }
 
-func workflowJSStringObjectFields(object string) (map[string]any, bool) {
+func workflowJSObjectFields(object string) (map[string]any, bool) {
 	fields := map[string]any{}
 	for index := 0; index < len(object); {
 		index = workflowSkipJSFieldGap(object, index)
@@ -314,7 +315,7 @@ func workflowJSStringObjectFields(object string) (map[string]any, bool) {
 			return nil, false
 		}
 		index = workflowSkipJSSpace(object, index+1)
-		value, next, ok := workflowReadJSString(object, index)
+		value, next, ok := workflowReadJSLiteralValue(object, index)
 		if !ok {
 			return nil, false
 		}
@@ -324,6 +325,96 @@ func workflowJSStringObjectFields(object string) (map[string]any, bool) {
 		index = workflowSkipJSFieldGap(object, next)
 	}
 	return fields, len(fields) > 0
+}
+
+func workflowReadJSLiteralValue(source string, start int) (any, int, bool) {
+	start = workflowSkipJSSpace(source, start)
+	if start >= len(source) {
+		return nil, start, false
+	}
+	switch source[start] {
+	case '\'', '"', '`':
+		return workflowReadJSString(source, start)
+	case '{':
+		raw := workflowJSBalancedValue(source, start, '{', '}')
+		if raw == "" {
+			return nil, start, false
+		}
+		value, ok := workflowJSObjectFields(raw)
+		if !ok {
+			return nil, start, false
+		}
+		return value, start + len(raw), true
+	case '[':
+		return workflowReadJSArray(source, start)
+	default:
+		return workflowReadJSAtom(source, start)
+	}
+}
+
+func workflowReadJSArray(source string, start int) ([]any, int, bool) {
+	if start >= len(source) || source[start] != '[' {
+		return nil, start, false
+	}
+	values := []any{}
+	index := workflowSkipJSSpace(source, start+1)
+	for {
+		if index >= len(source) {
+			return nil, start, false
+		}
+		if source[index] == ']' {
+			return values, index + 1, true
+		}
+		value, next, ok := workflowReadJSLiteralValue(source, index)
+		if !ok {
+			return nil, start, false
+		}
+		values = append(values, value)
+		index = workflowSkipJSSpace(source, next)
+		if index < len(source) && source[index] == ',' {
+			index = workflowSkipJSSpace(source, index+1)
+			continue
+		}
+		if index < len(source) && source[index] == ']' {
+			return values, index + 1, true
+		}
+		return nil, start, false
+	}
+}
+
+func workflowReadJSAtom(source string, start int) (any, int, bool) {
+	index := start
+	for index < len(source) {
+		switch source[index] {
+		case ',', '}', ']':
+			goto done
+		default:
+			if strings.ContainsRune(" \n\r\t", rune(source[index])) {
+				goto done
+			}
+			index++
+		}
+	}
+done:
+	token := strings.TrimSpace(source[start:index])
+	if token == "" {
+		return nil, start, false
+	}
+	switch token {
+	case "true":
+		return true, index, true
+	case "false":
+		return false, index, true
+	case "null":
+		return nil, index, true
+	}
+	if integer, err := strconv.ParseInt(token, 10, 64); err == nil {
+		return integer, index, true
+	}
+	if decimal, err := strconv.ParseFloat(token, 64); err == nil {
+		return decimal, index, true
+	}
+	return nil, start, false
 }
 
 func workflowFileMeta(script string) map[string]string {

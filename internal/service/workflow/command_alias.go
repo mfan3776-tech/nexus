@@ -9,6 +9,8 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
+const workflowCommandAliasArgsRenderFailedKey = "command_args_render_failed"
+
 func workflowDefinitionCommandAlias(definition protocol.WorkflowDefinition, commandName string) (workflowCommandAlias, bool) {
 	commandName = normalizeCommandName(commandName)
 	if commandName == "" {
@@ -69,6 +71,9 @@ func workflowCommandAliasFromMap(item map[string]any) (workflowCommandAlias, boo
 func workflowCommandAliasNeedsOrchestration(input map[string]any, alias workflowCommandAlias) bool {
 	if alias.CommandName == "" || alias.CommandBody == "" {
 		return false
+	}
+	if failed, ok := input[workflowCommandAliasArgsRenderFailedKey].(bool); ok && failed {
+		return len(workflowCommandWorkflowBlocks(alias.CommandBody)) > 0
 	}
 	if !workflowCommandAliasRequiresOrchestration(alias) {
 		return false
@@ -161,14 +166,63 @@ func workflowCommandAliasArgsTemplate(raw any) map[string]any {
 		if key == "" {
 			continue
 		}
-		if raw, ok := value.(string); ok && strings.TrimSpace(raw) != "" {
-			template[key] = strings.TrimSpace(raw)
+		normalized, ok := workflowCommandAliasTemplateValue(value)
+		if !ok {
+			return nil
 		}
+		template[key] = normalized
 	}
 	if len(template) == 0 {
 		return nil
 	}
 	return template
+}
+
+func workflowCommandAliasTemplateValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" || workflowCommandAliasTemplateNeedsOrchestration(trimmed) {
+			return nil, false
+		}
+		return trimmed, true
+	case map[string]any:
+		result := map[string]any{}
+		for key, item := range typed {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			normalized, ok := workflowCommandAliasTemplateValue(item)
+			if !ok {
+				return nil, false
+			}
+			result[key] = normalized
+		}
+		return result, len(result) > 0
+	case []any:
+		result := make([]any, 0, len(typed))
+		for _, item := range typed {
+			normalized, ok := workflowCommandAliasTemplateValue(item)
+			if !ok {
+				return nil, false
+			}
+			result = append(result, normalized)
+		}
+		return result, len(result) > 0
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return typed, true
+	default:
+		return nil, false
+	}
+}
+
+func workflowCommandAliasTemplateNeedsOrchestration(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "..." {
+		return true
+	}
+	return strings.Contains(trimmed, "<") && strings.Contains(trimmed, ">")
 }
 
 func applyWorkflowCommandAliasArgs(input map[string]any, alias workflowCommandAlias) map[string]any {
@@ -186,9 +240,11 @@ func applyWorkflowCommandAliasArgs(input map[string]any, alias workflowCommandAl
 	rawArgs := workflowString(input["args"])
 	rendered := renderWorkflowCommandAliasArgs(alias.ArgsTemplate, rawArgs)
 	if len(rendered) == 0 {
+		next[workflowCommandAliasArgsRenderFailedKey] = true
 		return next
 	}
 	next["args"] = rendered
+	delete(next, workflowCommandAliasArgsRenderFailedKey)
 	if rawArgs != "" {
 		next["command_args_raw"] = rawArgs
 	}
@@ -226,22 +282,50 @@ func applyWorkflowCommandAliasContext(input map[string]any, alias workflowComman
 
 func renderWorkflowCommandAliasArgs(template map[string]any, rawArgs string) map[string]any {
 	tokens := workflowCommandPositionalArgs(rawArgs)
-	rendered := map[string]any{}
-	for key, value := range template {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		raw, ok := value.(string)
-		if !ok {
-			continue
-		}
-		item, include := renderWorkflowCommandAliasArg(raw, tokens, rawArgs)
-		if include {
-			rendered[key] = item
-		}
+	value, ok := renderWorkflowCommandAliasTemplateValue(template, tokens, rawArgs)
+	if !ok {
+		return nil
+	}
+	rendered, ok := value.(map[string]any)
+	if !ok {
+		return nil
 	}
 	return rendered
+}
+
+func renderWorkflowCommandAliasTemplateValue(template any, tokens []string, rawArgs string) (any, bool) {
+	switch typed := template.(type) {
+	case string:
+		return renderWorkflowCommandAliasArg(typed, tokens, rawArgs)
+	case map[string]any:
+		rendered := map[string]any{}
+		for key, value := range typed {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			item, include := renderWorkflowCommandAliasTemplateValue(value, tokens, rawArgs)
+			if !include {
+				return nil, false
+			}
+			rendered[key] = item
+		}
+		return rendered, len(rendered) > 0
+	case []any:
+		rendered := make([]any, 0, len(typed))
+		for _, value := range typed {
+			item, include := renderWorkflowCommandAliasTemplateValue(value, tokens, rawArgs)
+			if !include {
+				return nil, false
+			}
+			rendered = append(rendered, item)
+		}
+		return rendered, len(rendered) > 0
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return typed, true
+	default:
+		return nil, false
+	}
 }
 
 func renderWorkflowCommandAliasArg(template string, tokens []string, rawArgs string) (string, bool) {
@@ -259,7 +343,63 @@ func renderWorkflowCommandAliasArg(template string, tokens []string, rawArgs str
 		}
 		return tokens[index-1], strings.TrimSpace(tokens[index-1]) != ""
 	}
-	return template, true
+	rendered, ok := renderWorkflowCommandAliasStringTemplate(template, tokens, rawArgs)
+	return rendered, ok
+}
+
+func renderWorkflowCommandAliasStringTemplate(template string, tokens []string, rawArgs string) (string, bool) {
+	var builder strings.Builder
+	usedPlaceholder := false
+	for index := 0; index < len(template); {
+		if template[index] != '$' {
+			builder.WriteByte(template[index])
+			index++
+			continue
+		}
+		if strings.HasPrefix(template[index:], "$ARGUMENTS") &&
+			workflowCommandAliasPlaceholderBoundary(template, index+len("$ARGUMENTS")) {
+			raw := strings.TrimSpace(rawArgs)
+			if raw == "" {
+				return "", false
+			}
+			builder.WriteString(raw)
+			index += len("$ARGUMENTS")
+			usedPlaceholder = true
+			continue
+		}
+		next := index + 1
+		for next < len(template) && template[next] >= '0' && template[next] <= '9' {
+			next++
+		}
+		if next == index+1 {
+			builder.WriteByte(template[index])
+			index++
+			continue
+		}
+		position, err := strconv.Atoi(template[index+1 : next])
+		if err != nil || position <= 0 || position > len(tokens) {
+			return "", false
+		}
+		token := strings.TrimSpace(tokens[position-1])
+		if token == "" {
+			return "", false
+		}
+		builder.WriteString(token)
+		index = next
+		usedPlaceholder = true
+	}
+	if !usedPlaceholder {
+		return template, true
+	}
+	rendered := strings.TrimSpace(builder.String())
+	return rendered, rendered != ""
+}
+
+func workflowCommandAliasPlaceholderBoundary(value string, index int) bool {
+	if index >= len(value) {
+		return true
+	}
+	return !workflowJSIdentifierByte(value[index])
 }
 
 func workflowCommandPositionalArgs(raw string) []string {
