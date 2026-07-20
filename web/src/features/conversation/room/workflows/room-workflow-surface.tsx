@@ -1769,6 +1769,16 @@ function WorkflowChildRunSummary({
   const childWorkflowId = workflow_node_run_field(nodeRun, "child_workflow_id");
   const childStatus = childRun?.status ?? workflow_node_run_field(nodeRun, "status");
   const childSummary = childRun?.summary || workflow_node_run_output_text(nodeRun);
+  const childPhase = childRun?.latest_phase || workflow_node_run_field(nodeRun, "workflow_phase");
+  const childProgress = childRun ? workflowRunProgressFromSurface(childRun) : null;
+  const childNextAction = workflow_recovery_action_label(childRun?.recovery?.next_action ?? "", {
+    wait_for_active_nodes: t("room.workflow_waiting"),
+    retry_workflow_node: t("room.workflow_retry_node"),
+    resume_workflow: t("room.workflow_resume"),
+    redispatch_active_nodes: t("room.workflow_recover_stale_node"),
+    pause_workflow: t("room.workflow_pause"),
+    cancel_workflow: t("room.workflow_cancel_run"),
+  });
   if (!childRunId && !childWorkflowId) {
     return null;
   }
@@ -1786,6 +1796,23 @@ function WorkflowChildRunSummary({
         {childWorkflowId ? (
           <WorkflowNodeRunField label={t("room.workflow_child_workflow")} value={short_identifier(childWorkflowId)} />
         ) : null}
+        {childPhase ? (
+          <WorkflowNodeRunField label={t("room.workflow_phase")} value={childPhase} />
+        ) : null}
+        {childProgress && childProgress.nodeCount > 0 ? (
+          <WorkflowNodeRunField
+            label={t("room.workflow_progress")}
+            value={t("room.workflow_node_attempts", {
+              completed: childProgress.completedNodeCount,
+              total: childProgress.nodeCount,
+              failed: childProgress.failedNodeCount,
+              running: childProgress.runningNodeCount,
+            })}
+          />
+        ) : null}
+        {childNextAction ? (
+          <WorkflowNodeRunField label={t("room.workflow_next_action")} value={childNextAction} />
+        ) : null}
       </div>
       {childSummary ? (
         <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-default)">
@@ -1794,6 +1821,13 @@ function WorkflowChildRunSummary({
       ) : null}
     </div>
   );
+}
+
+function workflow_recovery_action_label(action: string, labels: Record<string, string>): string {
+  if (!action || action === "none") {
+    return "";
+  }
+  return labels[action] ?? workflow_readable_identifier(action);
 }
 
 function WorkflowArtifactList({ artifacts }: { artifacts: WorkflowArtifact[] }) {
@@ -1949,6 +1983,15 @@ function string_record_value(record: Record<string, unknown> | undefined, key: s
 
 function short_identifier(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
+}
+
+function workflow_readable_identifier(value: string): string {
+  return value
+    .split(/[_-]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 interface WorkflowRunGoalScopeBinding {
