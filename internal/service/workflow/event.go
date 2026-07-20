@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -81,8 +82,9 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 	if event == nil {
 		return
 	}
-	event.NodeCount = len(run.NodeRuns)
-	for _, nodeRun := range run.NodeRuns {
+	latestNodeRuns := workflowLatestNodeRunAttempts(run.NodeRuns)
+	event.NodeCount = len(latestNodeRuns)
+	for _, nodeRun := range latestNodeRuns {
 		switch nodeRun.Status {
 		case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
 			event.ActiveNodeCount++
@@ -99,6 +101,41 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 			event.RetryableNodeCount++
 		}
 	}
+}
+
+func workflowLatestNodeRunAttempts(items []protocol.WorkflowNodeRun) []protocol.WorkflowNodeRun {
+	orderedKeys := make([]string, 0, len(items))
+	latest := make(map[string]protocol.WorkflowNodeRun, len(items))
+	for index, item := range items {
+		key := workflowNodeRunAttemptKey(index, item)
+		existing, ok := latest[key]
+		if !ok {
+			orderedKeys = append(orderedKeys, key)
+			latest[key] = item
+			continue
+		}
+		if item.Attempt >= existing.Attempt {
+			latest[key] = item
+		}
+	}
+	result := make([]protocol.WorkflowNodeRun, 0, len(orderedKeys))
+	for _, key := range orderedKeys {
+		result = append(result, latest[key])
+	}
+	return result
+}
+
+func workflowNodeRunAttemptKey(index int, item protocol.WorkflowNodeRun) string {
+	if key := strings.TrimSpace(item.NodeKey); key != "" {
+		return "node_key:" + key
+	}
+	if key := strings.TrimSpace(item.NodeID); key != "" {
+		return "node_id:" + key
+	}
+	if key := strings.TrimSpace(item.NodeRunID); key != "" {
+		return "node_run_id:" + key
+	}
+	return "index:" + strconv.Itoa(index)
 }
 
 func workflowRunTrigger(run protocol.WorkflowRun) string {

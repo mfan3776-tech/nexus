@@ -32,12 +32,13 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{NodeRunID: "node-running", NodeKey: "running", Status: protocol.WorkflowNodeRunStatusRunning},
 			{NodeRunID: "node-pending", NodeKey: "pending", Status: protocol.WorkflowNodeRunStatusPending},
-			{NodeRunID: "node-succeeded", NodeKey: "succeeded", Status: protocol.WorkflowNodeRunStatusSucceeded},
+			{NodeRunID: "node-stale-failed", NodeKey: "succeeded", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
+			{NodeRunID: "node-succeeded", NodeKey: "succeeded", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
 			{NodeRunID: "node-failed", NodeKey: "failed", Status: protocol.WorkflowNodeRunStatusFailed},
 			{NodeRunID: "node-skipped", NodeKey: "skipped", Status: protocol.WorkflowNodeRunStatusSkipped},
 		},
 	}
-	nodeRun := run.NodeRuns[3]
+	nodeRun := run.NodeRuns[4]
 
 	service.notifyWorkflowNodeRunChanged(context.Background(), "node_task_failed", run, nodeRun)
 

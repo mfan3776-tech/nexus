@@ -89,6 +89,8 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 				},
 				Error: "boom",
 			},
+			{NodeRunID: "node-stale-failed", NodeKey: "prepare", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "stale failure"},
+			{NodeRunID: "node-succeeded", NodeKey: "prepare", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
 		},
 		Events: []protocol.WorkflowEvent{
 			{
@@ -387,6 +389,8 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 				},
 			},
 			NodeRuns: []protocol.WorkflowNodeRun{
+				{NodeRunID: "node-stale-failed", NodeKey: "prepare", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "stale failure"},
+				{NodeRunID: "node-succeeded", NodeKey: "prepare", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
 				{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
 			},
 		},
@@ -458,6 +462,15 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if items[0].(map[string]any)["latest_phase"] != "Verify" {
 		t.Fatalf("run list latest_phase 未从 phases 输出: %+v", items[0])
 	}
+	progress := items[0].(map[string]any)["progress"].(map[string]any)
+	if progress["node_count"] != float64(2) ||
+		progress["node_run_count"] != float64(3) ||
+		progress["completed_node_count"] != float64(2) ||
+		progress["succeeded_node_count"] != float64(1) ||
+		progress["failed_node_count"] != float64(1) ||
+		progress["retryable_node_count"] != float64(1) {
+		t.Fatalf("run progress 未按最新 attempt 输出: %+v", progress)
+	}
 	retryable := items[0].(map[string]any)["retryable_node_runs"].([]any)
 	if len(retryable) != 1 || retryable[0].(map[string]any)["node_run_id"] != "node-failed" {
 		t.Fatalf("retryable nodes 未输出: %+v", listPayload)
@@ -525,6 +538,15 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	getRun := getPayload["run"].(map[string]any)
 	if getRun["latest_phase"] != "Verify" {
 		t.Fatalf("run detail latest_phase 未从 phase checkpoint 输出: %+v", getRun)
+	}
+	detailProgress := getRun["progress"].(map[string]any)
+	if detailProgress["node_count"] != float64(2) ||
+		detailProgress["node_run_count"] != float64(3) ||
+		detailProgress["completed_node_count"] != float64(2) ||
+		detailProgress["succeeded_node_count"] != float64(1) ||
+		detailProgress["failed_node_count"] != float64(1) ||
+		detailProgress["retryable_node_count"] != float64(1) {
+		t.Fatalf("run detail progress 未按最新 attempt 输出: %+v", detailProgress)
 	}
 	events := getRun["events"].([]any)
 	if len(events) != 1 || events[0].(map[string]any)["event_type"] != "script_waiting" {

@@ -407,6 +407,7 @@ func workflowRunSummary(run protocol.WorkflowRun) map[string]any {
 		"command_name":        workflowStringValue(run.Input["command_name"]),
 		"goal_id":             run.GoalID,
 		"latest_phase":        latestRunPhaseValue(run),
+		"progress":            workflowRunProgressOutput(run),
 		"retryable_node_runs": retryableNodeRunOutputs(run),
 		"active_node_run_ids": activeNodeRunIDs(run),
 		"recovery":            workflowRecoveryOutput(run),
@@ -430,6 +431,70 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["events"] = workflowEventOutputs(run.Events)
 	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
 	return item
+}
+
+type workflowRunProgress struct {
+	NodeCount          int
+	NodeRunCount       int
+	PendingNodeCount   int
+	RunningNodeCount   int
+	ActiveNodeCount    int
+	SucceededNodeCount int
+	CompletedNodeCount int
+	FailedNodeCount    int
+	SkippedNodeCount   int
+	CancelledNodeCount int
+	RetryableNodeCount int
+}
+
+func workflowRunProgressOutput(run protocol.WorkflowRun) map[string]any {
+	progress := workflowRunProgressSnapshot(run)
+	return map[string]any{
+		"node_count":           progress.NodeCount,
+		"node_run_count":       progress.NodeRunCount,
+		"pending_node_count":   progress.PendingNodeCount,
+		"running_node_count":   progress.RunningNodeCount,
+		"active_node_count":    progress.ActiveNodeCount,
+		"succeeded_node_count": progress.SucceededNodeCount,
+		"completed_node_count": progress.CompletedNodeCount,
+		"failed_node_count":    progress.FailedNodeCount,
+		"skipped_node_count":   progress.SkippedNodeCount,
+		"cancelled_node_count": progress.CancelledNodeCount,
+		"retryable_node_count": progress.RetryableNodeCount,
+	}
+}
+
+func workflowRunProgressSnapshot(run protocol.WorkflowRun) workflowRunProgress {
+	progress := workflowRunProgress{
+		NodeRunCount: len(run.NodeRuns),
+	}
+	for _, nodeRun := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
+		progress.NodeCount++
+		switch nodeRun.Status {
+		case protocol.WorkflowNodeRunStatusPending:
+			progress.PendingNodeCount++
+			progress.ActiveNodeCount++
+		case protocol.WorkflowNodeRunStatusRunning:
+			progress.RunningNodeCount++
+			progress.ActiveNodeCount++
+		case protocol.WorkflowNodeRunStatusSucceeded:
+			progress.SucceededNodeCount++
+			progress.CompletedNodeCount++
+		case protocol.WorkflowNodeRunStatusFailed:
+			progress.FailedNodeCount++
+			progress.CompletedNodeCount++
+		case protocol.WorkflowNodeRunStatusSkipped:
+			progress.SkippedNodeCount++
+			progress.CompletedNodeCount++
+		case protocol.WorkflowNodeRunStatusCancelled:
+			progress.CancelledNodeCount++
+			progress.CompletedNodeCount++
+		}
+		if isRetryableNodeStatus(nodeRun.Status) {
+			progress.RetryableNodeCount++
+		}
+	}
+	return progress
 }
 
 func workflowRunOutput(run *protocol.WorkflowRun) map[string]any {
@@ -529,8 +594,8 @@ func workflowArtifactOutputs(items []protocol.WorkflowArtifact) []map[string]any
 
 func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	result := []map[string]any{}
-	for _, item := range run.NodeRuns {
-		if isLatestNodeAttempt(run.NodeRuns, item) && isRetryableNodeStatus(item.Status) {
+	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
+		if isRetryableNodeStatus(item.Status) {
 			result = append(result, workflowNodeRunOutput(item))
 		}
 	}
@@ -636,7 +701,7 @@ func workflowRecoverySuggestedTools(
 
 func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	result := []map[string]any{}
-	for _, item := range run.NodeRuns {
+	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
 		if strings.TrimSpace(item.TaskID) == "" && !activeWorkflowChildNodeRun(item) {
 			continue
 		}
@@ -665,7 +730,7 @@ func firstWorkflowNodeString(source map[string]any, keys ...string) string {
 
 func activeNodeRunIDs(run protocol.WorkflowRun) []string {
 	result := []string{}
-	for _, item := range run.NodeRuns {
+	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
 		if item.Status == protocol.WorkflowNodeRunStatusRunning {
 			result = append(result, item.NodeRunID)
 		}
@@ -673,13 +738,39 @@ func activeNodeRunIDs(run protocol.WorkflowRun) []string {
 	return result
 }
 
-func isLatestNodeAttempt(items []protocol.WorkflowNodeRun, candidate protocol.WorkflowNodeRun) bool {
-	for _, item := range items {
-		if item.NodeKey == candidate.NodeKey && item.Attempt > candidate.Attempt {
-			return false
+func latestWorkflowNodeRunAttempts(items []protocol.WorkflowNodeRun) []protocol.WorkflowNodeRun {
+	orderedKeys := make([]string, 0, len(items))
+	latest := make(map[string]protocol.WorkflowNodeRun, len(items))
+	for index, item := range items {
+		key := workflowNodeRunAttemptKey(index, item)
+		existing, ok := latest[key]
+		if !ok {
+			orderedKeys = append(orderedKeys, key)
+			latest[key] = item
+			continue
+		}
+		if item.Attempt >= existing.Attempt {
+			latest[key] = item
 		}
 	}
-	return true
+	result := make([]protocol.WorkflowNodeRun, 0, len(orderedKeys))
+	for _, key := range orderedKeys {
+		result = append(result, latest[key])
+	}
+	return result
+}
+
+func workflowNodeRunAttemptKey(index int, item protocol.WorkflowNodeRun) string {
+	if key := strings.TrimSpace(item.NodeKey); key != "" {
+		return "node_key:" + key
+	}
+	if key := strings.TrimSpace(item.NodeID); key != "" {
+		return "node_id:" + key
+	}
+	if key := strings.TrimSpace(item.NodeRunID); key != "" {
+		return "node_run_id:" + key
+	}
+	return fmt.Sprintf("index:%d", index)
 }
 
 func isRetryableNodeStatus(status protocol.WorkflowNodeRunStatus) bool {
