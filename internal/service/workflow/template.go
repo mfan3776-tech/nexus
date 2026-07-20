@@ -47,11 +47,13 @@ function workflowMetadata(label, task = {}) {
   };
 }
 
+phase("Discovery");
 const discovery = await agent(
   "Clarify the workflow objective, constraints, DAG nodes, and required evidence.\n\n" +
     "Objective:\n" + objective,
   {
     label: "discovery",
+    phase: "Discovery",
     checkpoint: "discovery",
     metadata: workflowMetadata("discovery"),
     retry: { maxAttempts: meta.maxRetries },
@@ -65,9 +67,11 @@ const tasks = discovery.tasks ?? [
   },
 ];
 
+phase("Parallel work");
 const work = await pipeline(tasks, task =>
   agent(task.prompt ?? String(task), {
     label: task.label ?? "workflow-node",
+    phase: "Parallel work",
     checkpoint: "node:" + (task.label ?? "workflow-node"),
     agentType: task.agentType ?? task.agent_type,
     metadata: workflowMetadata(task.label ?? "workflow-node", task),
@@ -90,8 +94,10 @@ if (failed.length > 0) {
   };
 }
 
+phase("Synthesis");
 const synthesis = await agent("Synthesize node outputs into the Room goal with evidence and open questions.", {
   label: "synthesis",
+  phase: "Synthesis",
   checkpoint: "synthesis",
   metadata: workflowMetadata("synthesis"),
   retry: { maxAttempts: meta.maxRetries },

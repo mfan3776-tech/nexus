@@ -3060,11 +3060,24 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 		t.Skip("node is not installed")
 	}
 	ctx := context.Background()
+	script := DefaultScript("default-flow", "Default workflow")
+	for _, snippet := range []string{
+		`phase("Discovery");`,
+		`phase("Parallel work");`,
+		`phase("Synthesis");`,
+		`phase: "Discovery"`,
+		`phase: "Parallel work"`,
+		`phase: "Synthesis"`,
+	} {
+		if !strings.Contains(script, snippet) {
+			t.Fatalf("default script missing phase snippet %q:\n%s", snippet, script)
+		}
+	}
 	definition := protocol.WorkflowDefinition{
 		WorkflowID: "wf-default",
 		Name:       "default-flow",
 		Title:      "Default flow",
-		Script:     DefaultScript("default-flow", "Default workflow"),
+		Script:     script,
 	}
 	run := protocol.WorkflowRun{
 		RunID:      "run-default",
@@ -3086,8 +3099,16 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 	if !result.Pending || len(result.AgentCalls) != 1 {
 		t.Fatalf("default script agent calls = %+v", result.AgentCalls)
 	}
+	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Discovery" {
+		t.Fatalf("default script phase checkpoints = %+v", result.Checkpoints)
+	}
+	phaseData, _ := workflowMap(result.Checkpoints[0].Data)
+	if phaseData["type"] != "phase" {
+		t.Fatalf("default script phase checkpoint data = %+v", result.Checkpoints[0])
+	}
 	call := result.AgentCalls[0]
 	if call.Label != "discovery" ||
+		call.Phase != "Discovery" ||
 		call.Checkpoint != "discovery" ||
 		call.Metadata["node_key"] != "discovery" ||
 		call.Metadata["node_run_id"] != "nr-discovery" {
