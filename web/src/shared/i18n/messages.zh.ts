@@ -592,6 +592,7 @@ export const zhMessages = {
   "room.workflows_title": "Workflow 编排",
   "room.workflow_definitions": "定义",
   "room.workflow_commands": "斜杠命令",
+  "room.workflow_command_orchestrated": "编排",
   "room.workflow_nodes": "节点 DAG",
   "room.workflow_phases": "Workflow 阶段",
   "room.workflow_script": "JS 脚本模板",

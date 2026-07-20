@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced persisted Workflow events and artifacts in model-visible Workflow run details so agents can inspect checkpoints, logs, and saved outputs before resuming or retrying.
 - Surfaced Workflow node run input and output in model-visible run details so agents can inspect original prompts, schemas, call keys, and failed patches before retrying.
 - Show Workflow definition source and synced file paths in the Room Workflow surface so Claude-compatible file workflows remain traceable after import.
+- Show Workflow command argument hints and command-orchestration labels in the Room Workflow surface.
 - Show Claude Workflow `whenToUse` text in slash-command suggestions when synced workflows provide it.
 - Show Workflow script checkpoints, logs, agent calls, and completion values in Room run event details so long-running runs are easier to audit after resume or retry.
 - Show Workflow script phases separately from checkpoints in Room run event details.

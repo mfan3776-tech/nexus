@@ -594,6 +594,7 @@ export const enMessages: Record<TranslationKey, string> = {
   "room.workflows_title": "Workflow orchestration",
   "room.workflow_definitions": "Definitions",
   "room.workflow_commands": "Slash commands",
+  "room.workflow_command_orchestrated": "orchestrated",
   "room.workflow_nodes": "Node DAG",
   "room.workflow_phases": "Workflow phases",
   "room.workflow_script": "JS script template",

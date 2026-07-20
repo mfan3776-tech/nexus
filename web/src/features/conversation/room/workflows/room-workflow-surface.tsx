@@ -426,13 +426,10 @@ export function RoomWorkflowSurface({
           </div>
           <div className="space-y-1.5">
             {commands.slice(0, 6).map((command) => (
-              <div
-                className="flex min-w-0 items-center justify-between gap-2 rounded-[7px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2.5 py-1.5"
+              <WorkflowCommandItem
+                command={command}
                 key={`${command.source}:${command.command_name}`}
-              >
-                <code className="truncate text-[11px] font-semibold text-(--text-strong)">/{command.command_name}</code>
-                <span className="shrink-0 text-[10px] text-(--text-soft)">{command.source}</span>
-              </div>
+              />
             ))}
           </div>
         </div>
@@ -471,6 +468,40 @@ export function RoomWorkflowSurface({
         )}
       </section>
     </WorkspaceSurfaceView>
+  );
+}
+
+function WorkflowCommandItem({ command }: { command: WorkflowCommand }) {
+  const { t } = useI18n();
+  const description = workflow_command_description(command);
+  const argument_hint = command.argument_hint?.trim() ?? "";
+  return (
+    <div
+      className="min-w-0 rounded-[7px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2.5 py-1.5"
+      title={workflow_command_title(command, description, argument_hint)}
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <code className="truncate text-[11px] font-semibold text-(--text-strong)">/{command.command_name}</code>
+        <span className="flex shrink-0 items-center gap-1">
+          {command.requires_command_orchestration ? (
+            <span className="rounded-[5px] bg-[color:color-mix(in_srgb,#d97757_10%,transparent)] px-1.5 py-0.5 text-[10px] font-semibold text-[#b65f3b]">
+              {t("room.workflow_command_orchestrated")}
+            </span>
+          ) : null}
+          <span className="text-[10px] text-(--text-soft)">{command.source}</span>
+        </span>
+      </div>
+      {argument_hint ? (
+        <code className="mt-1 block truncate text-[10.5px] text-(--text-soft)">
+          {argument_hint}
+        </code>
+      ) : null}
+      {description ? (
+        <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-soft)">
+          {description}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -937,6 +968,18 @@ function workflow_definition_command_warning(
   }
   const command = workflow_metadata_string(definition, "requested_command_name") || definition.name;
   return formatConflict(`/${command}`);
+}
+
+function workflow_command_description(command: WorkflowCommand): string {
+  return (command.when_to_use?.trim() || command.description?.trim() || "");
+}
+
+function workflow_command_title(command: WorkflowCommand, description: string, argument_hint: string): string {
+  return [
+    `/${command.command_name}`,
+    argument_hint,
+    description,
+  ].filter(Boolean).join("\n");
 }
 
 function WorkflowSourcePill({ label, title }: { label: string; title?: string }) {
