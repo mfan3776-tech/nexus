@@ -273,6 +273,24 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       status: "paused",
       latest_phase: "Approval",
     }),
+    event("tool-started", "2026-07-04T12:03:00Z", {
+      action: "workflow_tool_call_started",
+      workflow_id: "wf-tool",
+      run_id: "run-tool",
+      node_key: "publish",
+      attempt: 1,
+      status: "running",
+      latest_phase: "Notify",
+    }),
+    event("tool-completed", "2026-07-04T12:04:00Z", {
+      action: "workflow_tool_call_succeeded",
+      workflow_id: "wf-tool",
+      run_id: "run-tool",
+      node_key: "publish",
+      attempt: 1,
+      status: "running",
+      latest_phase: "Notify",
+    }),
   ], 5);
 
   const review = activities.find((activity) => activity.runId === "run-review");
@@ -288,9 +306,17 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.equal(parent.completedNodeCount, 1);
   assert.equal(parent.activeNodeCount, 0);
   assert.equal(parent.needsAttention, false);
+
+  const tool = activities.find((activity) => activity.runId === "run-tool");
+  assert.ok(tool, "tool workflow run should stay visible");
+  assert.equal(tool.latestNodeKey, "publish");
+  assert.equal(tool.latestAttempt, 1);
+  assert.equal(tool.completedNodeCount, 1);
+  assert.equal(tool.activeNodeCount, 0);
+  assert.equal(tool.needsAttention, false);
 });
 
-test("Room Workflow event details expose child workflow calls", async () => {
+test("Room Workflow event details expose child workflow and tool calls", async () => {
   const { workflowEventDetails } = await server.ssrLoadModule(
     "/src/features/conversation/room/workflows/room-workflow-event-model.ts",
   );
@@ -306,6 +332,13 @@ test("Room Workflow event details expose child workflow calls", async () => {
         label: "modernize",
         phase: "Command",
       }],
+      tool_calls: [{
+        key: "tool:publish",
+        server: "nexus_room",
+        name: "publish_public_message",
+        label: "publish",
+        phase: "Notify",
+      }],
     },
     created_at: "2026-07-04T12:00:00Z",
   });
@@ -313,6 +346,10 @@ test("Room Workflow event details expose child workflow calls", async () => {
   assert.ok(
     details.includes("Workflow modernize (Command)"),
     `expected child workflow detail, got ${JSON.stringify(details)}`,
+  );
+  assert.ok(
+    details.includes("Tool publish (Notify)"),
+    `expected tool call detail, got ${JSON.stringify(details)}`,
   );
 });
 

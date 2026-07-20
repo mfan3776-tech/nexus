@@ -175,6 +175,7 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 		roundContextMCPBuilder(workflowBuilder),
 		roundContextMCPBuilder(roomBuilder),
 	)
+	workflowService.SetToolRunner(newWorkflowToolRunner(mcpBuilder))
 	dmService.SetMCPServerBuilder(mcpBuilder)
 	roomRealtime.SetMCPServerBuilder(mcpBuilder)
 

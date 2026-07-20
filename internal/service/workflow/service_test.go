@@ -4310,6 +4310,84 @@ return { status: "succeeded", summary: synthesis.summary };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeCapturesToolCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-tool-call",
+		Name:       "tool-call-flow",
+		Title:      "Tool call flow",
+		Script: `const result = await tool("nexus_room.publish_public_message", {
+  content: "Tool says " + input.topic,
+}, {
+  key: "publish",
+  label: "publish",
+  checkpoint: "tool:publish",
+  phase: "Notify",
+  retry: { maxAttempts: 2 },
+  metadata: { node_key: "publish", audience: "room" },
+});
+return { status: "succeeded", summary: result.structured_content.message };`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-tool-call",
+		Input: map[string]any{
+			"topic": "workflow",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending ||
+		len(result.ToolCalls) != 1 ||
+		len(result.AgentCalls) != 0 ||
+		len(result.RoomCalls) != 0 {
+		t.Fatalf("tool call result = %+v", result)
+	}
+	call := result.ToolCalls[0]
+	if call.Key != "tool:publish" ||
+		call.Server != "nexus_room" ||
+		call.Name != "publish_public_message" ||
+		call.Label != "publish" ||
+		call.Checkpoint != "tool:publish" ||
+		call.Phase != "Notify" ||
+		workflowString(call.Arguments["content"]) != "Tool says workflow" ||
+		call.Metadata["node_key"] != "publish" ||
+		call.Metadata["audience"] != "room" ||
+		workflowScriptBudgetInt(call.Retry["maxAttempts"]) != 2 {
+		t.Fatalf("tool call = %+v", call)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID:    "nr-publish",
+			NodeKey:      "publish",
+			Status:       protocol.WorkflowNodeRunStatusSucceeded,
+			ExecutorType: protocol.WorkflowExecutorTypeTool,
+			Input:        map[string]any{"call_key": "tool:publish"},
+			Output: map[string]any{
+				"patch": map[string]any{
+					"structured_content": map[string]any{"message": "published"},
+				},
+			},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending ||
+		len(result.ToolCalls) != 0 ||
+		!ok ||
+		value["summary"] != "published" {
+		t.Fatalf("resumed tool call result = %+v", result)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
@@ -4667,6 +4745,245 @@ return {
 	}
 	if _, ok := workflowRunEventByType(run.Events, "workflow_child_run_completed"); !ok {
 		t.Fatalf("workflow_child_run_completed event missing: %+v", run.Events)
+	}
+}
+
+func TestCreateRunExecutesToolCallAndResumesParent(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 13, 0, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	var toolRequests []ToolRequest
+	service.SetToolRunner(func(_ context.Context, request ToolRequest) (ToolResponse, error) {
+		toolRequests = append(toolRequests, request)
+		return ToolResponse{
+			Server: request.Server,
+			Name:   request.Name,
+			StructuredContent: map[string]any{
+				"message": "tool processed " + workflowString(request.Arguments["topic"]),
+			},
+		}, nil
+	})
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "tool-parent-flow",
+		Title:       "Tool parent flow",
+		Script: `const result = await tool({
+  server: "nexus_fake",
+  name: "echo",
+  arguments: { topic: input.topic },
+  key: "echo",
+  label: "echo",
+  phase: "Tool",
+  retry: { maxAttempts: 2 },
+  metadata: { node_key: "echo" },
+});
+return {
+  status: "succeeded",
+  summary: result.structured_content.message,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionKey := protocol.BuildRoomSharedSessionKey("conversation-1")
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     sessionKey,
+		Input: map[string]any{
+			"topic":                "workflow",
+			"agent_id":             "agent-host",
+			"source_context_label": "Workflow Room",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusSucceeded ||
+		run.Summary != "tool processed workflow" ||
+		len(room.requests) != 0 ||
+		len(toolRequests) != 1 {
+		t.Fatalf("tool run = %+v roomRequests=%d toolRequests=%+v", run, len(room.requests), toolRequests)
+	}
+	request := toolRequests[0]
+	if request.OwnerUserID != "owner-1" ||
+		request.CurrentAgentID != "agent-host" ||
+		request.SessionKey != sessionKey ||
+		request.RoomID != "room-1" ||
+		request.ConversationID != "conversation-1" ||
+		request.SourceContextLabel != "Workflow Room" ||
+		request.WorkflowID != definition.WorkflowID ||
+		request.RunID != run.RunID ||
+		request.NodeRunID == "" ||
+		request.NodeKey != "echo" ||
+		request.Server != "nexus_fake" ||
+		request.Name != "echo" ||
+		workflowString(request.Arguments["topic"]) != "workflow" {
+		t.Fatalf("tool request = %+v", request)
+	}
+	event, ok := workflowRunEventByType(run.Events, "script_yielded")
+	if !ok {
+		t.Fatalf("script_yielded event missing: %+v", run.Events)
+	}
+	calls, _ := event.Payload["tool_calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("tool_calls payload = %+v", event.Payload["tool_calls"])
+	}
+	call, _ := workflowMap(calls[0])
+	if workflowString(call["key"]) != "tool:echo" ||
+		workflowString(call["server"]) != "nexus_fake" ||
+		workflowString(call["name"]) != "echo" ||
+		workflowString(call["label"]) != "echo" ||
+		workflowString(call["phase"]) != "Tool" {
+		t.Fatalf("tool call event payload = %+v", call)
+	}
+	var nodeRun protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeTool {
+			nodeRun = candidate
+			break
+		}
+	}
+	patch, _ := workflowMap(nodeRun.Output["patch"])
+	structured, _ := workflowMap(patch["structured_content"])
+	if nodeRun.NodeRunID == "" ||
+		nodeRun.Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		nodeRun.ExecutorRef != "nexus_fake.echo" ||
+		workflowNodeRunCallKey(nodeRun) != "tool:echo" ||
+		workflowString(nodeRun.Input["tool_server"]) != "nexus_fake" ||
+		workflowString(nodeRun.Input["tool_name"]) != "echo" ||
+		workflowString(structured["message"]) != "tool processed workflow" {
+		t.Fatalf("tool node run = %+v", nodeRun)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_tool_call_started"); !ok {
+		t.Fatalf("workflow_tool_call_started event missing: %+v", run.Events)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_tool_call_succeeded"); !ok {
+		t.Fatalf("workflow_tool_call_succeeded event missing: %+v", run.Events)
+	}
+}
+
+func TestWorkflowToolCallAutoRetryRunsToolAgain(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 13, 20, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	service.SetRoomRunner(&fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	})
+	callCount := 0
+	service.SetToolRunner(func(_ context.Context, request ToolRequest) (ToolResponse, error) {
+		callCount++
+		if callCount == 1 {
+			return ToolResponse{Server: request.Server, Name: request.Name}, errors.New("temporary tool failure")
+		}
+		return ToolResponse{
+			Server: request.Server,
+			Name:   request.Name,
+			StructuredContent: map[string]any{
+				"message": "recovered",
+			},
+		}, nil
+	})
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "tool-retry-flow",
+		Title:       "Tool retry flow",
+		Script: `const result = await tool({
+  server: "nexus_fake",
+  name: "unstable",
+  arguments: { topic: input.topic },
+  key: "unstable",
+  label: "unstable",
+  retry: { maxAttempts: 2 },
+  metadata: { node_key: "unstable" },
+});
+return {
+  status: "succeeded",
+  summary: result.structured_content.message,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		Input: map[string]any{
+			"topic":    "retry",
+			"agent_id": "agent-host",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if callCount != 2 ||
+		run.Status != protocol.WorkflowRunStatusSucceeded ||
+		run.Summary != "recovered" {
+		t.Fatalf("retried tool run = %+v callCount=%d", run, callCount)
+	}
+	var failedAttempt protocol.WorkflowNodeRun
+	var succeededAttempt protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType != protocol.WorkflowExecutorTypeTool {
+			continue
+		}
+		switch candidate.Attempt {
+		case 1:
+			failedAttempt = candidate
+		case 2:
+			succeededAttempt = candidate
+		}
+	}
+	if failedAttempt.NodeRunID == "" ||
+		failedAttempt.Status != protocol.WorkflowNodeRunStatusFailed ||
+		failedAttempt.Error != "temporary tool failure" ||
+		succeededAttempt.NodeRunID == "" ||
+		succeededAttempt.Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		workflowNodeRunCallKey(succeededAttempt) != workflowNodeRunCallKey(failedAttempt) {
+		t.Fatalf("tool retry node runs = %+v", run.NodeRuns)
+	}
+	retryRequest, _ := workflowMap(succeededAttempt.Input["retry_request"])
+	if workflowString(retryRequest["retry_of_node_run_id"]) != failedAttempt.NodeRunID {
+		t.Fatalf("retry request = %+v", succeededAttempt.Input)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_tool_call_failed"); !ok {
+		t.Fatalf("workflow_tool_call_failed event missing: %+v", run.Events)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_tool_call_succeeded"); !ok {
+		t.Fatalf("workflow_tool_call_succeeded event missing: %+v", run.Events)
 	}
 }
 

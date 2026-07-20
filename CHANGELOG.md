@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
+- Added JS Workflow `tool()` / `Tool()` calls backed by in-process Nexus MCP tools so scripts can execute tool executor nodes with durable node attempts, structured outputs, retries, and resume.
 - Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added structured Claude command alias args templates so nested object/array args, `$ARGUMENTS`, and embedded positional placeholders such as `deep-$2` can launch reusable JS workflows directly when fully renderable.
@@ -103,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sent Claude command aliases back through command orchestration when their structured args templates cannot be fully rendered from the slash-command invocation.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
+- Retried failed Workflow tool executor nodes through the original in-process MCP tool call, preserving call keys and retry provenance before parent script recovery.
 - Counted Workflow run progress and retryable-node snapshots from each node's latest attempt so stale failed attempts no longer keep Goal or model-visible recovery state in retry mode after a retry succeeds.
 - Kept model-visible child Workflow summaries aligned to each parent node's latest attempt so stale child runs from earlier attempts no longer appear as current parent recovery context.
 - Kept stale Workflow node attempts from hiding Room resume controls or surfacing obsolete retry buttons after a later attempt succeeds.

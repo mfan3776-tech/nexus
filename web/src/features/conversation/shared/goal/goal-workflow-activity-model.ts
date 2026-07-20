@@ -180,9 +180,11 @@ function nodeStatusFromAction(action: string): WorkflowNodeRunStatus | "" {
     case "node_retry_dispatched":
     case "node_retry_queued":
     case "workflow_child_run_started":
+    case "workflow_tool_call_started":
       return "running";
     case "node_task_succeeded":
     case "workflow_child_run_completed":
+    case "workflow_tool_call_succeeded":
       return "succeeded";
     default:
       return "";

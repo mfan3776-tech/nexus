@@ -39,6 +39,7 @@ func newWorkflowMCPBuilder(
 			return nil
 		}
 		sctx := workflowmcpcontract.ServerContext{
+			CurrentAgentID:     strings.TrimSpace(agentID),
 			CurrentSessionKey:  strings.TrimSpace(sessionKey),
 			RoomID:             strings.TrimSpace(sourceContextID),
 			ConversationID:     strings.TrimSpace(parsed.ConversationID),

@@ -367,6 +367,12 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 		"trigger":      "workflow_tool",
 		"command_name": commandName,
 	}
+	if agentID := strings.TrimSpace(sctx.CurrentAgentID); agentID != "" {
+		input["agent_id"] = agentID
+	}
+	if label := strings.TrimSpace(sctx.SourceContextLabel); label != "" {
+		input["source_context_label"] = label
+	}
 	if rawArgs, ok := args["args"]; ok {
 		input["args"] = rawArgs
 		if prompt := strings.TrimSpace(stringValue(args["prompt"])); prompt != "" {

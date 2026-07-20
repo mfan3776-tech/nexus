@@ -56,6 +56,14 @@ export function workflowEventDetails(event: WorkflowEvent): string[] {
       roomCalls.length,
     ));
   }
+  const toolCalls = workflowEventRecords(payload.tool_calls);
+  if (toolCalls.length > 0) {
+    details.push(workflowEventListDetail(
+      "Tool",
+      toolCalls.map(workflowEventToolCallLabel).filter(Boolean),
+      toolCalls.length,
+    ));
+  }
   const humanCalls = workflowEventRecords(payload.human_calls);
   if (humanCalls.length > 0) {
     details.push(workflowEventListDetail(
@@ -164,6 +172,16 @@ function workflowEventWorkflowCallLabel(item: Record<string, unknown>): string {
     stringRecordValue(item, "workflow_id") ||
     stringRecordValue(item, "checkpoint") ||
     stringRecordValue(item, "key");
+  const phase = stringRecordValue(item, "phase");
+  return phase && label ? `${label} (${phase})` : label;
+}
+
+function workflowEventToolCallLabel(item: Record<string, unknown>): string {
+  const name = stringRecordValue(item, "name") || stringRecordValue(item, "key");
+  const server = stringRecordValue(item, "server");
+  const label = stringRecordValue(item, "label") ||
+    (server && name ? `${server}.${name}` : name) ||
+    stringRecordValue(item, "checkpoint");
   const phase = stringRecordValue(item, "phase");
   return phase && label ? `${label} (${phase})` : label;
 }

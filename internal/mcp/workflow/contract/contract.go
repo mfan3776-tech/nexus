@@ -13,6 +13,7 @@ const ServerName = "nexus_workflow"
 // ServerContext 承载当前 Room runtime 的 workflow 启动上下文。
 type ServerContext struct {
 	OwnerUserID        string
+	CurrentAgentID     string
 	CurrentSessionKey  string
 	RoomID             string
 	ConversationID     string

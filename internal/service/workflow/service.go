@@ -15,6 +15,7 @@ import (
 type Service struct {
 	repo             *workflowstore.Repository
 	room             roomRunner
+	toolRunner       ToolRunner
 	taskStopper      workflowTaskStopper
 	notifier         workflowChangeNotifier
 	nowFn            func() time.Time
@@ -34,12 +35,55 @@ func NewService(repo *workflowstore.Repository) *Service {
 	}
 }
 
+// ToolRequest 描述 workflow tool() 节点要调用的内建 MCP 工具。
+type ToolRequest struct {
+	OwnerUserID        string
+	CurrentAgentID     string
+	SessionKey         string
+	RoomID             string
+	ConversationID     string
+	SourceContextType  string
+	SourceContextID    string
+	SourceContextLabel string
+	GoalID             string
+	GoalTaskID         string
+	WorkflowID         string
+	RunID              string
+	NodeRunID          string
+	NodeKey            string
+	Server             string
+	Name               string
+	Arguments          map[string]any
+	Metadata           map[string]any
+}
+
+// ToolResponse 是 workflow tool() 节点持久化并返回给 JS 脚本的工具结果。
+type ToolResponse struct {
+	Server            string
+	Name              string
+	Content           []map[string]any
+	StructuredContent map[string]any
+	Meta              map[string]any
+	IsError           bool
+}
+
+// ToolRunner 执行 workflow tool() 节点。
+type ToolRunner func(context.Context, ToolRequest) (ToolResponse, error)
+
 // SetRoomRunner 注入 Room runtime，用于把 workflow run 派发到 Room 主执行链。
 func (s *Service) SetRoomRunner(room roomRunner) {
 	if s == nil {
 		return
 	}
 	s.room = room
+}
+
+// SetToolRunner 注入内建 MCP 工具执行器，用于 workflow JS tool() 节点。
+func (s *Service) SetToolRunner(runner ToolRunner) {
+	if s == nil {
+		return
+	}
+	s.toolRunner = runner
 }
 
 // SetTaskStopper 注入 runtime task 停止能力，用于取消 workflow 时停止已派发节点。

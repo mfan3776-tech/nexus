@@ -211,6 +211,24 @@ function workflow_room_call_key(call, occurrence = 0) {
   return "room2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
+function workflow_tool_call_key(call, occurrence = 0) {
+  const payload = {
+    server: call.server,
+    name: call.name,
+    arguments: call.arguments,
+    label: call.label,
+    checkpoint: call.checkpoint,
+    phase: call.phase,
+    metadata: metadata_for_call_key(call.metadata),
+    retry: call.retry,
+  };
+  if (occurrence > 0) {
+    payload.occurrence = occurrence;
+    return "tool3:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+  }
+  return "tool2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+}
+
 function workflow_human_call_key(call, occurrence = 0) {
   const payload = {
     prompt: call.prompt,
@@ -251,6 +269,30 @@ function format_log_arg(value) {
   } catch (_error) {
     return String(value);
   }
+}
+
+function parse_tool_ref(value) {
+  const text = String(value ?? "").trim();
+  if (!text) {
+    return { server: "", name: "" };
+  }
+  if (text.startsWith("mcp__")) {
+    const parts = text.split("__").filter(Boolean);
+    if (parts.length >= 3) {
+      return {
+        server: parts[1],
+        name: parts.slice(2).join("__"),
+      };
+    }
+  }
+  const dot = text.indexOf(".");
+  if (dot > 0 && dot + 1 < text.length) {
+    return {
+      server: text.slice(0, dot),
+      name: text.slice(dot + 1),
+    };
+  }
+  return { server: "", name: text };
 }
 
 class WorkflowPending extends Error {
@@ -328,6 +370,9 @@ async function main() {
   const room_calls = [];
   const room_call_keys = new Set();
   const room_call_occurrences = new Map();
+  const tool_calls = [];
+  const tool_call_keys = new Set();
+  const tool_call_occurrences = new Map();
   const human_calls = [];
   const human_call_keys = new Set();
   const human_call_occurrences = new Map();
@@ -419,6 +464,84 @@ async function main() {
     if (!room_call_keys.has(call.key)) {
       room_calls.push(call);
       room_call_keys.add(call.key);
+    }
+    return pending_agent_result();
+  }
+
+  function tool(spec = {}, args_value = undefined, options = {}) {
+    const value = spec && typeof spec === "object" && !Array.isArray(spec)
+      ? spec
+      : null;
+    const option_source = value
+      ? { ...value, ...(options && typeof options === "object" && !Array.isArray(options) ? options : {}) }
+      : (options && typeof options === "object" && !Array.isArray(options) ? options : {});
+    const ref = parse_tool_ref(
+      value
+        ? first_defined(value.ref, value.toolRef, value.tool_ref, value.name, value.tool, value.tool_name)
+        : spec,
+    );
+    const server = String(first_defined(
+      option_source.server,
+      option_source.serverName,
+      option_source.server_name,
+      option_source.mcpServer,
+      option_source.mcp_server,
+      ref.server,
+    ) || "");
+    const name = String(first_defined(
+      option_source.name,
+      option_source.tool,
+      option_source.toolName,
+      option_source.tool_name,
+      ref.name,
+    ) || "");
+    if (!name.trim()) {
+      throw new Error("tool(...) requires a tool name");
+    }
+    const args = value && Object.prototype.hasOwnProperty.call(value, "arguments")
+      ? value.arguments
+      : (value && Object.prototype.hasOwnProperty.call(value, "args") ? value.args : args_value);
+    const metadata = normalize_metadata(option_source.metadata);
+    const label = String(first_defined(option_source.label, name));
+    const checkpoint = option_source.checkpoint === undefined ? "" : String(option_source.checkpoint);
+    const retry_option = option_source.retry;
+    const retry = retry_option === undefined || retry_option === null ? null : safe_json(retry_option);
+    const call = {
+      server,
+      name,
+      arguments: safe_json(args ?? {}),
+      label,
+      checkpoint,
+      phase: String(option_source.phase || ""),
+      metadata,
+      metadata_strings: stringify_metadata(metadata),
+    };
+    if (retry !== null) {
+      call.retry = retry;
+    }
+    const explicit_key = explicit_call_key(
+      first_defined(option_source.key, option_source.callKey, option_source.call_key),
+      "tool",
+    );
+    const base_key = explicit_key || workflow_tool_call_key(call);
+    const occurrence = tool_call_occurrences.get(base_key) || 0;
+    tool_call_occurrences.set(base_key, occurrence + 1);
+    call.key = explicit_key
+      ? call_key_with_occurrence(base_key, occurrence)
+      : (occurrence === 0 ? base_key : workflow_tool_call_key(call, occurrence));
+    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
+      const completed = completed_agent_results[call.key];
+      if (completed_agent_result(completed)) {
+        if (completed_agent_rejected(completed)) {
+          return Promise.reject(completed_agent_error(completed));
+        }
+        return Promise.resolve(completed.value ?? null);
+      }
+      return Promise.resolve(completed);
+    }
+    if (!tool_call_keys.has(call.key)) {
+      tool_calls.push(call);
+      tool_call_keys.add(call.key);
     }
     return pending_agent_result();
   }
@@ -718,6 +841,8 @@ async function main() {
     node_runs: request.node_runs || [],
     agent,
     room,
+    tool,
+    Tool: tool,
     Workflow,
     slash,
     slashCommand: slash,
@@ -775,6 +900,7 @@ async function main() {
       agent_calls: safe_json(agent_calls),
       workflow_calls: safe_json(workflow_calls),
       room_calls: safe_json(room_calls),
+      tool_calls: safe_json(tool_calls),
       human_calls: safe_json(human_calls),
       checkpoints: safe_json(checkpoints),
       artifacts: safe_json(artifacts),

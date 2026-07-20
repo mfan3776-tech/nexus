@@ -33,6 +33,7 @@ type workflowScriptResult struct {
 	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
 	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
 	RoomCalls     []workflowScriptRoomCall     `json:"room_calls,omitempty"`
+	ToolCalls     []workflowScriptToolCall     `json:"tool_calls,omitempty"`
 	HumanCalls    []workflowScriptHumanCall    `json:"human_calls,omitempty"`
 	Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints,omitempty"`
 	Artifacts     []workflowScriptArtifact     `json:"artifacts,omitempty"`
@@ -60,6 +61,19 @@ type workflowScriptRoomCall struct {
 	Phase              string            `json:"phase,omitempty"`
 	Metadata           map[string]string `json:"metadata_strings,omitempty"`
 	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
+}
+
+type workflowScriptToolCall struct {
+	Key                string            `json:"key,omitempty"`
+	Server             string            `json:"server,omitempty"`
+	Name               string            `json:"name"`
+	Arguments          map[string]any    `json:"arguments,omitempty"`
+	Label              string            `json:"label,omitempty"`
+	Checkpoint         string            `json:"checkpoint,omitempty"`
+	Phase              string            `json:"phase,omitempty"`
+	Metadata           map[string]string `json:"metadata_strings,omitempty"`
+	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
+	Retry              map[string]any    `json:"retry,omitempty"`
 }
 
 type workflowScriptWorkflowCall struct {
@@ -151,6 +165,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
 		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
 		RoomCalls     []workflowScriptRoomCall     `json:"room_calls"`
+		ToolCalls     []workflowScriptToolCall     `json:"tool_calls"`
 		HumanCalls    []workflowScriptHumanCall    `json:"human_calls"`
 		Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints"`
 		Artifacts     []workflowScriptArtifact     `json:"artifacts"`
@@ -180,6 +195,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
 		RoomCalls:     normalizeWorkflowScriptRoomCalls(response.RoomCalls),
+		ToolCalls:     normalizeWorkflowScriptToolCalls(response.ToolCalls),
 		HumanCalls:    normalizeWorkflowScriptHumanCalls(response.HumanCalls),
 		Checkpoints:   response.Checkpoints,
 		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
@@ -348,6 +364,37 @@ func normalizeWorkflowScriptRoomCalls(calls []workflowScriptRoomCall) []workflow
 			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
 		}
 		if call.Prompt == "" {
+			continue
+		}
+		result = append(result, call)
+	}
+	return result
+}
+
+func normalizeWorkflowScriptToolCalls(calls []workflowScriptToolCall) []workflowScriptToolCall {
+	result := make([]workflowScriptToolCall, 0, len(calls))
+	for _, call := range calls {
+		call.Key = strings.TrimSpace(call.Key)
+		call.Server = normalizeWorkflowToolServer(call.Server)
+		call.Name = normalizeWorkflowToolName(call.Name)
+		call.Label = strings.TrimSpace(call.Label)
+		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
+		call.Phase = strings.TrimSpace(call.Phase)
+		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
+		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
+		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
+			call.Metadata = workflowScriptStringMetadata(call.StructuredMetadata)
+		}
+		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
+			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
+		}
+		if len(call.Retry) > 0 {
+			call.Retry = cloneMap(call.Retry)
+		}
+		if len(call.Arguments) > 0 {
+			call.Arguments = cloneMap(call.Arguments)
+		}
+		if call.Name == "" {
 			continue
 		}
 		result = append(result, call)

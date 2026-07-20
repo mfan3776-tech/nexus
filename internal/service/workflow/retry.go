@@ -186,6 +186,9 @@ func (s *Service) dispatchRetriedNodeRun(
 	if workflowNodeRunUsesWorkflowExecutor(retry) {
 		return s.dispatchRetriedWorkflowNodeRun(ctx, definition, run, previous, retry)
 	}
+	if workflowNodeRunUsesToolExecutor(retry) {
+		return s.dispatchRetriedToolNodeRun(ctx, definition, run, previous, retry)
+	}
 	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
 	if err != nil {
 		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
@@ -263,6 +266,40 @@ func (s *Service) dispatchRetriedWorkflowNodeRun(
 	updatedRun, err := s.dispatchWorkflowNodeWorkflowCall(ctx, definition, run, retry, call, workflowNodeRunCallIndex(retry), "retry")
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "workflow_child_retry_dispatched", *updatedRun)
+	}
+	return updatedRun, err
+}
+
+func (s *Service) dispatchRetriedToolNodeRun(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	previous protocol.WorkflowNodeRun,
+	retry protocol.WorkflowNodeRun,
+) (*protocol.WorkflowRun, error) {
+	call := workflowToolCallFromRetryNodeRun(retry)
+	if strings.TrimSpace(call.Key) == "" {
+		call.Key = workflowNodeRunCallKey(previous)
+	}
+	if strings.TrimSpace(call.Name) == "" {
+		return s.recordNodeRetryDispatchFailure(ctx, run, retry, newInvalidInputError("workflow tool node retry 缺少 tool name"))
+	}
+	updatedRun, err := s.dispatchWorkflowNodeToolCall(ctx, definition, run, retry, call, workflowNodeRunCallIndex(retry), "retry")
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "workflow_tool_retry_dispatched", *updatedRun)
+	}
+	if err == nil && updatedRun != nil && workflowRunStatusAutoResumable(updatedRun.Status) {
+		resumedRun, resumeErr := s.resumeWorkflowRunUnlocked(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+			ResumeEvent: &workflowResumeEvent{
+				Source: "workflow_tool_retry_completed",
+			},
+		})
+		if resumeErr != nil {
+			return resumedRun, resumeErr
+		}
+		if resumedRun != nil {
+			updatedRun = resumedRun
+		}
 	}
 	return updatedRun, err
 }

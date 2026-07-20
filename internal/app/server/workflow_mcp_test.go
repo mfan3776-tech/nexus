@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	sdkmcp "github.com/nexus-research-lab/nexus-agent-sdk-bridge/mcp"
 
+	sdktool "github.com/nexus-research-lab/nexus/internal/mcp/sdktool"
 	workflowmcpcontract "github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 )
 
 type stubWorkflowMCPAppService struct{}
@@ -95,5 +98,88 @@ func TestWorkflowMCPBuilderBindsActiveGoalBudget(t *testing.T) {
 	}
 	if sctx.GoalBudget["total"] != 1000 || sctx.GoalBudget["used"] != 350 || sctx.GoalBudget["remaining"] != 650 {
 		t.Fatalf("goal budget 不正确: %+v", sctx.GoalBudget)
+	}
+}
+
+func TestWorkflowToolRunnerCallsInProcessSDKServer(t *testing.T) {
+	var captured struct {
+		agentID            string
+		sessionKey         string
+		roundID            string
+		sourceContextType  string
+		sourceContextID    string
+		sourceContextLabel string
+		args               map[string]any
+	}
+	builder := func(
+		agentID string,
+		sessionKey string,
+		roundID string,
+		sourceContextType string,
+		sourceContextID string,
+		sourceContextLabel string,
+		_ *atomic.Int64,
+	) map[string]sdkmcp.ServerConfig {
+		captured.agentID = agentID
+		captured.sessionKey = sessionKey
+		captured.roundID = roundID
+		captured.sourceContextType = sourceContextType
+		captured.sourceContextID = sourceContextID
+		captured.sourceContextLabel = sourceContextLabel
+		return map[string]sdkmcp.ServerConfig{
+			"nexus_fake": sdkmcp.SDKServerConfig{
+				Name: "nexus_fake",
+				Instance: sdktool.NewSimpleSDKMCPServer("nexus_fake", "1.0.0", []sdktool.Tool{
+					{
+						Name:        "echo",
+						Description: "Echo test input",
+						InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+						Handler: func(_ context.Context, args map[string]any) (sdktool.ToolResult, error) {
+							captured.args = args
+							return sdktool.ToolResult{
+								Content: []map[string]any{
+									{"type": "text", "text": "echoed"},
+								},
+								StructuredContent: map[string]any{
+									"message": "echo " + workflowToolString(args["text"]),
+								},
+							}, nil
+						},
+					},
+				}),
+			},
+		}
+	}
+	runner := newWorkflowToolRunner(builder)
+	response, err := runner(context.Background(), workflowsvc.ToolRequest{
+		CurrentAgentID:     "agent-1",
+		SessionKey:         protocol.BuildRoomSharedSessionKey("conversation-1"),
+		RoomID:             "room-1",
+		ConversationID:     "conversation-1",
+		SourceContextType:  "room",
+		SourceContextID:    "room-1",
+		SourceContextLabel: "Workflow Room",
+		NodeRunID:          "node-run-1",
+		Name:               "echo",
+		Arguments:          map[string]any{"text": "hello"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Server != "nexus_fake" ||
+		response.Name != "echo" ||
+		workflowToolString(response.StructuredContent["message"]) != "echo hello" ||
+		len(response.Content) != 1 ||
+		workflowToolString(response.Content[0]["text"]) != "echoed" {
+		t.Fatalf("tool response = %+v", response)
+	}
+	if captured.agentID != "agent-1" ||
+		captured.sessionKey != protocol.BuildRoomSharedSessionKey("conversation-1") ||
+		captured.roundID != "node-run-1" ||
+		captured.sourceContextType != "room" ||
+		captured.sourceContextID != "room-1" ||
+		captured.sourceContextLabel != "Workflow Room" ||
+		workflowToolString(captured.args["text"]) != "hello" {
+		t.Fatalf("captured builder/tool args = %+v", captured)
 	}
 }
