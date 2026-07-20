@@ -712,6 +712,39 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 				},
 			},
 		},
+		{
+			RunID:          "run-human",
+			WorkflowID:     "wf-human",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusPaused,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "human-flow"},
+			Events: []protocol.WorkflowEvent{
+				{
+					EventID:   "event-human",
+					RunID:     "run-human",
+					EventType: "script_waiting_for_human",
+					Payload: map[string]any{
+						"human_calls": []any{map[string]any{
+							"key":        "human:approval",
+							"label":      "approval",
+							"checkpoint": "approval",
+							"phase":      "Review",
+							"prompt":     "Approve continuation",
+						}},
+						"state": map[string]any{
+							"__human_checkpoints": map[string]any{
+								"human:approval": map[string]any{
+									"status": "waiting",
+									"prompt": "Approve continuation",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"limit": 70})
 	if isError {
@@ -812,6 +845,17 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		childNode["workflow_phase"] != "Research" {
 		t.Fatalf("child workflow active node 输出不正确: %+v", childNode)
 	}
+	humanRecovery := items[4].(map[string]any)["recovery"].(map[string]any)
+	waitingHuman := humanRecovery["waiting_human_checkpoint"].(map[string]any)
+	humanSuggestedTools := humanRecovery["suggested_tools"].([]any)
+	resumeArgs := humanSuggestedTools[0].(map[string]any)["args"].(map[string]any)
+	if humanRecovery["state"] != "waiting_for_human" ||
+		humanRecovery["next_action"] != "resume_workflow" ||
+		waitingHuman["key"] != "human:approval" ||
+		waitingHuman["prompt"] != "Approve continuation" ||
+		resumeArgs["checkpoint_key"] != "human:approval" {
+		t.Fatalf("human checkpoint recovery 摘要不正确: recovery=%+v suggested=%+v", humanRecovery, humanSuggestedTools)
+	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-1"})
 	if isError {
@@ -888,12 +932,24 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("cancel request 不正确: run=%s request=%+v", svc.cancelRunID, svc.cancelRequest)
 	}
 
-	result, isError = callWorkflowTool(t, svc, workflowScope(), "resume_workflow", map[string]any{"run_id": "run-1", "reason": "continue after checkpoint"})
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "resume_workflow", map[string]any{
+		"run_id":         "run-1",
+		"reason":         "continue after checkpoint",
+		"checkpoint_key": "human:approval",
+		"response":       map[string]any{"approved": true},
+	})
 	if isError {
 		t.Fatalf("resume_workflow 不应失败: %s", extractWorkflowText(t, result))
 	}
-	if svc.resumeRunID != "run-1" || svc.resumeRequest.OwnerUserID != "user-1" || svc.resumeRequest.Reason != "continue after checkpoint" {
+	if svc.resumeRunID != "run-1" ||
+		svc.resumeRequest.OwnerUserID != "user-1" ||
+		svc.resumeRequest.Reason != "continue after checkpoint" ||
+		svc.resumeRequest.CheckpointKey != "human:approval" {
 		t.Fatalf("resume request 不正确: run=%s request=%+v", svc.resumeRunID, svc.resumeRequest)
+	}
+	response, _ := svc.resumeRequest.Response.(map[string]any)
+	if response["approved"] != true {
+		t.Fatalf("resume response 未透传: %+v", svc.resumeRequest.Response)
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "retry_workflow_node", map[string]any{

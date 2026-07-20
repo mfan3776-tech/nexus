@@ -2360,6 +2360,78 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 }
 
+func TestResumeRunResolvesHumanCheckpointResponse(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 19, 30, 0, 0, time.UTC)
+	}
+	service.SetRoomRunner(&fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	})
+	service.scriptExecutor = humanCheckpointResumeScript("human:approval")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "human-resume-flow",
+		Title:       "Human resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "approval", Title: "Approval", ExecutorType: protocol.WorkflowExecutorTypeHuman},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusPaused ||
+		workflowRunEventCount(run.Events, "script_waiting_for_human") != 1 {
+		t.Fatalf("initial human checkpoint run = %+v", run)
+	}
+
+	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:   "owner-1",
+		Reason:        "approved by lead",
+		CheckpointKey: "human:approval",
+		Response:      map[string]any{"note": "continue"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Status != protocol.WorkflowRunStatusSucceeded ||
+		resumed.Summary != "continue" {
+		t.Fatalf("resumed human checkpoint run = %+v", resumed)
+	}
+	resumeEvent, ok := workflowRunEventByType(resumed.Events, "run_resumed")
+	if !ok ||
+		resumeEvent.Payload["reason"] != "approved by lead" ||
+		resumeEvent.Payload["source"] != "manual" ||
+		resumeEvent.Payload["resolved_checkpoint_key"] != "human:approval" {
+		t.Fatalf("resume event = %+v", resumeEvent)
+	}
+	state, _ := workflowMap(resumeEvent.Payload["state"])
+	checkpoints, _ := workflowMap(state["__human_checkpoints"])
+	approval, _ := workflowMap(checkpoints["human:approval"])
+	response, _ := workflowMap(approval["response"])
+	if workflowString(approval["status"]) != "resumed" ||
+		workflowString(response["note"]) != "continue" {
+		t.Fatalf("resume state = %+v", resumeEvent.Payload["state"])
+	}
+}
+
 func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -3507,6 +3579,48 @@ func twoStepResumeScript(firstKey string, secondKey string) workflowScriptExecut
 	}
 }
 
+func humanCheckpointResumeScript(checkpointKey string) workflowScriptExecutor {
+	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		state := workflowScriptState(run)
+		checkpoints, _ := workflowMap(state["__human_checkpoints"])
+		checkpoint, _ := workflowMap(checkpoints[checkpointKey])
+		if workflowString(checkpoint["status"]) == "resumed" {
+			response, _ := workflowMap(checkpoint["response"])
+			return workflowScriptResult{
+				Value: map[string]any{
+					"status":  "succeeded",
+					"summary": workflowString(response["note"]),
+				},
+				State: state,
+			}, nil
+		}
+		state = map[string]any{
+			"__human_checkpoints": map[string]any{
+				checkpointKey: map[string]any{
+					"status":     "waiting",
+					"prompt":     "Approve continuation",
+					"label":      "approval",
+					"checkpoint": "approval",
+					"phase":      "Review",
+				},
+			},
+		}
+		return workflowScriptResult{
+			Pending: true,
+			State:   state,
+			HumanCalls: []workflowScriptHumanCall{
+				{
+					Key:        checkpointKey,
+					Prompt:     "Approve continuation",
+					Label:      "approval",
+					Checkpoint: "approval",
+					Phase:      "Review",
+				},
+			},
+		}, nil
+	}
+}
+
 func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID string, count int) bool {
 	for _, run := range runs {
 		if run.RunID == runID && len(run.NodeRuns) == count {
@@ -3973,6 +4087,72 @@ return {
 		value["summary"] != "facts|checked" ||
 		value["original_topic"] != "initial" {
 		t.Fatalf("restored state result = %+v", result)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeWaitsForHumanCheckpoint(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-human-checkpoint",
+		Name:       "human-checkpoint-flow",
+		Title:      "Human checkpoint flow",
+		Script: `phase("Review");
+const approval = await human("Approve " + input.topic, {
+  key: "approval",
+  label: "approval",
+  phase: "Review",
+  metadata: { topic: input.topic },
+});
+state("approval_note", approval.note || String(approval));
+return { status: "succeeded", summary: state("approval_note") };`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-human-checkpoint",
+		Input: map[string]any{
+			"topic": "release",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending ||
+		len(result.HumanCalls) != 1 ||
+		result.HumanCalls[0].Key != "human:approval" ||
+		result.HumanCalls[0].Prompt != "Approve release" {
+		t.Fatalf("human checkpoint result = %+v", result)
+	}
+	checkpoints, _ := workflowMap(result.State["__human_checkpoints"])
+	approval, _ := workflowMap(checkpoints["human:approval"])
+	if workflowString(approval["status"]) != "waiting" ||
+		workflowString(approval["prompt"]) != "Approve release" {
+		t.Fatalf("human checkpoint state = %+v", result.State)
+	}
+
+	approval["status"] = "resumed"
+	approval["response"] = map[string]any{"note": "ship it"}
+	run.Events = []protocol.WorkflowEvent{
+		{
+			EventType: "run_resumed",
+			Payload: map[string]any{
+				"state": result.State,
+			},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending ||
+		len(result.HumanCalls) != 0 ||
+		!ok ||
+		value["summary"] != "ship it" ||
+		workflowString(result.State["approval_note"]) != "ship it" {
+		t.Fatalf("resumed human checkpoint result = %+v", result)
 	}
 }
 

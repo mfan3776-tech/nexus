@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added explicit stable JS Workflow call keys through `agent(..., { key })` and `Workflow({ key, name, args })` so long-running reusable scripts can resume without depending on prompt or metadata hashes.
 - Added retry policies for JS `Workflow({ retry })` child calls so failed child workflow nodes can automatically create a new child run attempt before the parent script resumes.
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
+- Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added structured Claude command alias args templates so nested object/array args, `$ARGUMENTS`, and embedded positional placeholders such as `deep-$2` can launch reusable JS workflows directly when fully renderable.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.

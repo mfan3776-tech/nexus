@@ -16,8 +16,10 @@ func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.
 			RedispatchMissingTasks: true,
 		},
 		ResumeEvent: &workflowResumeEvent{
-			Reason: request.Reason,
-			Source: "manual",
+			Reason:        request.Reason,
+			Source:        "manual",
+			CheckpointKey: request.CheckpointKey,
+			Response:      request.Response,
 		},
 	})
 }
@@ -128,6 +130,18 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 	}
 	if !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status, options.IncludePaused) {
 		return run, nil
+	}
+	if run.Status == protocol.WorkflowRunStatusPaused && options.ResumeEvent != nil {
+		options.Dispatch = workflowDispatchOptionsForRun(*run, options.Dispatch)
+		resumed, resumeErr := s.recordRunResumed(ctx, *run, options.ResumeEvent)
+		if resumeErr != nil {
+			return nil, resumeErr
+		}
+		if resumed != nil {
+			run = resumed
+		}
+		options.ResumeEvent = nil
+		options.Dispatch.ResumeEvent = nil
 	}
 	definition, err := s.definitionForRun(ctx, *run)
 	if err != nil {

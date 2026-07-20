@@ -192,6 +192,22 @@ function workflow_child_call_key(call, occurrence = 0) {
   return "wf2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
+function workflow_human_call_key(call, occurrence = 0) {
+  const payload = {
+    prompt: call.prompt,
+    label: call.label,
+    checkpoint: call.checkpoint,
+    phase: call.phase,
+    schema: call.schema,
+    metadata: metadata_for_call_key(call.metadata),
+  };
+  if (occurrence > 0) {
+    payload.occurrence = occurrence;
+    return "human3:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+  }
+  return "human2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+}
+
 function explicit_call_key(value, prefix) {
   const text = String(value ?? "").trim();
   if (!text) {
@@ -290,6 +306,9 @@ async function main() {
   const workflow_calls = [];
   const workflow_call_keys = new Set();
   const workflow_call_occurrences = new Map();
+  const human_calls = [];
+  const human_call_keys = new Set();
+  const human_call_occurrences = new Map();
   const checkpoints = [];
   const artifacts = [];
   const logs = [];
@@ -342,6 +361,58 @@ async function main() {
     if (!agent_call_keys.has(call.key)) {
       agent_calls.push(call);
       agent_call_keys.add(call.key);
+    }
+    return pending_agent_result();
+  }
+
+  function human(prompt, options = {}) {
+    const metadata = normalize_metadata(options.metadata);
+    const label = String(options.label || options.checkpoint || "human");
+    const checkpoint = options.checkpoint === undefined ? "" : String(options.checkpoint);
+    const call = {
+      prompt: String(prompt ?? ""),
+      label,
+      checkpoint,
+      phase: String(options.phase || ""),
+      schema: safe_json(options.schema ?? null),
+      metadata,
+      metadata_strings: stringify_metadata(metadata),
+    };
+    const explicit_key = explicit_call_key(first_defined(options.key, options.callKey, options.call_key), "human");
+    const base_key = explicit_key || workflow_human_call_key(call);
+    const occurrence = human_call_occurrences.get(base_key) || 0;
+    human_call_occurrences.set(base_key, occurrence + 1);
+    call.key = explicit_key
+      ? call_key_with_occurrence(base_key, occurrence)
+      : (occurrence === 0 ? base_key : workflow_human_call_key(call, occurrence));
+
+    const checkpoints_state = workflow_state.__human_checkpoints &&
+      typeof workflow_state.__human_checkpoints === "object" &&
+      !Array.isArray(workflow_state.__human_checkpoints)
+      ? workflow_state.__human_checkpoints
+      : {};
+    const current = checkpoints_state[call.key];
+    if (current && typeof current === "object" && !Array.isArray(current)) {
+      const status = String(current.status || "").toLowerCase();
+      if (["resumed", "approved", "answered", "completed"].includes(status)) {
+        return Promise.resolve(safe_json(current.response === undefined ? true : current.response));
+      }
+    }
+
+    workflow_state.__human_checkpoints = {
+      ...checkpoints_state,
+      [call.key]: {
+        status: "waiting",
+        prompt: call.prompt,
+        label: call.label,
+        checkpoint: call.checkpoint,
+        phase: call.phase,
+        metadata: call.metadata,
+      },
+    };
+    if (!human_call_keys.has(call.key)) {
+      human_calls.push(call);
+      human_call_keys.add(call.key);
     }
     return pending_agent_result();
   }
@@ -558,6 +629,10 @@ async function main() {
     pipeline,
     checkpoint,
     artifact,
+    human,
+    waitForUser: human,
+    wait_for_user: human,
+    confirm: human,
     log,
     phase,
     state,
@@ -601,6 +676,7 @@ async function main() {
       value: safe_json(value),
       agent_calls: safe_json(agent_calls),
       workflow_calls: safe_json(workflow_calls),
+      human_calls: safe_json(human_calls),
       checkpoints: safe_json(checkpoints),
       artifacts: safe_json(artifacts),
       logs: safe_json(logs),

@@ -199,6 +199,8 @@ export interface CreateWorkflowRunInput {
 
 export interface ResumeWorkflowRunInput {
   reason?: string;
+  checkpoint_key?: string;
+  response?: unknown;
 }
 
 export interface ResumeWorkflowRunsInput {

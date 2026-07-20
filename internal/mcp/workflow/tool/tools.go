@@ -210,8 +210,19 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 		SearchHint:  "workflow resume paused resumable continue checkpoint long running",
 		AlwaysLoad:  true,
 		InputSchema: workflowRunControlSchema(map[string]any{
-			"run_id": stringSchema("Workflow run id."),
-			"reason": stringSchema("Optional reason for the resume event."),
+			"run_id":         stringSchema("Workflow run id."),
+			"reason":         stringSchema("Optional reason for the resume event."),
+			"checkpoint_key": stringSchema("Optional human checkpoint key to resolve. Defaults to the latest waiting checkpoint."),
+			"response": map[string]any{
+				"description": "Optional JSON response returned to the workflow script's human()/waitForUser()/confirm() call. Defaults to true.",
+				"anyOf": []map[string]any{
+					{"type": "object"},
+					{"type": "array"},
+					{"type": "string"},
+					{"type": "number"},
+					{"type": "boolean"},
+				},
+			},
 		}, "run_id"),
 		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
 			ownerUserID, _, _, err := requireWorkflowScope(sctx)
@@ -223,8 +234,10 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				return errorResult(err), nil
 			}
 			run, err := svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
-				OwnerUserID: ownerUserID,
-				Reason:      stringValue(args["reason"]),
+				OwnerUserID:   ownerUserID,
+				Reason:        stringValue(args["reason"]),
+				CheckpointKey: stringValue(args["checkpoint_key"]),
+				Response:      args["response"],
 			})
 			if err != nil {
 				return errorResult(err), nil
@@ -845,6 +858,55 @@ func workflowRunStateOutput(run protocol.WorkflowRun) map[string]any {
 	return state
 }
 
+func workflowWaitingHumanCheckpoint(run protocol.WorkflowRun) map[string]any {
+	state := workflowRunStateOutput(run)
+	checkpoints, _ := workflowPayloadMap(state["__human_checkpoints"])
+	if len(checkpoints) == 0 {
+		return nil
+	}
+	for index := len(run.Events) - 1; index >= 0; index-- {
+		event := run.Events[index]
+		if event.EventType != "script_waiting_for_human" {
+			continue
+		}
+		for _, call := range workflowPayloadMapList(event.Payload["human_calls"]) {
+			key := strings.TrimSpace(stringValue(call["key"]))
+			if key == "" || !workflowHumanCheckpointIsWaiting(checkpoints[key]) {
+				continue
+			}
+			result := cloneWorkflowPayloadMap(call)
+			result["key"] = key
+			return result
+		}
+	}
+	return nil
+}
+
+func workflowPayloadMapList(value any) []map[string]any {
+	switch typed := value.(type) {
+	case []map[string]any:
+		return typed
+	case []any:
+		items := make([]map[string]any, 0, len(typed))
+		for _, raw := range typed {
+			if item, ok := workflowPayloadMap(raw); ok {
+				items = append(items, item)
+			}
+		}
+		return items
+	default:
+		return nil
+	}
+}
+
+func workflowHumanCheckpointIsWaiting(value any) bool {
+	item, ok := workflowPayloadMap(value)
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(stringValue(item["status"])), "waiting")
+}
+
 func workflowPayloadMap(value any) (map[string]any, bool) {
 	source, ok := value.(map[string]any)
 	if !ok {
@@ -900,25 +962,30 @@ func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
 	activeNodes := activeNodeRunOutputs(run)
 	retryableNodes := retryableNodeRunOutputs(run)
+	waitingHuman := workflowWaitingHumanCheckpoint(run)
 	canResume := isWorkflowRunResumable(run.Status)
 	canPause := canPauseWorkflowRun(run.Status)
 	canCancel := !isTerminalWorkflowRunStatus(run.Status)
 	return map[string]any{
-		"state":               workflowRecoveryState(run, activeNodes, retryableNodes),
-		"next_action":         workflowRecoveryNextAction(run, activeNodes, retryableNodes),
-		"can_resume":          canResume,
-		"can_retry":           len(retryableNodes) > 0,
-		"can_pause":           canPause,
-		"can_cancel":          canCancel,
-		"active_node_runs":    activeNodes,
-		"retryable_node_runs": retryableNodes,
-		"suggested_tools":     workflowRecoverySuggestedTools(run, retryableNodes, canResume, canPause, canCancel),
+		"state":                    workflowRecoveryState(run, activeNodes, retryableNodes, waitingHuman),
+		"next_action":              workflowRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman),
+		"can_resume":               canResume,
+		"can_retry":                len(retryableNodes) > 0,
+		"can_pause":                canPause,
+		"can_cancel":               canCancel,
+		"active_node_runs":         activeNodes,
+		"retryable_node_runs":      retryableNodes,
+		"waiting_human_checkpoint": waitingHuman,
+		"suggested_tools":          workflowRecoverySuggestedTools(run, retryableNodes, waitingHuman, canResume, canPause, canCancel),
 	}
 }
 
-func workflowRecoveryState(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any) string {
+func workflowRecoveryState(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any, waitingHuman map[string]any) string {
 	if len(retryableNodes) > 0 {
 		return "retryable_node"
+	}
+	if len(waitingHuman) > 0 {
+		return "waiting_for_human"
 	}
 	if len(activeNodes) > 0 {
 		return "waiting_for_node"
@@ -939,9 +1006,12 @@ func workflowRecoveryState(run protocol.WorkflowRun, activeNodes []map[string]an
 	}
 }
 
-func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any) string {
+func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any, waitingHuman map[string]any) string {
 	if len(retryableNodes) > 0 {
 		return "retry_workflow_node"
+	}
+	if len(waitingHuman) > 0 {
+		return "resume_workflow"
 	}
 	if len(activeNodes) > 0 {
 		return "wait_for_active_nodes"
@@ -955,6 +1025,7 @@ func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[stri
 func workflowRecoverySuggestedTools(
 	run protocol.WorkflowRun,
 	retryableNodes []map[string]any,
+	waitingHuman map[string]any,
 	canResume bool,
 	canPause bool,
 	canCancel bool,
@@ -974,9 +1045,13 @@ func workflowRecoverySuggestedTools(
 		})
 	}
 	if canResume {
+		resumeArgs := map[string]any{"run_id": run.RunID}
+		if checkpointKey := workflowStringValue(waitingHuman["key"]); checkpointKey != "" {
+			resumeArgs["checkpoint_key"] = checkpointKey
+		}
 		result = append(result, map[string]any{
 			"name": "resume_workflow",
-			"args": map[string]any{"run_id": run.RunID},
+			"args": resumeArgs,
 		})
 	}
 	if canPause {

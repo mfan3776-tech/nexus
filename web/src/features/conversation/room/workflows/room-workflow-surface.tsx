@@ -1419,6 +1419,14 @@ function workflow_event_details(event: WorkflowEvent): string[] {
       agent_calls.length,
     ));
   }
+  const human_calls = workflow_event_records(payload.human_calls);
+  if (human_calls.length > 0) {
+    details.push(workflow_event_list_detail(
+      "Human",
+      human_calls.map(workflow_event_agent_call_label).filter(Boolean),
+      human_calls.length,
+    ));
+  }
   const checkpoints = workflow_event_records(payload.checkpoints);
   const phases = workflow_event_phase_labels(payload.phases, checkpoints);
   if (phases.length > 0) {
@@ -1678,6 +1686,8 @@ function workflow_event_label(event_type: string): string {
   switch (event_type) {
     case "script_yielded":
       return "Script";
+    case "script_waiting_for_human":
+      return "Waiting";
     case "script_completed":
       return "Done";
     case "node_dispatch_started":

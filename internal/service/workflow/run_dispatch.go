@@ -26,8 +26,10 @@ type workflowDispatchOptions struct {
 }
 
 type workflowResumeEvent struct {
-	Reason string
-	Source string
+	Reason        string
+	Source        string
+	CheckpointKey string
+	Response      any
 }
 
 var workflowTargetRefKeys = []string{
@@ -65,6 +67,29 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 			return nil, resumeErr
 		}
 		return s.recordRunScriptFailure(ctx, *current, err)
+	}
+	if len(scriptResult.HumanCalls) > 0 {
+		current := *run
+		if len(scriptResult.AgentCalls) > 0 || len(scriptResult.WorkflowCalls) > 0 {
+			updatedRun, err := s.dispatchWorkflowPendingCalls(ctx, definition, current, scriptResult, dispatchOptions)
+			if err != nil {
+				return updatedRun, err
+			}
+			if updatedRun != nil {
+				current = *updatedRun
+			}
+			dispatchOptions.ResumeEvent = nil
+		}
+		if dispatchOptions.ResumeEvent != nil {
+			updatedRun, err := s.recordRunResumed(ctx, current, dispatchOptions.ResumeEvent)
+			if err != nil {
+				return nil, err
+			}
+			if updatedRun != nil {
+				current = *updatedRun
+			}
+		}
+		return s.recordRunScriptWaitingForHuman(ctx, definition, current, scriptResult)
 	}
 	if len(scriptResult.AgentCalls) == 0 && len(scriptResult.WorkflowCalls) == 0 {
 		current, err := s.recordRunResumed(ctx, *run, dispatchOptions.ResumeEvent)
@@ -651,15 +676,25 @@ func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun
 	}
 	now := s.nowFn()
 	source := workflowFirstNonEmpty(strings.TrimSpace(resume.Source), "unknown")
+	payload := map[string]any{
+		"reason": strings.TrimSpace(resume.Reason),
+		"source": source,
+	}
+	if checkpointKey := strings.TrimSpace(resume.CheckpointKey); checkpointKey != "" {
+		payload["checkpoint_key"] = checkpointKey
+	}
+	if state := workflowRunResumeState(run, resume); len(state) > 0 {
+		payload["state"] = state
+		if checkpointKey := workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey)); checkpointKey != "" {
+			payload["resolved_checkpoint_key"] = checkpointKey
+		}
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "run_resumed",
 		Message:   "Workflow run resumed.",
-		Payload: map[string]any{
-			"reason": strings.TrimSpace(resume.Reason),
-			"source": source,
-		},
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", nil, false, event)
@@ -722,6 +757,7 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		"pending":          result.Pending,
 		"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
 		"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
+		"human_calls":      workflowHumanCallSummaries(result.HumanCalls),
 		"checkpoint_count": len(result.Checkpoints),
 		"checkpoints":      result.Checkpoints,
 		"phase_count":      len(phases),

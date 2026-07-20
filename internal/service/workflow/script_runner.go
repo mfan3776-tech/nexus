@@ -32,6 +32,7 @@ type workflowScriptResult struct {
 	State         map[string]any               `json:"state,omitempty"`
 	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
 	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
+	HumanCalls    []workflowScriptHumanCall    `json:"human_calls,omitempty"`
 	Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints,omitempty"`
 	Artifacts     []workflowScriptArtifact     `json:"artifacts,omitempty"`
 	Logs          []workflowScriptLog          `json:"logs,omitempty"`
@@ -61,6 +62,17 @@ type workflowScriptWorkflowCall struct {
 	Metadata           map[string]string `json:"metadata_strings,omitempty"`
 	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
 	Retry              map[string]any    `json:"retry,omitempty"`
+}
+
+type workflowScriptHumanCall struct {
+	Key                string            `json:"key,omitempty"`
+	Prompt             string            `json:"prompt"`
+	Label              string            `json:"label,omitempty"`
+	Checkpoint         string            `json:"checkpoint,omitempty"`
+	Phase              string            `json:"phase,omitempty"`
+	Schema             map[string]any    `json:"schema,omitempty"`
+	Metadata           map[string]string `json:"metadata_strings,omitempty"`
+	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
 }
 
 type workflowScriptCheckpoint struct {
@@ -127,6 +139,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		State         map[string]any               `json:"state"`
 		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
 		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
+		HumanCalls    []workflowScriptHumanCall    `json:"human_calls"`
 		Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints"`
 		Artifacts     []workflowScriptArtifact     `json:"artifacts"`
 		Logs          []workflowScriptLog          `json:"logs"`
@@ -154,6 +167,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		State:         normalizeWorkflowScriptState(response.State),
 		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
+		HumanCalls:    normalizeWorkflowScriptHumanCalls(response.HumanCalls),
 		Checkpoints:   response.Checkpoints,
 		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
 		Logs:          response.Logs,
@@ -164,7 +178,7 @@ func workflowScriptState(run protocol.WorkflowRun) map[string]any {
 	var state map[string]any
 	for _, event := range run.Events {
 		switch event.EventType {
-		case "script_yielded", "script_completed":
+		case "script_yielded", "script_completed", "script_waiting_for_human", "run_resumed":
 		default:
 			continue
 		}
@@ -172,9 +186,32 @@ func workflowScriptState(run protocol.WorkflowRun) map[string]any {
 		if !ok || len(next) == 0 {
 			continue
 		}
-		state = normalizeWorkflowScriptState(next)
+		state = workflowScriptStateWithResumeOverrides(state, normalizeWorkflowScriptState(next))
 	}
 	return state
+}
+
+func workflowScriptStateWithResumeOverrides(current map[string]any, next map[string]any) map[string]any {
+	if len(current) == 0 || len(next) == 0 {
+		return next
+	}
+	currentCheckpoints, _ := workflowMap(current["__human_checkpoints"])
+	nextCheckpoints, _ := workflowMap(next["__human_checkpoints"])
+	if len(currentCheckpoints) == 0 || len(nextCheckpoints) == 0 {
+		return next
+	}
+	for key, currentValue := range currentCheckpoints {
+		currentItem, ok := workflowMap(currentValue)
+		if !ok || !strings.EqualFold(workflowString(currentItem["status"]), "resumed") {
+			continue
+		}
+		nextItem, ok := workflowMap(nextCheckpoints[key])
+		if !ok || !strings.EqualFold(workflowString(nextItem["status"]), "waiting") {
+			continue
+		}
+		nextCheckpoints[key] = currentItem
+	}
+	return next
 }
 
 func workflowScriptArgs(input map[string]any) any {
@@ -274,6 +311,30 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 			call.Retry = cloneMap(call.Retry)
 		}
 		if call.Name == "" && call.WorkflowID == "" {
+			continue
+		}
+		result = append(result, call)
+	}
+	return result
+}
+
+func normalizeWorkflowScriptHumanCalls(calls []workflowScriptHumanCall) []workflowScriptHumanCall {
+	result := make([]workflowScriptHumanCall, 0, len(calls))
+	for _, call := range calls {
+		call.Key = strings.TrimSpace(call.Key)
+		call.Prompt = strings.TrimSpace(call.Prompt)
+		call.Label = strings.TrimSpace(call.Label)
+		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
+		call.Phase = strings.TrimSpace(call.Phase)
+		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
+		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
+		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
+			call.Metadata = workflowScriptStringMetadata(call.StructuredMetadata)
+		}
+		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
+			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
+		}
+		if call.Key == "" || call.Prompt == "" {
 			continue
 		}
 		result = append(result, call)

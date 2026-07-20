@@ -282,6 +282,8 @@ export async function resumeWorkflowRunApi(
       method: "POST",
       body: {
         reason: input.reason,
+        checkpoint_key: input.checkpoint_key,
+        response: input.response,
       },
     },
   );
