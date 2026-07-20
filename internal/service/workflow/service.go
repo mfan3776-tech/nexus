@@ -295,6 +295,10 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	if err != nil {
 		return nil, err
 	}
+	return s.createRunWithDefinition(ctx, *definition, request)
+}
+
+func (s *Service) createRunWithDefinition(ctx context.Context, definition protocol.WorkflowDefinition, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	if definition.Status != protocol.WorkflowDefinitionStatusActive {
 		return nil, newInvalidInputError("workflow 未启用")
 	}
@@ -310,7 +314,7 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 		GoalTaskID:     strings.TrimSpace(request.GoalTaskID),
 		Status:         protocol.WorkflowRunStatusQueued,
 		Input:          cloneMap(request.Input),
-		Decision:       workflowRunDecisionWithDefinitionSnapshot(request.Decision, *definition),
+		Decision:       workflowRunDecisionWithDefinitionSnapshot(request.Decision, definition),
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -334,7 +338,7 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	if err != nil {
 		return nil, err
 	}
-	updatedRun, err := s.dispatchCreatedRun(ctx, *definition, createdRun)
+	updatedRun, err := s.dispatchCreatedRun(ctx, definition, createdRun)
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "run_created", *updatedRun)
 	}
@@ -351,9 +355,14 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 	if normalizeCommandName(definition.CommandName) != normalizeCommandName(commandName) {
 		if alias, ok := workflowDefinitionCommandAlias(*definition, commandName); ok {
 			request.Input = applyWorkflowCommandAliasArgs(request.Input, alias)
+			if workflowCommandAliasNeedsOrchestration(request.Input, alias) {
+				orchestrationDefinition := *definition
+				orchestrationDefinition.Script = workflowCommandAliasOrchestrationScript(*definition, alias, request.Input)
+				return s.createRunWithDefinition(ctx, orchestrationDefinition, request)
+			}
 		}
 	}
-	return s.CreateRun(ctx, definition.WorkflowID, request)
+	return s.createRunWithDefinition(ctx, *definition, request)
 }
 
 func normalizeWorkflowCommandRunInput(input map[string]any) map[string]any {

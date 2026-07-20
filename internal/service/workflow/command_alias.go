@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"unicode"
@@ -63,6 +64,80 @@ func workflowCommandAliasFromMap(item map[string]any) (workflowCommandAlias, boo
 		ArgsTemplate:    workflowCommandAliasArgsTemplate(item["args_template"]),
 	}
 	return alias, true
+}
+
+func workflowCommandAliasNeedsOrchestration(input map[string]any, alias workflowCommandAlias) bool {
+	if alias.CommandName == "" || alias.CommandBody == "" {
+		return false
+	}
+	if len(alias.ArgsTemplate) > 0 {
+		return false
+	}
+	if _, ok := input["args"].(map[string]any); ok {
+		return false
+	}
+	if _, ok := input["args"].([]any); ok {
+		return false
+	}
+	return len(workflowCommandWorkflowBlocks(alias.CommandBody)) > 0
+}
+
+func workflowCommandAliasOrchestrationScript(definition protocol.WorkflowDefinition, alias workflowCommandAlias, input map[string]any) string {
+	prompt := workflowCommandAliasOrchestrationPrompt(definition, alias, input)
+	return "return await agent(" +
+		workflowJSStringLiteral(prompt) +
+		", { label: " +
+		workflowJSStringLiteral("command:"+alias.CommandName) +
+		", checkpoint: " +
+		workflowJSStringLiteral("command:"+alias.CommandName) +
+		", phase: \"Command orchestration\", metadata: { workflow_command_alias: " +
+		workflowJSStringLiteral(alias.CommandName) +
+		", target_workflow_id: " +
+		workflowJSStringLiteral(definition.WorkflowID) +
+		", target_workflow_name: " +
+		workflowJSStringLiteral(definition.Name) +
+		" } })"
+}
+
+func workflowCommandAliasOrchestrationPrompt(definition protocol.WorkflowDefinition, alias workflowCommandAlias, input map[string]any) string {
+	var builder strings.Builder
+	builder.WriteString("Execute this Claude slash command in the current Room.\n\n")
+	builder.WriteString("Command: /")
+	builder.WriteString(alias.CommandName)
+	builder.WriteString("\n")
+	if alias.Description != "" {
+		builder.WriteString("Description: ")
+		builder.WriteString(alias.Description)
+		builder.WriteString("\n")
+	}
+	if alias.ArgumentHint != "" {
+		builder.WriteString("Argument hint: ")
+		builder.WriteString(alias.ArgumentHint)
+		builder.WriteString("\n")
+	}
+	builder.WriteString("Raw invocation args: ")
+	builder.WriteString(workflowString(input["args"]))
+	builder.WriteString("\n")
+	builder.WriteString("Referenced JS workflow: ")
+	builder.WriteString(definition.Name)
+	builder.WriteString(" (")
+	builder.WriteString(definition.WorkflowID)
+	builder.WriteString(")\n\n")
+	builder.WriteString("Follow the command markdown below. If it asks for prerequisite work before invoking Workflow, do that first. When the required structured args are ready, start the referenced JS workflow by Workflow name or ID with those args. Do not invoke this slash command alias again.\n\n")
+	if alias.CommandBody != "" {
+		builder.WriteString("Command markdown:\n````markdown\n")
+		builder.WriteString(alias.CommandBody)
+		builder.WriteString("\n````")
+	}
+	return builder.String()
+}
+
+func workflowJSStringLiteral(value string) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return `""`
+	}
+	return string(encoded)
 }
 
 func workflowCommandAliasArgsTemplate(raw any) map[string]any {

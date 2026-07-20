@@ -3527,6 +3527,107 @@ Workflow({
 	}
 }
 
+func TestCreateRunFromClaudeCommandAliasOrchestratesComplexArgs(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 7, 11, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-complex-command-%d", prefix, idCounter)
+	}
+	pluginRoot := t.TempDir()
+	workflowDir := filepath.Join(pluginRoot, "workflows")
+	commandDir := filepath.Join(pluginRoot, "commands")
+	if err := os.MkdirAll(workflowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(commandDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `export const meta = {
+  name: 'modernize-portfolio-assess',
+  description: 'Portfolio modernization assessment',
+  whenToUse: 'Invoked by /modernize-assess --portfolio when the Workflow tool is available.',
+}
+const systems = args && args.systems
+if (!Array.isArray(systems) || systems.length === 0) throw new Error("systems required")
+return await agent("survey " + systems.join(","), { label: "survey" })
+`
+	if err := os.WriteFile(filepath.Join(workflowDir, "portfolio-assess.js"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := `---
+description: Full discovery & portfolio analysis of a legacy system
+argument-hint: <system-dir> [--show-secrets] | --portfolio <parent-dir>
+---
+
+**Preferred — Workflow orchestration.** Enumerate the immediate subdirectories first.
+
+Workflow({
+  scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/portfolio-assess.js",
+  args: { parentDir: "<parent-dir>", systems: ["<sub1>", "<sub2>", ...] }
+})
+`
+	if err := os.WriteFile(filepath.Join(commandDir, "modernize-assess.md"), []byte(command), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.SetWorkflowFileDirs([]string{workflowDir})
+	service.scriptExecutor = executeWorkflowScriptWithNode
+
+	run, err := service.CreateRunFromCommand(ctx, "modernize-assess", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Input: map[string]any{
+			"args": "--portfolio legacy",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusRunning ||
+		workflowString(run.Input["args"]) != "--portfolio legacy" {
+		t.Fatalf("run = %+v", run)
+	}
+	commandContext, ok := workflowMap(run.Input["command_context"])
+	if !ok || workflowString(commandContext["command_name"]) != "modernize-assess" {
+		t.Fatalf("run command context = %+v", run.Input["command_context"])
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %+v", room.requests)
+	}
+	request := room.requests[0]
+	if request.InputOptions.Metadata["workflow_call_label"] != "command:modernize-assess" ||
+		request.InputOptions.Metadata["target_workflow_name"] != "modernize-portfolio-assess" {
+		t.Fatalf("room request metadata = %+v", request.InputOptions.Metadata)
+	}
+	for _, expected := range []string{
+		"Claude slash command context:",
+		"Command: /modernize-assess",
+		"Workflow node prompt:\nExecute this Claude slash command in the current Room.",
+		"Raw invocation args: --portfolio legacy",
+		"Referenced JS workflow: modernize-portfolio-assess",
+		"Enumerate the immediate subdirectories first",
+		"Do not invoke this slash command alias again.",
+	} {
+		if !strings.Contains(request.Content, expected) {
+			t.Fatalf("room request content missing %q:\n%s", expected, request.Content)
+		}
+	}
+}
+
 func TestDefaultWorkflowFileDirsIncludesClaudeProjectScripts(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

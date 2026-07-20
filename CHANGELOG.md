@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
+- Added a command-orchestration path for Claude command aliases whose Workflow args require prerequisite Room work before the referenced JS workflow can be started.
 - Added a model-visible Room Workflow MCP toolset so agents can list and start reusable workflows with current Room and Goal context, mirroring Claude-style `Workflow({name,args})` orchestration.
 - Added model-visible Workflow run inspection, resume, and node retry MCP tools so Room agents can recover long-running workflows without relying only on UI controls.
 - Added model-visible Workflow pause and cancel MCP tools so Room agents can stop automatic continuation or terminate wrong runs without leaving the orchestration loop.
