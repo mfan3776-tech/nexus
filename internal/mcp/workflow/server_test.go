@@ -24,6 +24,7 @@ type stubWorkflowMCPService struct {
 	listRunLimit    int
 
 	createCommandName string
+	createWorkflowID  string
 	createRequest     protocol.CreateWorkflowRunRequest
 	createAuthUserID  string
 
@@ -120,6 +121,21 @@ func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, comma
 	return &protocol.WorkflowRun{
 		RunID:          "run-1",
 		WorkflowID:     "wf-1",
+		RoomID:         request.RoomID,
+		ConversationID: request.ConversationID,
+		SessionKey:     request.SessionKey,
+		GoalID:         request.GoalID,
+		Status:         protocol.WorkflowRunStatusRunning,
+	}, nil
+}
+
+func (s *stubWorkflowMCPService) CreateRun(ctx context.Context, workflowID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	s.createWorkflowID = workflowID
+	s.createRequest = request
+	s.createAuthUserID, _ = authctx.CurrentUserID(ctx)
+	return &protocol.WorkflowRun{
+		RunID:          "run-1",
+		WorkflowID:     workflowID,
 		RoomID:         request.RoomID,
 		ConversationID: request.ConversationID,
 		SessionKey:     request.SessionKey,
@@ -297,6 +313,57 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	if request := svc.createRequest; request.Input["args"] != "research workflow design" ||
 		!strings.Contains(request.Input["raw"].(string), `"args":"research workflow design"`) {
 		t.Fatalf("prompt-only workflow input = %+v", request.Input)
+	}
+}
+
+func TestStartWorkflowCanUseWorkflowIDFromListWorkflows(t *testing.T) {
+	svc := &stubWorkflowMCPService{}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"workflow_id": "wf-listed",
+		"args": map[string]any{
+			"topic": "workflow recovery",
+		},
+		"correlation_id": "corr-id",
+	})
+	if isError {
+		t.Fatalf("workflow_id start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.createWorkflowID != "wf-listed" {
+		t.Fatalf("workflow id = %q, want wf-listed", svc.createWorkflowID)
+	}
+	if svc.createCommandName != "" {
+		t.Fatalf("workflow_id launch should not use command resolver, got command %q", svc.createCommandName)
+	}
+	request := svc.createRequest
+	if request.OwnerUserID != "user-1" ||
+		request.RoomID != "room-1" ||
+		request.ConversationID != "conversation-1" ||
+		request.SessionKey != protocol.BuildRoomSharedSessionKey("conversation-1") ||
+		request.GoalID != "goal-1" {
+		t.Fatalf("workflow run scope 未绑定: %+v", request)
+	}
+	if request.Input["trigger"] != "workflow_tool" ||
+		request.Input["workflow_id"] != "wf-listed" ||
+		request.Input["command_name"] != nil ||
+		request.Input["correlation_id"] != "corr-id" {
+		t.Fatalf("workflow_id input 基础字段不正确: %+v", request.Input)
+	}
+	args := request.Input["args"].(map[string]any)
+	if args["topic"] != "workflow recovery" {
+		t.Fatalf("structured args 未保留: %+v", request.Input["args"])
+	}
+	raw := request.Input["raw"].(string)
+	if !strings.Contains(raw, `"name":"wf-listed"`) ||
+		!strings.Contains(raw, `"args":{"topic":"workflow recovery"}`) {
+		t.Fatalf("workflow_id raw call 未记录: %s", raw)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	run := payload["run"].(map[string]any)
+	if run["workflow_id"] != "wf-listed" || run["goal_id"] != "goal-1" {
+		t.Fatalf("run 输出不正确: %+v", run)
 	}
 }
 

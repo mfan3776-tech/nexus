@@ -24,6 +24,10 @@ func (stubWorkflowMCPAppService) GetRun(context.Context, string, string) (*proto
 	return &protocol.WorkflowRun{}, nil
 }
 
+func (stubWorkflowMCPAppService) CreateRun(context.Context, string, protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return &protocol.WorkflowRun{}, nil
+}
+
 func (stubWorkflowMCPAppService) CreateRunFromCommand(context.Context, string, protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	return &protocol.WorkflowRun{}, nil
 }

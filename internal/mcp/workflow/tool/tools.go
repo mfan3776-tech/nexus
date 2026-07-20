@@ -51,8 +51,8 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	return sdktool.Tool{
 		Name: "start_workflow",
 		Description: "Start a reusable Nexus workflow from this Room. This is the model-visible equivalent of Claude Code " +
-			"Workflow({name,args}); use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
-		SearchHint:  "Workflow({name,args}) start workflow dynamic workflows slash command subagent checkpoint room goal",
+			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
+		SearchHint:  "Workflow({name,args}) start workflow workflow_id dynamic workflows slash command subagent checkpoint room goal",
 		AlwaysLoad:  true,
 		InputSchema: startWorkflowSchema(),
 		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
@@ -63,19 +63,27 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			if err != nil {
 				return errorResult(err), nil
 			}
+			workflowID := workflowIDArg(args)
 			commandName := workflowNameArg(args)
-			if commandName == "" {
-				return errorResult(errors.New("missing workflow name")), nil
-			}
-			run, err := svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, protocol.CreateWorkflowRunRequest{
+			request := protocol.CreateWorkflowRunRequest{
 				OwnerUserID:    ownerUserID,
 				RoomID:         roomID,
 				ConversationID: conversationID,
 				SessionKey:     strings.TrimSpace(sctx.CurrentSessionKey),
 				GoalID:         strings.TrimSpace(sctx.CurrentGoalID),
 				GoalTaskID:     strings.TrimSpace(sctx.CurrentGoalTaskID),
-				Input:          workflowRunInput(commandName, args, sctx),
-			})
+			}
+			var run *protocol.WorkflowRun
+			if workflowID != "" {
+				request.Input = workflowRunInputForWorkflowID(workflowID, commandName, args, sctx)
+				run, err = svc.CreateRun(scopedToolContext(ctx, sctx), workflowID, request)
+			} else {
+				if commandName == "" {
+					return errorResult(errors.New("missing workflow name or workflow_id")), nil
+				}
+				request.Input = workflowRunInput(commandName, args, sctx)
+				run, err = svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, request)
+			}
 			if err != nil {
 				return errorResult(err), nil
 			}
@@ -313,6 +321,19 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	input["raw"] = workflowRawCall(commandName, input["args"])
 	if len(sctx.GoalBudget) > 0 {
 		input["goal_budget"] = sctx.GoalBudget
+	}
+	return input
+}
+
+func workflowRunInputForWorkflowID(workflowID string, commandName string, args map[string]any, sctx contract.ServerContext) map[string]any {
+	launchName := workflowID
+	if commandName != "" {
+		launchName = commandName
+	}
+	input := workflowRunInput(launchName, args, sctx)
+	input["workflow_id"] = workflowID
+	if commandName == "" {
+		delete(input, "command_name")
 	}
 	return input
 }
@@ -720,6 +741,10 @@ func workflowNameArg(args map[string]any) string {
 	return strings.TrimLeft(name, "/")
 }
 
+func workflowIDArg(args map[string]any) string {
+	return strings.TrimSpace(firstStringArg(args, "workflow_id"))
+}
+
 func firstStringArg(args map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if value := strings.TrimSpace(stringValue(args[key])); value != "" {
@@ -816,9 +841,13 @@ func objectSchema(properties map[string]any, required ...string) map[string]any 
 
 func startWorkflowSchema() map[string]any {
 	return objectSchema(map[string]any{
+		"workflow_id": map[string]any{
+			"type":        "string",
+			"description": "Workflow id returned by list_workflows. Prefer this when available.",
+		},
 		"name": map[string]any{
 			"type":        "string",
-			"description": "Workflow command name without the leading slash, for example deep-research.",
+			"description": "Workflow command name without the leading slash, for example deep-research. Required when workflow_id is not provided.",
 		},
 		"args": map[string]any{
 			"description": "Workflow arguments. Use a string for slash-command style input, or JSON object/array for structured scripts.",
@@ -838,7 +867,7 @@ func startWorkflowSchema() map[string]any {
 			"type":        "string",
 			"description": "Optional caller-provided id for UI/log correlation.",
 		},
-	}, "name")
+	})
 }
 
 func listWorkflowRunsSchema() map[string]any {
