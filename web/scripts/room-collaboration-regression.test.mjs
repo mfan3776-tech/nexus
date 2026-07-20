@@ -107,6 +107,68 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
   assert.equal(canResume({ ...baseRun, status: "failed", node_runs: [] }), false);
 });
 
+test("Goal Workflow rail groups events by run and keeps recovery signals", async () => {
+  const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+
+  const event = (id, createdAt, payload) => ({
+    id,
+    goal_id: "goal-1",
+    session_key: "room:group:1",
+    event_type: "workflow_changed",
+    source: "system",
+    payload,
+    created_at: createdAt,
+  });
+  const activities = projectGoalWorkflowActivities([
+    event("e1", "2026-07-04T12:00:00Z", {
+      action: "run_created",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      command_name: "modernize-harden",
+      status: "running",
+    }),
+    event("e2", "2026-07-04T12:01:00Z", {
+      action: "node_task_succeeded",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      node_key: "discover",
+      node_status: "succeeded",
+      latest_phase: "Discovery",
+    }),
+    event("e3", "2026-07-04T12:02:00Z", {
+      action: "node_task_failed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      node_key: "verify",
+      node_status: "failed",
+      attempt: 2,
+      latest_phase: "Verification",
+    }),
+    event("e4", "2026-07-04T12:03:00Z", {
+      action: "script_completed",
+      workflow_id: "wf-b",
+      run_id: "run-b",
+      status: "succeeded",
+      latest_phase: "Synthesis",
+    }),
+  ]);
+
+  assert.equal(activities.length, 2);
+  assert.equal(activities[0].runId, "run-b", "最新 run 应排在前面");
+  assert.equal(activities[1].runId, "run-a");
+  assert.equal(activities[1].eventCount, 3);
+  assert.equal(activities[1].nodeCount, 2);
+  assert.equal(activities[1].completedNodeCount, 2);
+  assert.equal(activities[1].failedNodeCount, 1);
+  assert.equal(activities[1].needsAttention, true);
+  assert.equal(activities[1].latestNodeKey, "verify");
+  assert.equal(activities[1].latestAttempt, 2);
+  assert.equal(activities[1].latestPhase, "Verification");
+  assert.equal(activities[1].commandName, "modernize-harden");
+});
+
 test("real Room cancellation guidance is projected once into Amy Thread", async () => {
   const { buildGroupRoundCardModel } = await server.ssrLoadModule(
     "/src/features/conversation/room/group/thread/round-card/group-round-card-model.ts",

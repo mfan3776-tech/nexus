@@ -5,19 +5,19 @@
  */
 
 import { formatRelativeTime } from "@/lib/format/relative-time";
-import type { GoalEvent } from "@/types/conversation/goal";
 
 import {
   GOAL_PANEL_COMPACT_CLASS_NAME,
   GOAL_PANEL_STRIP_CLASS_NAME,
 } from "./goal-model";
+import type { GoalWorkflowActivity } from "./goal-workflow-activity-model";
 
 export function GoalWorkflowEventRail({
   compact,
   events,
 }: {
   compact: boolean;
-  events: GoalEvent[];
+  events: GoalWorkflowActivity[];
 }) {
   if (events.length === 0) {
     return null;
@@ -26,21 +26,26 @@ export function GoalWorkflowEventRail({
     <div className={`${GOAL_PANEL_STRIP_CLASS_NAME} ${compact ? GOAL_PANEL_COMPACT_CLASS_NAME : ""}`}>
       <div className="border-b border-(--surface-canvas-border) pb-1">
         <div className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
-          {events.map((event) => {
-            const runId = payloadString(event, "run_id");
-            const nodeKey = payloadString(event, "node_key");
-            const timestamp = Date.parse(event.created_at);
+          {events.map((activity) => {
+            const timestamp = Date.parse(activity.updatedAt);
             return (
               <div
-                className="flex min-w-[158px] max-w-[220px] shrink-0 flex-col rounded-[7px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,var(--primary)_4%,transparent)] px-2 py-1"
-                key={event.id}
-                title={nodeKey ? `Workflow node ${nodeKey}` : runId ? `Workflow run ${runId}` : "Workflow"}
+                className={`flex min-w-[178px] max-w-[248px] shrink-0 flex-col rounded-[7px] border px-2 py-1 ${activityToneClass(activity)}`}
+                key={activity.id}
+                title={activityTitle(activity)}
               >
-                <div className="truncate text-[10.5px] font-semibold text-(--text-strong)">
-                  {eventLabel(event)}
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-[10.5px] font-semibold text-(--text-strong)">
+                    {activityLabel(activity)}
+                  </span>
+                  {activity.nodeCount > 0 ? (
+                    <span className="shrink-0 text-[10px] font-semibold text-(--text-soft)">
+                      {activity.completedNodeCount}/{activity.nodeCount}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-[10px] text-(--text-soft)">
-                  <span className="truncate">{eventContext(event)}</span>
+                  <span className="truncate">{activityContext(activity)}</span>
                   <span className="shrink-0">
                     {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
                   </span>
@@ -72,34 +77,46 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
   script_yielded: "Workflow 等待节点",
 };
 
-function eventLabel(event: GoalEvent): string {
-  return EVENT_LABELS[payloadString(event, "action")] ?? "Workflow 更新";
+function activityLabel(activity: GoalWorkflowActivity): string {
+  if (activity.needsAttention) {
+    return activity.failedNodeCount > 0 ? "Workflow 需要重试" : "Workflow 需要处理";
+  }
+  return EVENT_LABELS[activity.action] ?? "Workflow 更新";
 }
 
-function eventContext(event: GoalEvent): string {
-  const nodeKey = payloadString(event, "node_key");
-  const attempt = payloadNumber(event, "attempt");
-  if (nodeKey) {
-    return attempt && attempt > 1 ? `${nodeKey} #${attempt}` : nodeKey;
+function activityContext(activity: GoalWorkflowActivity): string {
+  if (activity.latestPhase) {
+    return `phase ${activity.latestPhase}`;
   }
-  const latestPhase = payloadString(event, "latest_phase");
-  if (latestPhase) {
-    return `phase ${latestPhase}`;
+  if (activity.latestNodeKey) {
+    return activity.latestAttempt && activity.latestAttempt > 1
+      ? `${activity.latestNodeKey} #${activity.latestAttempt}`
+      : activity.latestNodeKey;
   }
-  const commandName = payloadString(event, "command_name");
-  if (commandName) {
-    return `/${commandName}`;
+  if (activity.commandName) {
+    return `/${activity.commandName}`;
   }
-  const runId = payloadString(event, "run_id");
-  return runId ? `run ${runId.slice(0, 8)}` : "workflow";
+  return activity.runId ? `run ${activity.runId.slice(0, 8)}` : "workflow";
 }
 
-function payloadString(event: GoalEvent, key: string): string {
-  const value = event.payload?.[key];
-  return typeof value === "string" ? value.trim() : "";
+function activityToneClass(activity: GoalWorkflowActivity): string {
+  if (activity.needsAttention) {
+    return "border-[color:color-mix(in_srgb,#d97757_42%,var(--divider-subtle-color)_58%)] bg-[color:color-mix(in_srgb,#d97757_9%,transparent)]";
+  }
+  if (activity.status === "succeeded" || activity.action === "script_completed") {
+    return "border-[color:color-mix(in_srgb,#788c5d_34%,var(--divider-subtle-color)_66%)] bg-[color:color-mix(in_srgb,#788c5d_8%,transparent)]";
+  }
+  if (activity.status === "paused" || activity.action === "run_paused") {
+    return "border-[color:color-mix(in_srgb,#b4935f_34%,var(--divider-subtle-color)_66%)] bg-[color:color-mix(in_srgb,#b4935f_8%,transparent)]";
+  }
+  return "border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,var(--primary)_4%,transparent)]";
 }
 
-function payloadNumber(event: GoalEvent, key: string): number | null {
-  const value = event.payload?.[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function activityTitle(activity: GoalWorkflowActivity): string {
+  const parts = [
+    activity.runId ? `Workflow run ${activity.runId}` : "",
+    activity.latestPhase ? `phase ${activity.latestPhase}` : "",
+    activity.latestNodeKey ? `node ${activity.latestNodeKey}` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : "Workflow";
 }

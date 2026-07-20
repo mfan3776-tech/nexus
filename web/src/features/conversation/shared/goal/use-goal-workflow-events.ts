@@ -9,14 +9,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listGoalEventsApi } from "@/lib/api/conversation/goal-api";
-import type { Goal, GoalEvent } from "@/types/conversation/goal";
+import {
+  projectGoalWorkflowActivities,
+  type GoalWorkflowActivity,
+} from "./goal-workflow-activity-model";
+import type { Goal } from "@/types/conversation/goal";
 
 export function useGoalWorkflowEvents(
   goal: Goal | null,
   activityKey: number | string | null,
-): GoalEvent[] {
+): GoalWorkflowActivity[] {
   const [snapshot, setSnapshot] = useState<{
-    events: GoalEvent[];
+    events: GoalWorkflowActivity[];
     goalId: string | null;
   }>({ events: [], goalId: null });
   const requestVersionRef = useRef(0);
@@ -32,7 +36,7 @@ export function useGoalWorkflowEvents(
       return;
     }
     setSnapshot({
-      events: projectWorkflowEvents(events),
+      events: projectGoalWorkflowActivities(events),
       goalId: goal.id,
     });
   }, [goal]);
@@ -42,16 +46,4 @@ export function useGoalWorkflowEvents(
   }, [activityKey, goal?.updated_at, goal?.version, refresh]);
 
   return snapshot.goalId === goal?.id ? snapshot.events : [];
-}
-
-function projectWorkflowEvents(events: GoalEvent[]): GoalEvent[] {
-  return [...events]
-    .filter((event) => event.event_type === "workflow_changed")
-    .sort((left, right) => eventTimestamp(right) - eventTimestamp(left))
-    .slice(0, 3);
-}
-
-function eventTimestamp(event: GoalEvent): number {
-  const timestamp = Date.parse(event.created_at);
-  return Number.isFinite(timestamp) ? timestamp : 0;
 }
