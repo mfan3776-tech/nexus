@@ -87,7 +87,7 @@ function metadata_for_call_key(metadata) {
   return result;
 }
 
-function workflow_agent_call_key(call) {
+function workflow_agent_call_key(call, occurrence = 0) {
   const payload = {
     prompt: call.prompt,
     label: call.label,
@@ -98,6 +98,10 @@ function workflow_agent_call_key(call) {
     metadata: metadata_for_call_key(call.metadata),
     retry: call.retry,
   };
+  if (occurrence > 0) {
+    payload.occurrence = occurrence;
+    return "v3:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+  }
   return "v2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
@@ -180,6 +184,7 @@ async function main() {
   const request = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
   const agent_calls = [];
   const agent_call_keys = new Set();
+  const agent_call_occurrences = new Map();
   const checkpoints = [];
   const artifacts = [];
   const logs = [];
@@ -210,7 +215,10 @@ async function main() {
       metadata,
       retry: safe_json(options.retry ?? null),
     };
-    call.key = workflow_agent_call_key(call);
+    const base_key = workflow_agent_call_key(call);
+    const occurrence = agent_call_occurrences.get(base_key) || 0;
+    agent_call_occurrences.set(base_key, occurrence + 1);
+    call.key = occurrence === 0 ? base_key : workflow_agent_call_key(call, occurrence);
     if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
       const completed = completed_agent_results[call.key];
       if (completed_agent_result(completed)) {

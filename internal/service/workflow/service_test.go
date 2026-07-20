@@ -2700,6 +2700,72 @@ return { status: "succeeded", summary };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeKeepsDuplicateAgentCallsDistinct(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-duplicate-agent",
+		Name:       "duplicate-agent-flow",
+		Title:      "Duplicate agent flow",
+		Script: `const work = await parallel([
+  () => agent("review the same file", { label: "review" }),
+  () => agent("review the same file", { label: "review" }),
+]);
+return { status: "succeeded", summary: work.map(item => item.summary).join("|") };`,
+	}
+	run := protocol.WorkflowRun{RunID: "run-duplicate-agent"}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 2 {
+		t.Fatalf("duplicate agent calls = %+v", result.AgentCalls)
+	}
+	firstKey := result.AgentCalls[0].Key
+	secondKey := result.AgentCalls[1].Key
+	if firstKey == "" || secondKey == "" || firstKey == secondKey {
+		t.Fatalf("duplicate agent call keys = %q %q", firstKey, secondKey)
+	}
+	if !strings.HasPrefix(firstKey, "v2:") || !strings.HasPrefix(secondKey, "v3:") {
+		t.Fatalf("duplicate agent call key versions = %q %q", firstKey, secondKey)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-first",
+			NodeKey:   "review",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": firstKey},
+			Output:    map[string]any{"patch": map[string]any{"summary": "first"}},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 || result.AgentCalls[0].Key != secondKey {
+		t.Fatalf("duplicate agent resume calls = %+v", result.AgentCalls)
+	}
+
+	run.NodeRuns = append(run.NodeRuns, protocol.WorkflowNodeRun{
+		NodeRunID: "nr-second",
+		NodeKey:   "review",
+		Status:    protocol.WorkflowNodeRunStatusSucceeded,
+		Input:     map[string]any{"call_key": secondKey},
+		Output:    map[string]any{"patch": map[string]any{"summary": "second"}},
+	})
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending || !ok || value["summary"] != "first|second" {
+		t.Fatalf("duplicate agent completed result = %+v", result)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
