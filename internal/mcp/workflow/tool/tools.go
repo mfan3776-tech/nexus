@@ -149,7 +149,7 @@ func getWorkflowRun(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "get_workflow_run",
-				"run":    workflowRunDetail(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -184,7 +184,7 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "resume_workflow",
-				"run":    workflowRunDetail(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -219,7 +219,7 @@ func pauseWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "pause_workflow",
-				"run":    workflowRunDetail(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -254,7 +254,7 @@ func cancelWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "cancel_workflow",
-				"run":    workflowRunDetail(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -295,7 +295,7 @@ func retryWorkflowNode(svc contract.Service, sctx contract.ServerContext) sdktoo
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "retry_workflow_node",
-				"run":    workflowRunDetail(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -431,6 +431,79 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["events"] = workflowEventOutputs(run.Events)
 	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
 	return item
+}
+
+func workflowRunDetailWithRelatedChildRuns(
+	ctx context.Context,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	run *protocol.WorkflowRun,
+) map[string]any {
+	item := workflowRunDetail(run)
+	relatedRuns, missingRunIDs := workflowRelatedChildRuns(ctx, svc, sctx, run)
+	if len(relatedRuns) > 0 {
+		item["related_child_runs"] = workflowRunSummaries(relatedRuns)
+	}
+	if len(missingRunIDs) > 0 {
+		item["missing_child_run_ids"] = missingRunIDs
+	}
+	return item
+}
+
+func workflowRelatedChildRuns(
+	ctx context.Context,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	run *protocol.WorkflowRun,
+) ([]protocol.WorkflowRun, []string) {
+	if svc == nil || run == nil {
+		return nil, nil
+	}
+	ownerUserID, roomID, conversationID, err := requireWorkflowScope(sctx)
+	if err != nil {
+		return nil, nil
+	}
+	childRunIDs := workflowChildRunIDs(run)
+	if len(childRunIDs) == 0 {
+		return nil, nil
+	}
+	relatedRuns := make([]protocol.WorkflowRun, 0, len(childRunIDs))
+	missingRunIDs := []string{}
+	for _, childRunID := range childRunIDs {
+		childRun, err := svc.GetRun(scopedToolContext(ctx, sctx), ownerUserID, childRunID)
+		if err != nil || childRun == nil ||
+			strings.TrimSpace(childRun.RoomID) != roomID ||
+			strings.TrimSpace(childRun.ConversationID) != conversationID {
+			missingRunIDs = append(missingRunIDs, childRunID)
+			continue
+		}
+		relatedRuns = append(relatedRuns, *childRun)
+	}
+	return relatedRuns, missingRunIDs
+}
+
+func workflowChildRunIDs(run *protocol.WorkflowRun) []string {
+	if run == nil {
+		return nil
+	}
+	result := []string{}
+	seen := map[string]struct{}{}
+	for _, nodeRun := range run.NodeRuns {
+		childRunID := firstWorkflowNodeString(nodeRun.Output, "child_run_id")
+		if childRunID == "" {
+			childRunID = firstWorkflowNodeString(nodeRun.Input, "child_run_id")
+		}
+		childRunID = strings.TrimSpace(childRunID)
+		if childRunID == "" || childRunID == strings.TrimSpace(run.RunID) {
+			continue
+		}
+		if _, exists := seen[childRunID]; exists {
+			continue
+		}
+		seen[childRunID] = struct{}{}
+		result = append(result, childRunID)
+	}
+	return result
 }
 
 type workflowRunProgress struct {

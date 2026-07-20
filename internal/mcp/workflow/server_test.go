@@ -15,6 +15,7 @@ type stubWorkflowMCPService struct {
 	commands protocol.WorkflowCommandList
 	runs     protocol.WorkflowRunList
 	run      *protocol.WorkflowRun
+	runsByID map[string]*protocol.WorkflowRun
 
 	listOwnerUserID string
 	listRoomID      string
@@ -63,6 +64,9 @@ func (s *stubWorkflowMCPService) ListRoomRuns(_ context.Context, ownerUserID str
 func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error) {
 	s.getOwnerUserID = ownerUserID
 	s.getRunID = runID
+	if run, ok := s.runsByID[runID]; ok {
+		return run, nil
+	}
 	if s.run != nil {
 		return s.run, nil
 	}
@@ -615,6 +619,83 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		svc.retryRequest.Reason != "agent crashed" ||
 		svc.retryRequest.Input["fresh"] != true {
 		t.Fatalf("retry request 不正确: run=%s node=%s request=%+v", svc.retryRunID, svc.retryNodeRunID, svc.retryRequest)
+	}
+}
+
+func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
+	parentRun := &protocol.WorkflowRun{
+		RunID:          "run-parent",
+		WorkflowID:     "wf-parent",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID:    "node-child",
+				NodeKey:      "child:research",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusRunning,
+				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+				Output: map[string]any{
+					"child_run_id":      "run-child",
+					"child_workflow_id": "wf-child",
+					"status":            "running",
+				},
+			},
+		},
+	}
+	childRun := &protocol.WorkflowRun{
+		RunID:          "run-child",
+		WorkflowID:     "wf-child",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		Events: []protocol.WorkflowEvent{
+			{
+				EventID:   "event-child-phase",
+				RunID:     "run-child",
+				EventType: "script_yielded",
+				Payload:   map[string]any{"phases": []any{"Research"}},
+			},
+		},
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "child-node-running",
+				NodeKey:   "research",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				TaskID:    "task-child",
+			},
+		},
+	}
+	svc := &stubWorkflowMCPService{runsByID: map[string]*protocol.WorkflowRun{
+		"run-parent": parentRun,
+		"run-child":  childRun,
+	}}
+
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-parent"})
+	if isError {
+		t.Fatalf("get_workflow_run 不应失败: %s", extractWorkflowText(t, result))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("get output 不是 JSON: %v", err)
+	}
+	run := payload["run"].(map[string]any)
+	related := run["related_child_runs"].([]any)
+	if len(related) != 1 {
+		t.Fatalf("related child runs = %+v", run["related_child_runs"])
+	}
+	child := related[0].(map[string]any)
+	progress := child["progress"].(map[string]any)
+	recovery := child["recovery"].(map[string]any)
+	if child["run_id"] != "run-child" ||
+		child["workflow_id"] != "wf-child" ||
+		child["latest_phase"] != "Research" ||
+		progress["active_node_count"] != float64(1) ||
+		recovery["state"] != "waiting_for_node" ||
+		recovery["next_action"] != "wait_for_active_nodes" {
+		t.Fatalf("child run summary = %+v", child)
 	}
 }
 
