@@ -57,6 +57,7 @@ import {
   workflowRunCanResumeFromSurface,
   workflowRunProgressFromSurface,
 } from "./room-workflow-recovery-model";
+import { workflowEventDetails } from "./room-workflow-event-model";
 import type {
   UpdateWorkflowDefinitionInput,
   WorkflowEvent,
@@ -1357,7 +1358,7 @@ function WorkflowRunEventList({ events }: { events: WorkflowEvent[] }) {
   return (
     <div className="mt-2 space-y-1">
       {events.map((event) => {
-        const details = workflow_event_details(event);
+        const details = workflowEventDetails(event);
         return (
           <div className="min-w-0 text-[10.5px] text-(--text-soft)" key={event.event_id}>
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1383,172 +1384,6 @@ function WorkflowRunEventList({ events }: { events: WorkflowEvent[] }) {
       })}
     </div>
   );
-}
-
-function workflow_event_details(event: WorkflowEvent): string[] {
-  const payload = event.payload;
-  if (!payload) {
-    return [];
-  }
-  const details: string[] = [];
-  const source = string_record_value(payload, "source");
-  if (source) {
-    details.push(`Source ${source}`);
-  }
-  const reason = string_record_value(payload, "reason");
-  if (reason) {
-    details.push(`Reason ${reason}`);
-  }
-  const node_key = string_record_value(payload, "node_key");
-  if (node_key) {
-    details.push(`Node ${node_key}`);
-  }
-  const attempt = workflow_event_number_value(payload.attempt);
-  if (attempt) {
-    details.push(`Attempt ${attempt}`);
-  }
-  const target_agent_ids = workflow_event_strings(payload.target_agent_ids);
-  if (target_agent_ids.length > 0) {
-    details.push(workflow_event_list_detail("Targets", target_agent_ids, target_agent_ids.length));
-  }
-  const agent_calls = workflow_event_records(payload.agent_calls);
-  if (agent_calls.length > 0) {
-    details.push(workflow_event_list_detail(
-      "Calls",
-      agent_calls.map(workflow_event_agent_call_label).filter(Boolean),
-      agent_calls.length,
-    ));
-  }
-  const room_calls = workflow_event_records(payload.room_calls);
-  if (room_calls.length > 0) {
-    details.push(workflow_event_list_detail(
-      "Room",
-      room_calls.map(workflow_event_agent_call_label).filter(Boolean),
-      room_calls.length,
-    ));
-  }
-  const human_calls = workflow_event_records(payload.human_calls);
-  if (human_calls.length > 0) {
-    details.push(workflow_event_list_detail(
-      "Human",
-      human_calls.map(workflow_event_agent_call_label).filter(Boolean),
-      human_calls.length,
-    ));
-  }
-  const checkpoints = workflow_event_records(payload.checkpoints);
-  const phases = workflow_event_phase_labels(payload.phases, checkpoints);
-  if (phases.length > 0) {
-    details.push(workflow_event_list_detail("Phases", phases, phases.length));
-  }
-  if (checkpoints.length > 0) {
-    details.push(workflow_event_list_detail(
-      "Checkpoints",
-      checkpoints.map((item) => string_record_value(item, "name")).filter(Boolean),
-      checkpoints.length,
-    ));
-  }
-  const logs = workflow_event_records(payload.logs);
-  if (logs.length > 0) {
-    details.push(workflow_event_list_detail(
-      "Logs",
-      logs.map(workflow_event_log_label).filter(Boolean),
-      logs.length,
-    ));
-  }
-  const state_keys = workflow_event_state_keys(payload.state);
-  if (state_keys.length > 0) {
-    details.push(workflow_event_list_detail("State", state_keys, state_keys.length));
-  }
-  const value = workflow_event_value_label(payload.value);
-  if (value) {
-    details.push(`Value ${value}`);
-  }
-  return details.filter(Boolean);
-}
-
-function workflow_event_records(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is Record<string, unknown> =>
-      Boolean(item && typeof item === "object" && !Array.isArray(item)),
-    )
-    : [];
-}
-
-function workflow_event_record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function workflow_event_state_keys(value: unknown): string[] {
-  const record = workflow_event_record(value);
-  return record
-    ? Object.keys(record).map((key) => key.trim()).filter(Boolean)
-    : [];
-}
-
-function workflow_event_strings(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value
-      .map((item) => typeof item === "string" ? item.trim() : "")
-      .filter(Boolean)
-    : [];
-}
-
-function workflow_event_number_value(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
-}
-
-function workflow_event_phase_labels(value: unknown, checkpoints: Record<string, unknown>[]): string[] {
-  const phases = workflow_event_strings(value);
-  if (phases.length > 0) {
-    return phases;
-  }
-  return checkpoints
-    .filter((item) => {
-      const data = item.data;
-      return Boolean(data && typeof data === "object" && !Array.isArray(data) &&
-        string_record_value(data as Record<string, unknown>, "type") === "phase");
-    })
-    .map((item) => string_record_value(item, "name"))
-    .filter(Boolean);
-}
-
-function workflow_event_list_detail(label: string, values: string[], total: number): string {
-  const visible = values.slice(0, 3);
-  if (visible.length === 0) {
-    return `${label} ${total}`;
-  }
-  const suffix = total > visible.length ? ` +${total - visible.length}` : "";
-  return `${label} ${visible.join(", ")}${suffix}`;
-}
-
-function workflow_event_agent_call_label(item: Record<string, unknown>): string {
-  const label = string_record_value(item, "label") || string_record_value(item, "checkpoint") || string_record_value(item, "key");
-  const phase = string_record_value(item, "phase");
-  return phase && label ? `${label} (${phase})` : label;
-}
-
-function workflow_event_log_label(item: Record<string, unknown>): string {
-  const message = string_record_value(item, "message");
-  if (!message) {
-    return "";
-  }
-  const level = string_record_value(item, "level");
-  return level ? `${level}: ${message}` : message;
-}
-
-function workflow_event_value_label(value: unknown): string {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return typeof value === "string" ? value.trim() : "";
-  }
-  const record = value as Record<string, unknown>;
-  const status = string_record_value(record, "status");
-  const summary = string_record_value(record, "summary");
-  if (status && summary) {
-    return `${status}: ${summary}`;
-  }
-  return summary || status;
 }
 
 function workflow_child_run_for_node(

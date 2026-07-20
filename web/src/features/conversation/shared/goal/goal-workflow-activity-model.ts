@@ -148,7 +148,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     latestAttempt: activity.latestAttempt,
     latestNodeKey: activity.latestNodeKey,
     latestPhase: activity.latestPhase,
-    needsAttention: retryableNodeCount > 0 || failedNodeCount > 0 || activity.status === "failed" || activity.action.includes("failed"),
+    needsAttention: workflowActivityNeedsAttention(activity, retryableNodeCount, failedNodeCount),
     nodeCount,
     retryableNodeCount,
     runId: activity.runId,
@@ -179,12 +179,27 @@ function nodeStatusFromAction(action: string): WorkflowNodeRunStatus | "" {
     case "node_room_dispatch_started":
     case "node_retry_dispatched":
     case "node_retry_queued":
+    case "workflow_child_run_started":
       return "running";
     case "node_task_succeeded":
+    case "workflow_child_run_completed":
       return "succeeded";
     default:
       return "";
   }
+}
+
+function workflowActivityNeedsAttention(
+  activity: MutableWorkflowActivity,
+  retryableNodeCount: number,
+  failedNodeCount: number,
+): boolean {
+  return retryableNodeCount > 0 ||
+    failedNodeCount > 0 ||
+    activity.status === "failed" ||
+    activity.status === "paused" ||
+    activity.action === "script_waiting_for_human" ||
+    activity.action.includes("failed");
 }
 
 function isWorkflowRunStatus(value: string): value is WorkflowRunStatus {

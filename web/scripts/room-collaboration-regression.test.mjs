@@ -231,6 +231,91 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[1].commandName, "modernize-harden");
 });
 
+test("Goal Workflow rail tracks child workflow and human checkpoint attention", async () => {
+  const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+
+  const event = (id, createdAt, payload) => ({
+    id,
+    goal_id: "goal-1",
+    session_key: "room:group:1",
+    event_type: "workflow_changed",
+    source: "system",
+    payload,
+    created_at: createdAt,
+  });
+
+  const activities = projectGoalWorkflowActivities([
+    event("child-started", "2026-07-04T12:00:00Z", {
+      action: "workflow_child_run_started",
+      workflow_id: "wf-parent",
+      run_id: "run-parent",
+      node_key: "research-child",
+      attempt: 1,
+      status: "running",
+      latest_phase: "Research",
+    }),
+    event("child-completed", "2026-07-04T12:01:00Z", {
+      action: "workflow_child_run_completed",
+      workflow_id: "wf-parent",
+      run_id: "run-parent",
+      node_key: "research-child",
+      attempt: 1,
+      status: "running",
+      latest_phase: "Research",
+    }),
+    event("human-waiting", "2026-07-04T12:02:00Z", {
+      action: "script_waiting_for_human",
+      workflow_id: "wf-review",
+      run_id: "run-review",
+      command_name: "release-review",
+      status: "paused",
+      latest_phase: "Approval",
+    }),
+  ], 5);
+
+  const review = activities.find((activity) => activity.runId === "run-review");
+  assert.ok(review, "human checkpoint run should stay visible");
+  assert.equal(review.needsAttention, true);
+  assert.equal(review.latestPhase, "Approval");
+
+  const parent = activities.find((activity) => activity.runId === "run-parent");
+  assert.ok(parent, "parent workflow run should stay visible");
+  assert.equal(parent.latestNodeKey, "research-child");
+  assert.equal(parent.latestAttempt, 1);
+  assert.equal(parent.nodeCount, 1);
+  assert.equal(parent.completedNodeCount, 1);
+  assert.equal(parent.activeNodeCount, 0);
+  assert.equal(parent.needsAttention, false);
+});
+
+test("Room Workflow event details expose child workflow calls", async () => {
+  const { workflowEventDetails } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-event-model.ts",
+  );
+
+  const details = workflowEventDetails({
+    event_id: "event-1",
+    event_type: "script_yielded",
+    message: "Workflow JS script yielded pending calls.",
+    payload: {
+      workflow_calls: [{
+        key: "workflow:modernize",
+        name: "modernize-harden",
+        label: "modernize",
+        phase: "Command",
+      }],
+    },
+    created_at: "2026-07-04T12:00:00Z",
+  });
+
+  assert.ok(
+    details.includes("Workflow modernize (Command)"),
+    `expected child workflow detail, got ${JSON.stringify(details)}`,
+  );
+});
+
 test("real Room cancellation guidance is projected once into Amy Thread", async () => {
   const { buildGroupRoundCardModel } = await server.ssrLoadModule(
     "/src/features/conversation/room/group/thread/round-card/group-round-card-model.ts",

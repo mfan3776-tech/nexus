@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cascaded Workflow cancellation into active child workflow runs so parent cancellation no longer leaves recoverable orphan child runs.
 - Preserved paused parent Workflow runs when child workflows finish, recording child output without automatically resuming or completing the parent run.
 - Show latest-attempt Workflow progress in the Room Workflow surface while preserving full node-attempt history in run details.
+- Show child Workflow calls in Room Workflow event details and track child Workflow start/completion plus human-checkpoint attention in the Goal workflow rail.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
 - Added explicit stable call keys to the default Workflow JS template so new workflows bind discovery, parallel node, and synthesis results to durable resume identities.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
