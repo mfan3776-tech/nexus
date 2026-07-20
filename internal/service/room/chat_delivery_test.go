@@ -171,6 +171,8 @@ func TestRealtimeServiceHandleChatWithDirectRoomFallbackTarget(t *testing.T) {
 		"When a directed message wakes you, answer once in the final reply",
 		"evaluate nexus_workflow before ordinary chat execution",
 		"nexus_workflow.get_workflow_definition",
+		"nexus_workflow.list_workflow_templates",
+		"nexus_workflow.create_workflow",
 		"The final reply may be persisted or projected verbatim",
 		"# Nexus Room Member Directory",
 		"<room_member_directory>",

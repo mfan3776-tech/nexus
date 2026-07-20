@@ -158,8 +158,10 @@ func TestBuildRoomVisibleContextKeepsPublicRoomContract(t *testing.T) {
 		"nexus_workflow.list_workflows",
 		"nexus_workflow.get_workflow_definition",
 		"nexus_workflow.start_workflow",
+		"nexus_workflow.list_workflow_templates",
+		"nexus_workflow.create_workflow",
 		"start_workflow carries the current Goal context",
-		"Do not use Workflow for a simple one-shot answer",
+		"Do not use or create Workflow for a simple one-shot answer",
 	} {
 		if !strings.Contains(systemPrompt, expected) {
 			t.Fatalf("Room system prompt 缺少片段 %q:\n%s", expected, systemPrompt)
