@@ -3737,6 +3737,85 @@ return { status: "succeeded", summary: work.map(item => item.summary).join("|") 
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeUsesExplicitAgentKeysForResume(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-explicit-agent-key",
+		Name:       "explicit-agent-key-flow",
+		Title:      "Explicit agent key flow",
+		Script: `const review = await agent("review " + input.topic, {
+  key: "review",
+  label: "review",
+  phase: "Review",
+  metadata: { node_key: "review", topic: input.topic },
+});
+return { status: "succeeded", summary: review.summary };`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-explicit-agent-key",
+		Input: map[string]any{
+			"topic": "initial prompt",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 || result.AgentCalls[0].Key != "agent:review" {
+		t.Fatalf("explicit agent key call = %+v", result.AgentCalls)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-review",
+			NodeKey:   "review",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": "agent:review"},
+			Output:    map[string]any{"patch": map[string]any{"summary": "stable result"}},
+		},
+	}
+	run.Input["topic"] = "changed prompt"
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending || len(result.AgentCalls) != 0 || !ok || value["summary"] != "stable result" {
+		t.Fatalf("explicit agent key resumed result = %+v", result)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeKeepsDuplicateExplicitAgentKeysDistinct(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-duplicate-explicit-agent-key",
+		Name:       "duplicate-explicit-agent-key-flow",
+		Title:      "Duplicate explicit agent key flow",
+		Script: `const work = await parallel([
+  () => agent("review first", { key: "review", label: "first-review" }),
+  () => agent("review second", { key: "review", label: "second-review" }),
+]);
+return { status: "succeeded", summary: work.map(item => item.summary).join("|") };`,
+	}
+	run := protocol.WorkflowRun{RunID: "run-duplicate-explicit-agent-key"}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending ||
+		len(result.AgentCalls) != 2 ||
+		result.AgentCalls[0].Key != "agent:review" ||
+		result.AgentCalls[1].Key != "agent:review#2" {
+		t.Fatalf("duplicate explicit agent keys = %+v", result.AgentCalls)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
@@ -3824,6 +3903,9 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 		`phase("Discovery");`,
 		`phase("Parallel work");`,
 		`phase("Synthesis");`,
+		`key: "discovery"`,
+		`key: "node:" + (task.label ?? "workflow-node")`,
+		`key: "synthesis"`,
 		`phase: "Discovery"`,
 		`phase: "Parallel work"`,
 		`phase: "Synthesis"`,
@@ -3866,7 +3948,8 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 		t.Fatalf("default script phase checkpoint data = %+v", result.Checkpoints[0])
 	}
 	call := result.AgentCalls[0]
-	if call.Label != "discovery" ||
+	if call.Key != "agent:discovery" ||
+		call.Label != "discovery" ||
 		call.Phase != "Discovery" ||
 		call.Checkpoint != "discovery" ||
 		call.Metadata["node_key"] != "discovery" ||
@@ -3886,6 +3969,7 @@ func TestExecuteWorkflowScriptWithNodeCapturesWorkflowCalls(t *testing.T) {
 		Title:      "Parent flow",
 		Script: `phase("Research");
 return await Workflow({
+  key: "research-child",
   name: "/deep-research",
   args: { question: "workflow parity" },
   label: "research-child",
@@ -3903,7 +3987,7 @@ return await Workflow({
 	}
 	call := result.WorkflowCalls[0]
 	args, _ := workflowMap(call.Args)
-	if call.Key == "" ||
+	if call.Key != "workflow:research-child" ||
 		call.Name != "deep-research" ||
 		call.WorkflowID != "" ||
 		call.Label != "research-child" ||

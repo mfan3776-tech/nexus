@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.
+- Added explicit stable JS Workflow call keys through `agent(..., { key })` and `Workflow({ key, name, args })` so long-running reusable scripts can resume without depending on prompt or metadata hashes.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added structured Claude command alias args templates so nested object/array args, `$ARGUMENTS`, and embedded positional placeholders such as `deep-$2` can launch reusable JS workflows directly when fully renderable.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
@@ -65,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserved paused parent Workflow runs when child workflows finish, recording child output without automatically resuming or completing the parent run.
 - Show latest-attempt Workflow progress in the Room Workflow surface while preserving full node-attempt history in run details.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
+- Added explicit stable call keys to the default Workflow JS template so new workflows bind discovery, parallel node, and synthesis results to durable resume identities.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
 - Guided Room agents to use the model-visible Workflow MCP tools for reusable, long-running, checkpointed, or subagent-coordinating workflows instead of sending slash commands as plain chat.

@@ -64,6 +64,7 @@ const discovery = await agent(
   "Clarify the workflow objective, constraints, DAG nodes, and required evidence.\n\n" +
     "Objective:\n" + objective,
   {
+    key: "discovery",
     label: "discovery",
     phase: "Discovery",
     checkpoint: "discovery",
@@ -83,6 +84,7 @@ phase("Parallel work");
 const work = await pipeline(tasks, task =>
   agent(task.prompt ?? String(task), {
     ...workflowTargetOptions(task),
+    key: "node:" + (task.label ?? "workflow-node"),
     label: task.label ?? "workflow-node",
     phase: "Parallel work",
     checkpoint: "node:" + (task.label ?? "workflow-node"),
@@ -108,6 +110,7 @@ if (failed.length > 0) {
 
 phase("Synthesis");
 const synthesis = await agent("Synthesize node outputs into the Room goal with evidence and open questions.", {
+  key: "synthesis",
   label: "synthesis",
   phase: "Synthesis",
   checkpoint: "synthesis",

@@ -183,6 +183,21 @@ function workflow_child_call_key(call, occurrence = 0) {
   return "wf2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
+function explicit_call_key(value, prefix) {
+  const text = String(value ?? "").trim();
+  if (!text) {
+    return "";
+  }
+  return prefix + ":" + text;
+}
+
+function call_key_with_occurrence(base_key, occurrence) {
+  if (occurrence <= 0) {
+    return base_key;
+  }
+  return base_key + "#" + String(occurrence + 1);
+}
+
 function format_log_arg(value) {
   if (typeof value === "string") {
     return value;
@@ -297,10 +312,13 @@ async function main() {
       metadata_strings: stringify_metadata(metadata),
       retry: safe_json(options.retry ?? null),
     };
-    const base_key = workflow_agent_call_key(call);
+    const explicit_key = explicit_call_key(first_defined(options.key, options.callKey, options.call_key), "agent");
+    const base_key = explicit_key || workflow_agent_call_key(call);
     const occurrence = agent_call_occurrences.get(base_key) || 0;
     agent_call_occurrences.set(base_key, occurrence + 1);
-    call.key = occurrence === 0 ? base_key : workflow_agent_call_key(call, occurrence);
+    call.key = explicit_key
+      ? call_key_with_occurrence(base_key, occurrence)
+      : (occurrence === 0 ? base_key : workflow_agent_call_key(call, occurrence));
     if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
       const completed = completed_agent_results[call.key];
       if (completed_agent_result(completed)) {
@@ -326,6 +344,10 @@ async function main() {
     const name = String(value.name || value.command_name || value.workflow || options.name || "");
     const workflow_id = String(value.workflow_id || value.workflowId || options.workflow_id || options.workflowId || "");
     const label = String(value.label || options.label || name || workflow_id || "workflow");
+    const explicit_key = explicit_call_key(
+      first_defined(value.key, value.callKey, value.call_key, options.key, options.callKey, options.call_key),
+      "workflow",
+    );
     const checkpoint = value.checkpoint === undefined && options.checkpoint === undefined
       ? ""
       : String(value.checkpoint === undefined ? options.checkpoint : value.checkpoint);
@@ -343,10 +365,12 @@ async function main() {
     if (!call.name && !call.workflow_id) {
       throw new Error("Workflow(...) requires name or workflow_id");
     }
-    const base_key = workflow_child_call_key(call);
+    const base_key = explicit_key || workflow_child_call_key(call);
     const occurrence = workflow_call_occurrences.get(base_key) || 0;
     workflow_call_occurrences.set(base_key, occurrence + 1);
-    call.key = occurrence === 0 ? base_key : workflow_child_call_key(call, occurrence);
+    call.key = explicit_key
+      ? call_key_with_occurrence(base_key, occurrence)
+      : (occurrence === 0 ? base_key : workflow_child_call_key(call, occurrence));
     if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
       const completed = completed_agent_results[call.key];
       if (completed_agent_result(completed)) {
