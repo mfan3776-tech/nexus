@@ -182,7 +182,7 @@ func getWorkflowRun(svc contract.Service, sctx contract.ServerContext) sdktool.T
 		Description: "Get one workflow run in this Room conversation, including node attempts, events, and artifacts needed for workflow recovery.",
 		SearchHint:  "workflow run details node_run_id status error events artifacts checkpoint logs pause cancel retry resume get",
 		AlwaysLoad:  true,
-		InputSchema: objectSchema(map[string]any{
+		InputSchema: workflowRunControlSchema(map[string]any{
 			"run_id": stringSchema("Workflow run id."),
 		}, "run_id"),
 		Annotations: &sdktool.ToolAnnotations{
@@ -190,7 +190,7 @@ func getWorkflowRun(svc contract.Service, sctx contract.ServerContext) sdktool.T
 			ReadOnly:     true,
 		},
 		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
-			run, err := scopedWorkflowRun(ctx, svc, sctx, stringValue(args["run_id"]))
+			run, err := scopedWorkflowRun(ctx, svc, sctx, stringValue(args["run_id"]), args)
 			if err != nil {
 				return errorResult(err), nil
 			}
@@ -209,7 +209,7 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 		Description: "Resume a paused or resumable workflow run in this Room conversation.",
 		SearchHint:  "workflow resume paused resumable continue checkpoint long running",
 		AlwaysLoad:  true,
-		InputSchema: objectSchema(map[string]any{
+		InputSchema: workflowRunControlSchema(map[string]any{
 			"run_id": stringSchema("Workflow run id."),
 			"reason": stringSchema("Optional reason for the resume event."),
 		}, "run_id"),
@@ -219,7 +219,7 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				return errorResult(err), nil
 			}
 			runID := stringValue(args["run_id"])
-			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID, args); err != nil {
 				return errorResult(err), nil
 			}
 			run, err := svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
@@ -244,7 +244,7 @@ func pauseWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 		Description: "Pause a running workflow in this Room conversation so it will not automatically advance until resumed.",
 		SearchHint:  "workflow pause running stop automatic resume checkpoint long running",
 		AlwaysLoad:  true,
-		InputSchema: objectSchema(map[string]any{
+		InputSchema: workflowRunControlSchema(map[string]any{
 			"run_id": stringSchema("Workflow run id."),
 			"reason": stringSchema("Optional reason for the pause event."),
 		}, "run_id"),
@@ -254,7 +254,7 @@ func pauseWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 				return errorResult(err), nil
 			}
 			runID := stringValue(args["run_id"])
-			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID, args); err != nil {
 				return errorResult(err), nil
 			}
 			run, err := svc.PauseRun(scopedToolContext(ctx, sctx), runID, protocol.PauseWorkflowRunRequest{
@@ -279,7 +279,7 @@ func cancelWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 		Description: "Cancel a workflow run in this Room conversation and stop active workflow node tasks when possible.",
 		SearchHint:  "workflow cancel stop running active node tasks long running",
 		AlwaysLoad:  true,
-		InputSchema: objectSchema(map[string]any{
+		InputSchema: workflowRunControlSchema(map[string]any{
 			"run_id": stringSchema("Workflow run id."),
 			"reason": stringSchema("Optional reason for the cancel event."),
 		}, "run_id"),
@@ -289,7 +289,7 @@ func cancelWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				return errorResult(err), nil
 			}
 			runID := stringValue(args["run_id"])
-			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID, args); err != nil {
 				return errorResult(err), nil
 			}
 			run, err := svc.CancelRun(scopedToolContext(ctx, sctx), runID, protocol.CancelWorkflowRunRequest{
@@ -314,7 +314,7 @@ func retryWorkflowNode(svc contract.Service, sctx contract.ServerContext) sdktoo
 		Description: "Retry the latest failed, cancelled, or skipped workflow node attempt in this Room conversation. Use node_run_id from get_workflow_run.",
 		SearchHint:  "workflow retry node failed cancelled skipped node_run_id attempt",
 		AlwaysLoad:  true,
-		InputSchema: objectSchema(map[string]any{
+		InputSchema: workflowRunControlSchema(map[string]any{
 			"run_id":      stringSchema("Workflow run id."),
 			"node_run_id": stringSchema("The failed, cancelled, or skipped node attempt id to retry. It must be the latest attempt for that node."),
 			"reason":      stringSchema("Optional reason for the retry event."),
@@ -329,7 +329,7 @@ func retryWorkflowNode(svc contract.Service, sctx contract.ServerContext) sdktoo
 				return errorResult(err), nil
 			}
 			runID := stringValue(args["run_id"])
-			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID); err != nil {
+			if _, err := scopedWorkflowRun(ctx, svc, sctx, runID, args); err != nil {
 				return errorResult(err), nil
 			}
 			run, err := svc.RetryNodeRun(scopedToolContext(ctx, sctx), runID, stringValue(args["node_run_id"]), protocol.RetryWorkflowNodeRunRequest{
@@ -394,7 +394,7 @@ func workflowRawCall(commandName string, args any) string {
 	return "Workflow(" + string(payload) + ")"
 }
 
-func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.ServerContext, runID string) (*protocol.WorkflowRun, error) {
+func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.ServerContext, runID string, args map[string]any) (*protocol.WorkflowRun, error) {
 	if svc == nil {
 		return nil, errWorkflowServiceMissing
 	}
@@ -409,7 +409,25 @@ func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.
 	if strings.TrimSpace(run.RoomID) != roomID || strings.TrimSpace(run.ConversationID) != conversationID {
 		return nil, errors.New("workflow run is outside the current Room conversation")
 	}
+	if err := workflowRunGoalScopeError(*run, args, sctx); err != nil {
+		return nil, err
+	}
 	return run, nil
+}
+
+func workflowRunGoalScopeError(run protocol.WorkflowRun, args map[string]any, sctx contract.ServerContext) error {
+	goalID, goalScope := workflowRunGoalScope(args, sctx)
+	switch goalScope {
+	case "room":
+		return nil
+	case "current_goal", "goal":
+		if goalID == "" || strings.TrimSpace(run.GoalID) == goalID {
+			return nil
+		}
+		return errors.New("workflow run is outside the current Goal; pass goal_scope=room only when you intentionally need Room-wide Workflow recovery")
+	default:
+		return nil
+	}
 }
 
 func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
@@ -1294,6 +1312,23 @@ func objectSchema(properties map[string]any, required ...string) map[string]any 
 		"properties": properties,
 		"required":   required,
 	}
+}
+
+func workflowRunControlSchema(properties map[string]any, required ...string) map[string]any {
+	next := make(map[string]any, len(properties)+2)
+	for key, value := range properties {
+		next[key] = value
+	}
+	next["goal_scope"] = map[string]any{
+		"type":        "string",
+		"description": "Run scope. Defaults to current_goal when a Goal is active; use room only when intentionally inspecting or controlling runs across the whole Room conversation.",
+		"enum":        []string{"current_goal", "goal", "room"},
+	}
+	next["goal_id"] = map[string]any{
+		"type":        "string",
+		"description": "Optional explicit Goal id. Overrides goal_scope.",
+	}
+	return objectSchema(next, required...)
 }
 
 func startWorkflowSchema() map[string]any {

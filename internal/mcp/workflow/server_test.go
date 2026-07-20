@@ -102,6 +102,7 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 		WorkflowID:     "wf-1",
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusPaused,
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
@@ -638,6 +639,7 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			WorkflowID:     "wf-1",
 			RoomID:         "room-1",
 			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
 			Status:         protocol.WorkflowRunStatusFailed,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
 			Events: []protocol.WorkflowEvent{
@@ -659,6 +661,7 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			WorkflowID:     "wf-1",
 			RoomID:         "room-1",
 			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
 			Status:         protocol.WorkflowRunStatusRunning,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
 			NodeRuns: []protocol.WorkflowNodeRun{
@@ -670,6 +673,7 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			WorkflowID:     "wf-1",
 			RoomID:         "room-1",
 			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
 			Status:         protocol.WorkflowRunStatusRunning,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
 			NodeRuns: []protocol.WorkflowNodeRun{
@@ -681,6 +685,7 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			WorkflowID:     "wf-parent",
 			RoomID:         "room-1",
 			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
 			Status:         protocol.WorkflowRunStatusRunning,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "parent-flow"},
 			NodeRuns: []protocol.WorkflowNodeRun{
@@ -904,6 +909,7 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		WorkflowID:     "wf-parent",
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusRunning,
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
@@ -937,6 +943,7 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		WorkflowID:     "wf-child",
 		RoomID:         "room-1",
 		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusRunning,
 		Events: []protocol.WorkflowEvent{
 			{
@@ -1001,6 +1008,79 @@ func TestWorkflowRunToolsRejectOtherRoomRuns(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
+	oldGoalRun := &protocol.WorkflowRun{
+		RunID:          "run-old-goal",
+		WorkflowID:     "wf-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-old",
+		Status:         protocol.WorkflowRunStatusPaused,
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
+		},
+	}
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{name: "get_workflow_run", args: map[string]any{"run_id": "run-old-goal"}},
+		{name: "pause_workflow", args: map[string]any{"run_id": "run-old-goal"}},
+		{name: "cancel_workflow", args: map[string]any{"run_id": "run-old-goal"}},
+		{name: "resume_workflow", args: map[string]any{"run_id": "run-old-goal"}},
+		{name: "retry_workflow_node", args: map[string]any{"run_id": "run-old-goal", "node_run_id": "node-failed"}},
+	}
+	for _, tt := range cases {
+		svc := &stubWorkflowMCPService{run: oldGoalRun}
+		result, isError := callWorkflowTool(t, svc, workflowScope(), tt.name, tt.args)
+		if !isError || !strings.Contains(extractWorkflowText(t, result), "outside the current Goal") {
+			t.Fatalf("%s should reject old Goal run: result=%+v isError=%v", tt.name, result, isError)
+		}
+		if svc.pauseRunID != "" || svc.cancelRunID != "" || svc.resumeRunID != "" || svc.retryRunID != "" {
+			t.Fatalf("%s should reject before control call: pause=%s cancel=%s resume=%s retry=%s", tt.name, svc.pauseRunID, svc.cancelRunID, svc.resumeRunID, svc.retryRunID)
+		}
+	}
+
+	for _, tt := range cases {
+		svc := &stubWorkflowMCPService{run: oldGoalRun}
+		args := map[string]any{"run_id": "run-old-goal", "goal_scope": "room"}
+		if nodeRunID := stringValueForTest(tt.args["node_run_id"]); nodeRunID != "" {
+			args["node_run_id"] = nodeRunID
+		}
+		result, isError := callWorkflowTool(t, svc, workflowScope(), tt.name, args)
+		if isError {
+			t.Fatalf("%s should allow explicit room scope: %s", tt.name, extractWorkflowText(t, result))
+		}
+		switch tt.name {
+		case "pause_workflow":
+			if svc.pauseRunID != "run-old-goal" {
+				t.Fatalf("pause_workflow did not execute under room scope: %s", svc.pauseRunID)
+			}
+		case "cancel_workflow":
+			if svc.cancelRunID != "run-old-goal" {
+				t.Fatalf("cancel_workflow did not execute under room scope: %s", svc.cancelRunID)
+			}
+		case "resume_workflow":
+			if svc.resumeRunID != "run-old-goal" {
+				t.Fatalf("resume_workflow did not execute under room scope: %s", svc.resumeRunID)
+			}
+		case "retry_workflow_node":
+			if svc.retryRunID != "run-old-goal" || svc.retryNodeRunID != "node-failed" {
+				t.Fatalf("retry_workflow_node did not execute under room scope: run=%s node=%s", svc.retryRunID, svc.retryNodeRunID)
+			}
+		case "get_workflow_run":
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+				t.Fatalf("get output is not JSON: %v", err)
+			}
+			run := payload["run"].(map[string]any)
+			if run["goal_id"] != "goal-old" {
+				t.Fatalf("get room-scoped run = %+v", run)
+			}
+		}
+	}
+}
+
 func workflowScope() contract.ServerContext {
 	return contract.ServerContext{
 		OwnerUserID:       "user-1",
@@ -1015,6 +1095,13 @@ func workflowScope() contract.ServerContext {
 			"remaining": 750,
 		},
 	}
+}
+
+func stringValueForTest(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return ""
 }
 
 func callWorkflowTool(
