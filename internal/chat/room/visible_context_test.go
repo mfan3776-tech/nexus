@@ -161,6 +161,7 @@ func TestBuildRoomVisibleContextKeepsPublicRoomContract(t *testing.T) {
 		"nexus_workflow.list_workflow_templates",
 		"nexus_workflow.create_workflow",
 		"start_workflow carries the current Goal context",
+		"follow recovery.suggested_actions",
 		"Do not use or create Workflow for a simple one-shot answer",
 	} {
 		if !strings.Contains(systemPrompt, expected) {

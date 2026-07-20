@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
 - Guided Room agents to use the model-visible Workflow MCP tools for reusable, long-running, checkpointed, or subagent-coordinating workflows instead of sending slash commands as plain chat.
 - Guided Room agents to evaluate `list_workflows`, `get_workflow_definition`, and `start_workflow` before ordinary chat execution for reusable, long-running, checkpointed, Goal-bound, or subagent-coordinating work.
+- Guided agents to treat Workflow as available only when `mcp__nexus_workflow__*` tools are actually visible, avoid simulating Workflow in DM or single-Agent runtimes, and follow `recovery.suggested_actions` when choosing wait, resume, retry, redispatch, pause, or cancel.
 
 ### Fixed
 
