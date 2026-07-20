@@ -309,6 +309,28 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 				{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
 			},
 		},
+		{
+			RunID:          "run-active",
+			WorkflowID:     "wf-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{NodeRunID: "node-active", NodeKey: "search", Attempt: 1, Status: protocol.WorkflowNodeRunStatusRunning, TaskID: "task-active"},
+			},
+		},
+		{
+			RunID:          "run-missing-task",
+			WorkflowID:     "wf-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{NodeRunID: "node-missing-task", NodeKey: "search", Attempt: 1, Status: protocol.WorkflowNodeRunStatusRunning},
+			},
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"limit": 70})
 	if isError {
@@ -329,6 +351,38 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if len(retryable) != 1 || retryable[0].(map[string]any)["node_run_id"] != "node-failed" {
 		t.Fatalf("retryable nodes 未输出: %+v", listPayload)
 	}
+	recovery := items[0].(map[string]any)["recovery"].(map[string]any)
+	if recovery["state"] != "retryable_node" ||
+		recovery["next_action"] != "retry_workflow_node" ||
+		recovery["can_retry"] != true ||
+		recovery["can_resume"] != false ||
+		recovery["can_cancel"] != false {
+		t.Fatalf("run recovery 摘要不正确: %+v", recovery)
+	}
+	suggestedTools := recovery["suggested_tools"].([]any)
+	if len(suggestedTools) != 1 ||
+		suggestedTools[0].(map[string]any)["name"] != "retry_workflow_node" ||
+		suggestedTools[0].(map[string]any)["args"].(map[string]any)["node_run_id"] != "node-failed" {
+		t.Fatalf("run recovery suggested tools 不正确: %+v", suggestedTools)
+	}
+	activeRecovery := items[1].(map[string]any)["recovery"].(map[string]any)
+	activeNodeRuns := activeRecovery["active_node_runs"].([]any)
+	if activeRecovery["state"] != "waiting_for_node" ||
+		activeRecovery["next_action"] != "wait_for_active_nodes" ||
+		activeRecovery["can_resume"] != true ||
+		activeRecovery["can_pause"] != true ||
+		activeRecovery["can_cancel"] != true ||
+		len(activeNodeRuns) != 1 ||
+		activeNodeRuns[0].(map[string]any)["node_run_id"] != "node-active" {
+		t.Fatalf("active run recovery 摘要不正确: %+v", activeRecovery)
+	}
+	missingTaskRecovery := items[2].(map[string]any)["recovery"].(map[string]any)
+	missingTaskActiveRuns := missingTaskRecovery["active_node_runs"].([]any)
+	if missingTaskRecovery["state"] != "resumable" ||
+		missingTaskRecovery["next_action"] != "resume_workflow" ||
+		len(missingTaskActiveRuns) != 0 {
+		t.Fatalf("missing-task run recovery 摘要不正确: %+v", missingTaskRecovery)
+	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-1"})
 	if isError {
@@ -345,6 +399,14 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	events := getRun["events"].([]any)
 	if len(events) != 1 || events[0].(map[string]any)["event_type"] != "script_waiting" {
 		t.Fatalf("run events 未输出: %+v", getRun["events"])
+	}
+	detailRecovery := getRun["recovery"].(map[string]any)
+	if detailRecovery["state"] != "retryable_node" ||
+		detailRecovery["next_action"] != "retry_workflow_node" ||
+		detailRecovery["can_retry"] != true ||
+		detailRecovery["can_resume"] != true ||
+		detailRecovery["can_cancel"] != true {
+		t.Fatalf("run detail recovery 摘要不正确: %+v", detailRecovery)
 	}
 	nodeRuns := getRun["node_runs"].([]any)
 	nodeRun := nodeRuns[0].(map[string]any)

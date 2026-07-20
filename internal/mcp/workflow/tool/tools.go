@@ -382,6 +382,7 @@ func workflowRunSummary(run protocol.WorkflowRun) map[string]any {
 		"latest_phase":        latestRunPhaseValue(run),
 		"retryable_node_runs": retryableNodeRunOutputs(run),
 		"active_node_run_ids": activeNodeRunIDs(run),
+		"recovery":            workflowRecoveryOutput(run),
 		"created_at":          run.CreatedAt,
 		"updated_at":          run.UpdatedAt,
 	}
@@ -490,6 +491,117 @@ func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	return result
 }
 
+func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
+	activeNodes := activeNodeRunOutputs(run)
+	retryableNodes := retryableNodeRunOutputs(run)
+	canResume := isWorkflowRunResumable(run.Status)
+	canPause := canPauseWorkflowRun(run.Status)
+	canCancel := !isTerminalWorkflowRunStatus(run.Status)
+	return map[string]any{
+		"state":               workflowRecoveryState(run, activeNodes, retryableNodes),
+		"next_action":         workflowRecoveryNextAction(run, activeNodes, retryableNodes),
+		"can_resume":          canResume,
+		"can_retry":           len(retryableNodes) > 0,
+		"can_pause":           canPause,
+		"can_cancel":          canCancel,
+		"active_node_runs":    activeNodes,
+		"retryable_node_runs": retryableNodes,
+		"suggested_tools":     workflowRecoverySuggestedTools(run, retryableNodes, canResume, canPause, canCancel),
+	}
+}
+
+func workflowRecoveryState(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any) string {
+	if len(retryableNodes) > 0 {
+		return "retryable_node"
+	}
+	if len(activeNodes) > 0 {
+		return "waiting_for_node"
+	}
+	switch run.Status {
+	case protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning:
+		return "resumable"
+	case protocol.WorkflowRunStatusPaused:
+		return "paused"
+	case protocol.WorkflowRunStatusSucceeded:
+		return "succeeded"
+	case protocol.WorkflowRunStatusFailed:
+		return "failed"
+	case protocol.WorkflowRunStatusCancelled:
+		return "cancelled"
+	default:
+		return string(run.Status)
+	}
+}
+
+func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any) string {
+	if len(retryableNodes) > 0 {
+		return "retry_workflow_node"
+	}
+	if len(activeNodes) > 0 {
+		return "wait_for_active_nodes"
+	}
+	if isWorkflowRunResumable(run.Status) {
+		return "resume_workflow"
+	}
+	return "none"
+}
+
+func workflowRecoverySuggestedTools(
+	run protocol.WorkflowRun,
+	retryableNodes []map[string]any,
+	canResume bool,
+	canPause bool,
+	canCancel bool,
+) []map[string]any {
+	result := []map[string]any{}
+	for _, item := range retryableNodes {
+		nodeRunID := workflowStringValue(item["node_run_id"])
+		if nodeRunID == "" {
+			continue
+		}
+		result = append(result, map[string]any{
+			"name": "retry_workflow_node",
+			"args": map[string]any{
+				"run_id":      run.RunID,
+				"node_run_id": nodeRunID,
+			},
+		})
+	}
+	if canResume {
+		result = append(result, map[string]any{
+			"name": "resume_workflow",
+			"args": map[string]any{"run_id": run.RunID},
+		})
+	}
+	if canPause {
+		result = append(result, map[string]any{
+			"name": "pause_workflow",
+			"args": map[string]any{"run_id": run.RunID},
+		})
+	}
+	if canCancel {
+		result = append(result, map[string]any{
+			"name": "cancel_workflow",
+			"args": map[string]any{"run_id": run.RunID},
+		})
+	}
+	return result
+}
+
+func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
+	result := []map[string]any{}
+	for _, item := range run.NodeRuns {
+		if strings.TrimSpace(item.TaskID) == "" {
+			continue
+		}
+		switch item.Status {
+		case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+			result = append(result, workflowNodeRunOutput(item))
+		}
+	}
+	return result
+}
+
 func activeNodeRunIDs(run protocol.WorkflowRun) []string {
 	result := []string{}
 	for _, item := range run.NodeRuns {
@@ -514,6 +626,38 @@ func isRetryableNodeStatus(status protocol.WorkflowNodeRunStatus) bool {
 	case protocol.WorkflowNodeRunStatusFailed,
 		protocol.WorkflowNodeRunStatusCancelled,
 		protocol.WorkflowNodeRunStatusSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+func isWorkflowRunResumable(status protocol.WorkflowRunStatus) bool {
+	switch status {
+	case protocol.WorkflowRunStatusQueued,
+		protocol.WorkflowRunStatusRunning,
+		protocol.WorkflowRunStatusPaused:
+		return true
+	default:
+		return false
+	}
+}
+
+func canPauseWorkflowRun(status protocol.WorkflowRunStatus) bool {
+	switch status {
+	case protocol.WorkflowRunStatusQueued,
+		protocol.WorkflowRunStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalWorkflowRunStatus(status protocol.WorkflowRunStatus) bool {
+	switch status {
+	case protocol.WorkflowRunStatusSucceeded,
+		protocol.WorkflowRunStatusFailed,
+		protocol.WorkflowRunStatusCancelled:
 		return true
 	default:
 		return false
