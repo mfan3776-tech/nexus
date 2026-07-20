@@ -6241,9 +6241,28 @@ return await agent("research " + args, { label: "research" })
 	if command.WorkflowID == "" || command.Source != "workflow" || !command.Enabled {
 		t.Fatalf("project workflow trace command = %+v", commands.Items)
 	}
+	if command.ClaudeTrace == nil ||
+		command.ClaudeTrace.RunID != "wf_123" ||
+		command.ClaudeTrace.Status != "killed" ||
+		command.ClaudeTrace.TotalTokens != 12345 ||
+		command.ClaudeTrace.Subagents == nil ||
+		command.ClaudeTrace.Subagents.AgentCount != 1 ||
+		command.ClaudeTrace.Subagents.ToolUseBlockCount != 1 {
+		t.Fatalf("command claude trace = %+v", command.ClaudeTrace)
+	}
 	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if definition.ClaudeTrace == nil ||
+		definition.ClaudeTrace.RunID != "wf_123" ||
+		definition.ClaudeTrace.Status != "killed" ||
+		definition.ClaudeTrace.TotalTokens != 12345 ||
+		definition.ClaudeTrace.Subagents == nil ||
+		definition.ClaudeTrace.Subagents.AgentCount != 1 ||
+		len(definition.ClaudeTrace.Subagents.Agents) != 1 ||
+		definition.ClaudeTrace.Subagents.Agents[0].StopReasons["tool_use"] != 1 {
+		t.Fatalf("definition claude trace = %+v", definition.ClaudeTrace)
 	}
 	traceMetadata, ok := workflowMap(definition.Metadata["claude_run_trace"])
 	if !ok {

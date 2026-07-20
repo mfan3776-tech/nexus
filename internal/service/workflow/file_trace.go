@@ -440,3 +440,178 @@ func workflowLaterTimestamp(current string, candidate string) string {
 	}
 	return current
 }
+
+func workflowDefinitionWithTraceSummary(item protocol.WorkflowDefinition) protocol.WorkflowDefinition {
+	item.ClaudeTrace = workflowClaudeTraceSummary(item.Metadata)
+	return item
+}
+
+func workflowDefinitionsWithTraceSummary(items []protocol.WorkflowDefinition) []protocol.WorkflowDefinition {
+	if len(items) == 0 {
+		return items
+	}
+	result := make([]protocol.WorkflowDefinition, 0, len(items))
+	for _, item := range items {
+		result = append(result, workflowDefinitionWithTraceSummary(item))
+	}
+	return result
+}
+
+func workflowClaudeTraceSummary(metadata map[string]any) *protocol.WorkflowClaudeTrace {
+	trace, ok := workflowMap(metadata["claude_run_trace"])
+	if !ok {
+		return nil
+	}
+	summary := &protocol.WorkflowClaudeTrace{
+		RunID:          workflowString(trace["run_id"]),
+		WorkflowName:   workflowString(trace["workflow_name"]),
+		Status:         workflowString(trace["status"]),
+		Summary:        workflowString(trace["summary"]),
+		Timestamp:      workflowString(trace["timestamp"]),
+		DefaultModel:   workflowString(trace["default_model"]),
+		ScriptPath:     workflowString(trace["script_path"]),
+		AgentCount:     workflowTraceInt(trace["agent_count"]),
+		DurationMs:     workflowTraceInt(trace["duration_ms"]),
+		TotalTokens:    workflowTraceInt(trace["total_tokens"]),
+		TotalToolCalls: workflowTraceInt(trace["total_tool_calls"]),
+		LogsCount:      workflowTraceInt(trace["logs_count"]),
+		Subagents:      workflowClaudeSubagentSummary(trace["subagents"]),
+	}
+	if summary.RunID == "" &&
+		summary.WorkflowName == "" &&
+		summary.Status == "" &&
+		summary.Summary == "" &&
+		summary.Timestamp == "" &&
+		summary.DefaultModel == "" &&
+		summary.ScriptPath == "" &&
+		summary.AgentCount == 0 &&
+		summary.DurationMs == 0 &&
+		summary.TotalTokens == 0 &&
+		summary.TotalToolCalls == 0 &&
+		summary.LogsCount == 0 &&
+		summary.Subagents == nil {
+		return nil
+	}
+	return summary
+}
+
+func workflowClaudeSubagentSummary(value any) *protocol.WorkflowClaudeSubagentSummary {
+	subagents, ok := workflowMap(value)
+	if !ok {
+		return nil
+	}
+	summary := &protocol.WorkflowClaudeSubagentSummary{
+		Directory:                workflowString(subagents["directory"]),
+		AgentCount:               workflowTraceInt(subagents["agent_count"]),
+		MetaCount:                workflowTraceInt(subagents["meta_count"]),
+		TranscriptCount:          workflowTraceInt(subagents["transcript_count"]),
+		MessageCount:             workflowTraceInt(subagents["message_count"]),
+		AssistantMessageCount:    workflowTraceInt(subagents["assistant_message_count"]),
+		UserMessageCount:         workflowTraceInt(subagents["user_message_count"]),
+		AttachmentMessageCount:   workflowTraceInt(subagents["attachment_message_count"]),
+		ToolUseEventCount:        workflowTraceInt(subagents["tool_use_event_count"]),
+		ToolUseBlockCount:        workflowTraceInt(subagents["tool_use_block_count"]),
+		ToolResultBlockCount:     workflowTraceInt(subagents["tool_result_block_count"]),
+		InputTokens:              workflowTraceInt(subagents["input_tokens"]),
+		OutputTokens:             workflowTraceInt(subagents["output_tokens"]),
+		CacheReadInputTokens:     workflowTraceInt(subagents["cache_read_input_tokens"]),
+		CacheCreationInputTokens: workflowTraceInt(subagents["cache_creation_input_tokens"]),
+		MaxSpawnDepth:            workflowTraceInt(subagents["max_spawn_depth"]),
+		FirstTimestamp:           workflowString(subagents["first_timestamp"]),
+		LastTimestamp:            workflowString(subagents["last_timestamp"]),
+		AgentTypes:               workflowTraceIntMap(subagents["agent_types"]),
+		Agents:                   workflowClaudeSubagentAgentSummaries(subagents["agents"]),
+		SummarizedAgentCount:     workflowTraceInt(subagents["summarized_agent_count"]),
+		AgentsTruncated:          workflowTraceBool(subagents["agents_truncated"]),
+	}
+	if summary.Directory == "" &&
+		summary.AgentCount == 0 &&
+		summary.MetaCount == 0 &&
+		summary.TranscriptCount == 0 &&
+		summary.MessageCount == 0 &&
+		summary.ToolUseBlockCount == 0 &&
+		summary.ToolResultBlockCount == 0 &&
+		summary.InputTokens == 0 &&
+		summary.OutputTokens == 0 &&
+		len(summary.AgentTypes) == 0 &&
+		len(summary.Agents) == 0 {
+		return nil
+	}
+	return summary
+}
+
+func workflowClaudeSubagentAgentSummaries(value any) []protocol.WorkflowClaudeSubagentAgentSummary {
+	values, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	items := make([]protocol.WorkflowClaudeSubagentAgentSummary, 0, len(values))
+	for _, value := range values {
+		agent, ok := workflowMap(value)
+		if !ok {
+			continue
+		}
+		item := protocol.WorkflowClaudeSubagentAgentSummary{
+			AgentID:                  workflowString(agent["agent_id"]),
+			AgentType:                workflowString(agent["agent_type"]),
+			SpawnDepth:               workflowTraceInt(agent["spawn_depth"]),
+			MetaPath:                 workflowString(agent["meta_path"]),
+			TranscriptPath:           workflowString(agent["transcript_path"]),
+			TranscriptSizeBytes:      workflowTraceInt(agent["transcript_size_bytes"]),
+			TranscriptModTime:        workflowString(agent["transcript_mod_time"]),
+			MessageCount:             workflowTraceInt(agent["message_count"]),
+			AssistantMessageCount:    workflowTraceInt(agent["assistant_message_count"]),
+			UserMessageCount:         workflowTraceInt(agent["user_message_count"]),
+			AttachmentMessageCount:   workflowTraceInt(agent["attachment_message_count"]),
+			ToolUseEventCount:        workflowTraceInt(agent["tool_use_event_count"]),
+			ToolUseBlockCount:        workflowTraceInt(agent["tool_use_block_count"]),
+			ToolResultBlockCount:     workflowTraceInt(agent["tool_result_block_count"]),
+			InputTokens:              workflowTraceInt(agent["input_tokens"]),
+			OutputTokens:             workflowTraceInt(agent["output_tokens"]),
+			CacheReadInputTokens:     workflowTraceInt(agent["cache_read_input_tokens"]),
+			CacheCreationInputTokens: workflowTraceInt(agent["cache_creation_input_tokens"]),
+			FirstTimestamp:           workflowString(agent["first_timestamp"]),
+			LastTimestamp:            workflowString(agent["last_timestamp"]),
+			StopReasons:              workflowTraceIntMap(agent["stop_reasons"]),
+			TranscriptError:          workflowString(agent["transcript_error"]),
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func workflowTraceIntMap(value any) map[string]int64 {
+	switch typed := value.(type) {
+	case map[string]int:
+		result := make(map[string]int64, len(typed))
+		for key, item := range typed {
+			if strings.TrimSpace(key) != "" {
+				result[strings.TrimSpace(key)] = int64(item)
+			}
+		}
+		return result
+	case map[string]int64:
+		result := make(map[string]int64, len(typed))
+		for key, item := range typed {
+			if strings.TrimSpace(key) != "" {
+				result[strings.TrimSpace(key)] = item
+			}
+		}
+		return result
+	case map[string]any:
+		result := make(map[string]int64, len(typed))
+		for key, item := range typed {
+			if strings.TrimSpace(key) != "" {
+				result[strings.TrimSpace(key)] = workflowTraceInt(item)
+			}
+		}
+		return result
+	default:
+		return nil
+	}
+}
+
+func workflowTraceBool(value any) bool {
+	typed, ok := value.(bool)
+	return ok && typed
+}

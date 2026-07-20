@@ -494,6 +494,20 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 					},
 				},
 			},
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				RunID:          "wf_123",
+				Status:         "killed",
+				TotalTokens:    12345,
+				TotalToolCalls: 7,
+				Subagents: &protocol.WorkflowClaudeSubagentSummary{
+					AgentCount:           3,
+					TranscriptCount:      3,
+					MessageCount:         31,
+					ToolUseBlockCount:    5,
+					ToolResultBlockCount: 5,
+					AgentTypes:           map[string]int64{"workflow-subagent": 3},
+				},
+			},
 		},
 	}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "get_workflow_definition", map[string]any{
@@ -515,6 +529,17 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 		definition["script"] != "export const meta = { name: 'launch-flow' }\nreturn await agent('launch')" ||
 		definition["script_available"] != true {
 		t.Fatalf("definition output = %+v", definition)
+	}
+	claudeTrace := definition["claude_trace"].(map[string]any)
+	subagents := claudeTrace["subagents"].(map[string]any)
+	agentTypes := subagents["agent_types"].(map[string]any)
+	if claudeTrace["run_id"] != "wf_123" ||
+		claudeTrace["status"] != "killed" ||
+		claudeTrace["total_tokens"] != float64(12345) ||
+		subagents["agent_count"] != float64(3) ||
+		subagents["message_count"] != float64(31) ||
+		agentTypes["workflow-subagent"] != float64(3) {
+		t.Fatalf("claude trace summary 未输出: %+v", claudeTrace)
 	}
 	nodes := definition["nodes"].([]any)
 	if len(nodes) != 1 || nodes[0].(map[string]any)["node_key"] != "plan" {
@@ -623,6 +648,17 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 				{Title: "Plan", Detail: "Shape the launch plan"},
 				{Title: "Execute"},
 			},
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				RunID:          "wf_123",
+				Status:         "completed",
+				TotalTokens:    456,
+				TotalToolCalls: 9,
+				Subagents: &protocol.WorkflowClaudeSubagentSummary{
+					AgentCount:        2,
+					TranscriptCount:   2,
+					ToolUseBlockCount: 4,
+				},
+			},
 			Source:     "workflow",
 			WorkflowID: "wf-1",
 			Enabled:    true,
@@ -673,6 +709,15 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 		phases[0].(map[string]any)["detail"] != "Shape the launch plan" ||
 		phases[1].(map[string]any)["title"] != "Execute" {
 		t.Fatalf("workflow phases 未输出: %+v", items[0])
+	}
+	claudeTrace := items[0].(map[string]any)["claude_trace"].(map[string]any)
+	subagents := claudeTrace["subagents"].(map[string]any)
+	if claudeTrace["run_id"] != "wf_123" ||
+		claudeTrace["status"] != "completed" ||
+		claudeTrace["total_tokens"] != float64(456) ||
+		subagents["agent_count"] != float64(2) ||
+		subagents["tool_use_block_count"] != float64(4) {
+		t.Fatalf("workflow claude trace 未输出: %+v", items[0])
 	}
 }
 

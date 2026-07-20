@@ -137,6 +137,7 @@ func (s *Service) ListDefinitions(ctx context.Context, ownerUserID string, roomI
 		return protocol.WorkflowDefinitionList{}, err
 	}
 	items = filterVisibleFileDefinitions(items, seenFiles)
+	items = workflowDefinitionsWithTraceSummary(items)
 	return protocol.WorkflowDefinitionList{Items: items}, nil
 }
 
@@ -161,6 +162,7 @@ func (s *Service) GetDefinition(ctx context.Context, ownerUserID string, workflo
 			return nil, ErrDefinitionNotFound
 		}
 	}
+	*item = workflowDefinitionWithTraceSummary(*item)
 	return item, nil
 }
 
@@ -233,6 +235,7 @@ func (s *Service) CreateDefinition(ctx context.Context, request protocol.CreateW
 	item.Nodes = s.buildNodes(item.WorkflowID, request.Nodes, now)
 	created, err := s.repo.CreateDefinition(ctx, item)
 	if created != nil {
+		*created = workflowDefinitionWithTraceSummary(*created)
 		s.notifyWorkflowDefinitionChanged(ctx, "definition_created", *created)
 	}
 	return created, err
@@ -304,6 +307,7 @@ func (s *Service) UpdateDefinition(ctx context.Context, workflowID string, reque
 	if updated == nil {
 		return nil, ErrDefinitionNotFound
 	}
+	*updated = workflowDefinitionWithTraceSummary(*updated)
 	s.notifyWorkflowDefinitionChanged(ctx, "definition_updated", *updated)
 	return updated, nil
 }
@@ -547,6 +551,7 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 		CommandFilePath:              alias.CommandFilePath,
 		ArgsTemplate:                 cloneMap(alias.ArgsTemplate),
 		Phases:                       workflowCommandPhaseSummaries(definition.Metadata["phases"]),
+		ClaudeTrace:                  workflowClaudeTraceSummary(definition.Metadata),
 		Source:                       "workflow",
 		WorkflowID:                   definition.WorkflowID,
 		Enabled:                      definition.CommandEnabled,

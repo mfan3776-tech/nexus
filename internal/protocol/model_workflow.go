@@ -83,8 +83,78 @@ type WorkflowDefinition struct {
 	Script         string                   `json:"script"`
 	Nodes          []WorkflowNode           `json:"nodes,omitempty"`
 	Metadata       map[string]any           `json:"metadata,omitempty"`
+	ClaudeTrace    *WorkflowClaudeTrace     `json:"claude_trace,omitempty"`
 	CreatedAt      time.Time                `json:"created_at"`
 	UpdatedAt      time.Time                `json:"updated_at"`
+}
+
+// WorkflowClaudeTrace 表示从 Claude project workflow run trace 提取的安全摘要。
+type WorkflowClaudeTrace struct {
+	RunID          string                         `json:"run_id,omitempty"`
+	WorkflowName   string                         `json:"workflow_name,omitempty"`
+	Status         string                         `json:"status,omitempty"`
+	Summary        string                         `json:"summary,omitempty"`
+	Timestamp      string                         `json:"timestamp,omitempty"`
+	DefaultModel   string                         `json:"default_model,omitempty"`
+	ScriptPath     string                         `json:"script_path,omitempty"`
+	AgentCount     int64                          `json:"agent_count,omitempty"`
+	DurationMs     int64                          `json:"duration_ms,omitempty"`
+	TotalTokens    int64                          `json:"total_tokens,omitempty"`
+	TotalToolCalls int64                          `json:"total_tool_calls,omitempty"`
+	LogsCount      int64                          `json:"logs_count,omitempty"`
+	Subagents      *WorkflowClaudeSubagentSummary `json:"subagents,omitempty"`
+}
+
+// WorkflowClaudeSubagentSummary 表示 Claude workflow subagent transcript 的统计摘要。
+type WorkflowClaudeSubagentSummary struct {
+	Directory                string                               `json:"directory,omitempty"`
+	AgentCount               int64                                `json:"agent_count,omitempty"`
+	MetaCount                int64                                `json:"meta_count,omitempty"`
+	TranscriptCount          int64                                `json:"transcript_count,omitempty"`
+	MessageCount             int64                                `json:"message_count,omitempty"`
+	AssistantMessageCount    int64                                `json:"assistant_message_count,omitempty"`
+	UserMessageCount         int64                                `json:"user_message_count,omitempty"`
+	AttachmentMessageCount   int64                                `json:"attachment_message_count,omitempty"`
+	ToolUseEventCount        int64                                `json:"tool_use_event_count,omitempty"`
+	ToolUseBlockCount        int64                                `json:"tool_use_block_count,omitempty"`
+	ToolResultBlockCount     int64                                `json:"tool_result_block_count,omitempty"`
+	InputTokens              int64                                `json:"input_tokens,omitempty"`
+	OutputTokens             int64                                `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int64                                `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int64                                `json:"cache_creation_input_tokens,omitempty"`
+	MaxSpawnDepth            int64                                `json:"max_spawn_depth,omitempty"`
+	FirstTimestamp           string                               `json:"first_timestamp,omitempty"`
+	LastTimestamp            string                               `json:"last_timestamp,omitempty"`
+	AgentTypes               map[string]int64                     `json:"agent_types,omitempty"`
+	Agents                   []WorkflowClaudeSubagentAgentSummary `json:"agents,omitempty"`
+	SummarizedAgentCount     int64                                `json:"summarized_agent_count,omitempty"`
+	AgentsTruncated          bool                                 `json:"agents_truncated,omitempty"`
+}
+
+// WorkflowClaudeSubagentAgentSummary 表示单个 Claude workflow subagent transcript 的统计摘要。
+type WorkflowClaudeSubagentAgentSummary struct {
+	AgentID                  string           `json:"agent_id,omitempty"`
+	AgentType                string           `json:"agent_type,omitempty"`
+	SpawnDepth               int64            `json:"spawn_depth,omitempty"`
+	MetaPath                 string           `json:"meta_path,omitempty"`
+	TranscriptPath           string           `json:"transcript_path,omitempty"`
+	TranscriptSizeBytes      int64            `json:"transcript_size_bytes,omitempty"`
+	TranscriptModTime        string           `json:"transcript_mod_time,omitempty"`
+	MessageCount             int64            `json:"message_count,omitempty"`
+	AssistantMessageCount    int64            `json:"assistant_message_count,omitempty"`
+	UserMessageCount         int64            `json:"user_message_count,omitempty"`
+	AttachmentMessageCount   int64            `json:"attachment_message_count,omitempty"`
+	ToolUseEventCount        int64            `json:"tool_use_event_count,omitempty"`
+	ToolUseBlockCount        int64            `json:"tool_use_block_count,omitempty"`
+	ToolResultBlockCount     int64            `json:"tool_result_block_count,omitempty"`
+	InputTokens              int64            `json:"input_tokens,omitempty"`
+	OutputTokens             int64            `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int64            `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int64            `json:"cache_creation_input_tokens,omitempty"`
+	FirstTimestamp           string           `json:"first_timestamp,omitempty"`
+	LastTimestamp            string           `json:"last_timestamp,omitempty"`
+	StopReasons              map[string]int64 `json:"stop_reasons,omitempty"`
+	TranscriptError          string           `json:"transcript_error,omitempty"`
 }
 
 // WorkflowNode 表示 workflow DAG 中的一个执行节点。
@@ -188,6 +258,7 @@ type WorkflowCommand struct {
 	CommandFilePath              string                 `json:"command_file_path,omitempty"`
 	ArgsTemplate                 map[string]any         `json:"args_template,omitempty"`
 	Phases                       []WorkflowCommandPhase `json:"phases,omitempty"`
+	ClaudeTrace                  *WorkflowClaudeTrace   `json:"claude_trace,omitempty"`
 	Source                       string                 `json:"source"`
 	WorkflowID                   string                 `json:"workflow_id,omitempty"`
 	Enabled                      bool                   `json:"enabled"`

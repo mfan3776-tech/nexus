@@ -50,6 +50,7 @@ import {
   updateWorkflowApi,
 } from "@/lib/api/conversation/workflow-api";
 import { buildRoomSharedSessionKey } from "@/lib/conversation/session-key";
+import { formatTokens } from "@/lib/format/token-count";
 import { formatRelativeTime } from "@/lib/format/relative-time";
 import { getDesktopWebsocketProtocols } from "@/config/desktop-runtime";
 import { getAgentWsUrl } from "@/config/runtime-endpoints";
@@ -70,6 +71,7 @@ import type {
   UpdateWorkflowDefinitionInput,
   WorkflowEvent,
   WorkflowCommand,
+  WorkflowClaudeTrace,
   WorkflowDefinition,
   WorkflowArtifact,
   WorkflowNode,
@@ -809,6 +811,7 @@ function WorkflowDetail({
   });
   const template_label = workflow_metadata_string(definition, "template_title");
   const capabilities = workflow_definition_capabilities(definition);
+  const claude_trace = definition.claude_trace;
   const command_warning = workflow_definition_command_warning(definition, (command) =>
     t("room.workflow_command_conflict", { command }),
   );
@@ -949,6 +952,10 @@ function WorkflowDetail({
           </div>
           <WorkflowCapabilityStrip capabilities={capabilities} />
         </section>
+      ) : null}
+
+      {claude_trace ? (
+        <WorkflowClaudeTracePanel trace={claude_trace} />
       ) : null}
 
       {is_editing ? (
@@ -1092,6 +1099,136 @@ function WorkflowPhaseRail({ phases }: { phases: WorkflowPhase[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function WorkflowClaudeTracePanel({ trace }: { trace: WorkflowClaudeTrace }) {
+  const { t } = useI18n();
+  const subagents = trace.subagents;
+  const subagent_count = workflow_number_value(subagents?.agent_count ?? trace.agent_count);
+  const transcript_count = workflow_number_value(subagents?.transcript_count);
+  const message_count = workflow_number_value(subagents?.message_count);
+  const total_tool_blocks = workflow_number_value(
+    (workflow_number_value(subagents?.tool_use_block_count) ?? 0) +
+    (workflow_number_value(subagents?.tool_result_block_count) ?? 0),
+  );
+  const tool_count = workflow_number_value(trace.total_tool_calls) ?? total_tool_blocks;
+  const token_count = workflow_number_value(trace.total_tokens) ??
+    ((workflow_number_value(subagents?.input_tokens) ?? 0) + (workflow_number_value(subagents?.output_tokens) ?? 0));
+  const duration = workflow_trace_duration_label(trace.duration_ms);
+  const max_depth = workflow_number_value(subagents?.max_spawn_depth);
+  const timestamp = workflow_trace_timestamp_label(trace.timestamp || subagents?.last_timestamp);
+  const agent_types = workflow_agent_type_entries(subagents?.agent_types);
+  const metrics = [
+    subagent_count !== null
+      ? { icon: Bot, label: t("room.workflow_claude_trace_subagents"), value: format_workflow_count(subagent_count) }
+      : null,
+    transcript_count !== null
+      ? { icon: FileText, label: t("room.workflow_claude_trace_transcripts"), value: format_workflow_count(transcript_count) }
+      : null,
+    message_count !== null
+      ? { icon: CircleDot, label: t("room.workflow_claude_trace_messages"), value: format_workflow_count(message_count) }
+      : null,
+    tool_count !== null
+      ? { icon: Wrench, label: t("room.workflow_claude_trace_tools"), value: format_workflow_count(tool_count) }
+      : null,
+    token_count > 0
+      ? { icon: Code2, label: t("room.workflow_claude_trace_tokens"), value: formatTokens(token_count) }
+      : null,
+    duration
+      ? { icon: LoaderCircle, label: t("room.workflow_claude_trace_duration"), value: duration }
+      : null,
+    max_depth !== null
+      ? { icon: GitBranch, label: t("room.workflow_claude_trace_depth"), value: format_workflow_count(max_depth) }
+      : null,
+  ].filter((item): item is { icon: LucideIcon; label: string; value: string } => item !== null);
+  return (
+    <section className="space-y-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
+          <FileText className="h-3.5 w-3.5 text-[#6a9bcc]" />
+          {t("room.workflow_claude_trace")}
+        </div>
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+          {trace.status ? (
+            <span className="rounded-[5px] bg-[color:color-mix(in_srgb,#788c5d_12%,transparent)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-(--text-soft)">
+              {trace.status}
+            </span>
+          ) : null}
+          {trace.run_id ? (
+            <code className="max-w-[140px] truncate rounded-[5px] border border-(--divider-subtle-color) px-1.5 py-0.5 text-[10px] text-(--text-soft)">
+              {trace.run_id}
+            </code>
+          ) : null}
+        </div>
+      </div>
+      {metrics.length > 0 ? (
+        <div className="grid min-w-0 grid-cols-4 gap-2 max-xl:grid-cols-2 max-sm:grid-cols-1">
+          {metrics.map((metric) => {
+            const Icon = metric.icon;
+            return (
+              <div
+                className="min-w-0 rounded-[8px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-3 py-2"
+                key={metric.label}
+              >
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase text-(--text-soft)">
+                  <Icon className="h-3 w-3 shrink-0 text-(--icon-muted)" />
+                  <span className="truncate">{metric.label}</span>
+                </div>
+                <div className="mt-1 truncate text-[15px] font-black tabular-nums text-(--text-strong)">
+                  {metric.value}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {(trace.default_model || timestamp || agent_types.length > 0 || subagents?.directory || trace.script_path) ? (
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          {trace.default_model ? (
+            <WorkflowTraceChip label={t("room.workflow_claude_trace_model")} value={trace.default_model} />
+          ) : null}
+          {timestamp ? (
+            <WorkflowTraceChip label={t("room.workflow_claude_trace_updated")} value={timestamp} />
+          ) : null}
+          {agent_types.map(([agent_type, count]) => (
+            <WorkflowTraceChip
+              key={agent_type}
+              label={agent_type}
+              value={format_workflow_count(count)}
+            />
+          ))}
+          {subagents?.directory ? (
+            <WorkflowTraceChip label={t("room.workflow_claude_trace_index")} value={subagents.directory} wide />
+          ) : trace.script_path ? (
+            <WorkflowTraceChip label={t("room.workflow_claude_trace_index")} value={trace.script_path} wide />
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function WorkflowTraceChip({
+  label,
+  value,
+  wide = false,
+}: {
+  label: string;
+  value: string;
+  wide?: boolean;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex min-w-0 items-center gap-1 rounded-[5px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-1.5 py-0.5 text-[10.5px] text-(--text-soft)",
+        wide ? "max-w-[560px]" : "max-w-[240px]",
+      )}
+      title={`${label}: ${value}`}
+    >
+      <span className="shrink-0 font-semibold uppercase">{label}</span>
+      <span className="truncate text-(--text-default)">{value}</span>
+    </span>
   );
 }
 
@@ -1246,6 +1383,52 @@ function compact_workflow_capabilities(capabilities: string[]): string[] {
     result.push(capability);
   }
   return result;
+}
+
+function workflow_number_value(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function format_workflow_count(value: number): string {
+  return new Intl.NumberFormat().format(value);
+}
+
+function workflow_trace_duration_label(duration_ms: unknown): string {
+  const value = workflow_number_value(duration_ms);
+  if (value === null || value <= 0) {
+    return "";
+  }
+  if (value < 1000) {
+    return `${Math.round(value)}ms`;
+  }
+  const seconds = value / 1000;
+  if (seconds < 60) {
+    return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  }
+  const minutes = seconds / 60;
+  if (minutes < 60) {
+    return `${minutes.toFixed(minutes < 10 ? 1 : 0)}m`;
+  }
+  const hours = minutes / 60;
+  return `${hours.toFixed(hours < 10 ? 1 : 0)}h`;
+}
+
+function workflow_trace_timestamp_label(value: string | undefined): string {
+  if (!value) {
+    return "";
+  }
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : value;
+}
+
+function workflow_agent_type_entries(value: Record<string, number> | undefined): Array<[string, number]> {
+  if (!value) {
+    return [];
+  }
+  return Object.entries(value)
+    .filter(([agent_type, count]) => agent_type.trim() && Number.isFinite(count) && count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5);
 }
 
 function workflow_capability_icon(capability: string): LucideIcon {

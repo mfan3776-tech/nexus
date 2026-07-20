@@ -577,6 +577,9 @@ func workflowCommandOutput(item protocol.WorkflowCommand) map[string]any {
 	if len(item.Phases) > 0 {
 		output["phases"] = item.Phases
 	}
+	if item.ClaudeTrace != nil {
+		output["claude_trace"] = item.ClaudeTrace
+	}
 	return output
 }
 
@@ -661,6 +664,9 @@ func workflowDefinitionOutput(definition *protocol.WorkflowDefinition, includeSc
 	}
 	if metadata := workflowDefinitionMetadataOutput(definition.Metadata, includeCommandBody); len(metadata) > 0 {
 		output["metadata"] = metadata
+	}
+	if definition.ClaudeTrace != nil {
+		output["claude_trace"] = definition.ClaudeTrace
 	}
 	if len(definition.Script) > 0 {
 		output["script_available"] = true

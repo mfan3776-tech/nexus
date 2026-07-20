@@ -38,6 +38,72 @@ export interface WorkflowNode {
   updated_at: string;
 }
 
+export interface WorkflowClaudeSubagentAgentSummary {
+  agent_id?: string;
+  agent_type?: string;
+  spawn_depth?: number;
+  meta_path?: string;
+  transcript_path?: string;
+  transcript_size_bytes?: number;
+  transcript_mod_time?: string;
+  message_count?: number;
+  assistant_message_count?: number;
+  user_message_count?: number;
+  attachment_message_count?: number;
+  tool_use_event_count?: number;
+  tool_use_block_count?: number;
+  tool_result_block_count?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  first_timestamp?: string;
+  last_timestamp?: string;
+  stop_reasons?: Record<string, number>;
+  transcript_error?: string;
+}
+
+export interface WorkflowClaudeSubagentSummary {
+  directory?: string;
+  agent_count?: number;
+  meta_count?: number;
+  transcript_count?: number;
+  message_count?: number;
+  assistant_message_count?: number;
+  user_message_count?: number;
+  attachment_message_count?: number;
+  tool_use_event_count?: number;
+  tool_use_block_count?: number;
+  tool_result_block_count?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  max_spawn_depth?: number;
+  first_timestamp?: string;
+  last_timestamp?: string;
+  agent_types?: Record<string, number>;
+  agents?: WorkflowClaudeSubagentAgentSummary[];
+  summarized_agent_count?: number;
+  agents_truncated?: boolean;
+}
+
+export interface WorkflowClaudeTrace {
+  run_id?: string;
+  workflow_name?: string;
+  status?: string;
+  summary?: string;
+  timestamp?: string;
+  default_model?: string;
+  script_path?: string;
+  agent_count?: number;
+  duration_ms?: number;
+  total_tokens?: number;
+  total_tool_calls?: number;
+  logs_count?: number;
+  subagents?: WorkflowClaudeSubagentSummary;
+}
+
 export interface WorkflowDefinition {
   workflow_id: string;
   owner_user_id?: string;
@@ -52,6 +118,7 @@ export interface WorkflowDefinition {
   script: string;
   nodes?: WorkflowNode[];
   metadata?: Record<string, unknown>;
+  claude_trace?: WorkflowClaudeTrace;
   created_at: string;
   updated_at: string;
 }
@@ -140,6 +207,7 @@ export interface WorkflowCommand {
   command_file_path?: string;
   args_template?: Record<string, unknown>;
   phases?: WorkflowCommandPhase[];
+  claude_trace?: WorkflowClaudeTrace;
   source: string;
   workflow_id?: string;
   enabled: boolean;
