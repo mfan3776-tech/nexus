@@ -488,7 +488,7 @@ func workflowChildRunIDs(run *protocol.WorkflowRun) []string {
 	}
 	result := []string{}
 	seen := map[string]struct{}{}
-	for _, nodeRun := range run.NodeRuns {
+	for _, nodeRun := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
 		childRunID := firstWorkflowNodeString(nodeRun.Output, "child_run_id")
 		if childRunID == "" {
 			childRunID = firstWorkflowNodeString(nodeRun.Input, "child_run_id")

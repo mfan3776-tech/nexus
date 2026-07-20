@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
 - Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
 - Counted Workflow run progress and retryable-node snapshots from each node's latest attempt so stale failed attempts no longer keep Goal or model-visible recovery state in retry mode after a retry succeeds.
+- Kept model-visible child Workflow summaries aligned to each parent node's latest attempt so stale child runs from earlier attempts no longer appear as current parent recovery context.
 - Kept stale Workflow node attempts from hiding Room resume controls or surfacing obsolete retry buttons after a later attempt succeeds.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
 - Kept duplicate Workflow JS `agent(...)` calls distinct across yield and resume so repeated parallel or looped subagent work does not collapse into one node.

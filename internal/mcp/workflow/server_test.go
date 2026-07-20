@@ -631,9 +631,21 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		Status:         protocol.WorkflowRunStatusRunning,
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
-				NodeRunID:    "node-child",
+				NodeRunID:    "node-child-stale",
 				NodeKey:      "child:research",
 				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+				Output: map[string]any{
+					"child_run_id":      "run-child-stale",
+					"child_workflow_id": "wf-child",
+					"status":            "failed",
+				},
+			},
+			{
+				NodeRunID:    "node-child",
+				NodeKey:      "child:research",
+				Attempt:      2,
 				Status:       protocol.WorkflowNodeRunStatusRunning,
 				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
 				Output: map[string]any{
