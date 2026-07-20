@@ -567,6 +567,7 @@ Room runtime 内建 `nexus_workflow` MCP server 暴露给模型的工具包括�
 - `round_status` — 轮次状态变更（`running` / `completed` / `error` 等）。
 - `runtime_status` — Runtime 瞬时阶段；`status: "compacting"` 表示正在压缩上下文，`status: null` 清除该阶段。
 - `gateway_error` — 网关错误（`error_type` 含 `chat_error` / `interrupt_error` / `input_queue_error` / `not_implemented` / `unknown_message_type` / `permission_request_not_found` 等）。
+- `workflow_changed` — Workflow 定义或运行状态变更；payload 包含 `action`、`workflow_id`、`run_id?`、Room/Goal 绑定、`latest_phase?`、节点进度计数，以及 `redispatch_active_node_count` 用于标记可显式恢复的 active task 或 child workflow startup。
 - Room / Workspace / App Event 订阅渠道推送的实时事件（房间消息、工作区文件变更、应用级事件）。
 - Goal 事件广播（经 `goal_event_broadcaster` 推送到 `goalRPCSubs`）。
 

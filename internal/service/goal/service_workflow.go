@@ -73,6 +73,7 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 		payload["completed_node_count"] = event.CompletedNodeCount
 		payload["failed_node_count"] = event.FailedNodeCount
 		payload["retryable_node_count"] = event.RetryableNodeCount
+		payload["redispatch_active_node_count"] = event.RedispatchActiveNodeCount
 	}
 	return payload
 }

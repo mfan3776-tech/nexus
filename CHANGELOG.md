@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added explicit stable call keys to the default Workflow JS template so new workflows bind discovery, parallel node, and synthesis results to durable resume identities.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Surfaced model-visible Workflow active redispatch signals so Room agents can distinguish ordinary resume from explicit recovery of stale active tasks or child workflow startups.
+- Surfaced Workflow active redispatch counts in `workflow_changed` events and the Goal workflow activity rail so Goal-bound runs can show recoverable stuck active nodes without opening the Workflow surface first.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
 - Guided Room agents to use the model-visible Workflow MCP tools for reusable, long-running, checkpointed, or subagent-coordinating workflows instead of sending slash commands as plain chat.
 - Guided Room agents to evaluate `list_workflows`, `get_workflow_definition`, and `start_workflow` before ordinary chat execution for reusable, long-running, checkpointed, Goal-bound, or subagent-coordinating work.

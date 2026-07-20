@@ -17,26 +17,27 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 	handler.appEventSubs.Subscribe(sender)
 
 	handler.BroadcastWorkflowChanged(context.Background(), protocol.WorkflowChangeEvent{
-		Action:             "script_yielded",
-		WorkflowID:         "wf-1",
-		RunID:              "run-1",
-		Trigger:            "slash_command",
-		CommandName:        "deep-research",
-		NodeRunID:          "node-run-1",
-		NodeKey:            "verify",
-		Attempt:            2,
-		RoomID:             "room-1",
-		ConversationID:     "conversation-1",
-		GoalID:             "goal-1",
-		GoalTaskID:         "goal-task-1",
-		Status:             protocol.WorkflowRunStatusRunning,
-		NodeStatus:         protocol.WorkflowNodeRunStatusRunning,
-		LatestPhase:        "Verify",
-		NodeCount:          4,
-		ActiveNodeCount:    1,
-		CompletedNodeCount: 3,
-		FailedNodeCount:    1,
-		RetryableNodeCount: 1,
+		Action:                    "script_yielded",
+		WorkflowID:                "wf-1",
+		RunID:                     "run-1",
+		Trigger:                   "slash_command",
+		CommandName:               "deep-research",
+		NodeRunID:                 "node-run-1",
+		NodeKey:                   "verify",
+		Attempt:                   2,
+		RoomID:                    "room-1",
+		ConversationID:            "conversation-1",
+		GoalID:                    "goal-1",
+		GoalTaskID:                "goal-task-1",
+		Status:                    protocol.WorkflowRunStatusRunning,
+		NodeStatus:                protocol.WorkflowNodeRunStatusRunning,
+		LatestPhase:               "Verify",
+		NodeCount:                 4,
+		ActiveNodeCount:           1,
+		CompletedNodeCount:        3,
+		FailedNodeCount:           1,
+		RetryableNodeCount:        1,
+		RedispatchActiveNodeCount: 1,
 	})
 
 	select {
@@ -58,6 +59,7 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["completed_node_count"] != 3 ||
 			event.Data["failed_node_count"] != 1 ||
 			event.Data["retryable_node_count"] != 1 ||
+			event.Data["redispatch_active_node_count"] != 1 ||
 			event.Data["status"] != "running" {
 			t.Fatalf("workflow event = %+v", event)
 		}

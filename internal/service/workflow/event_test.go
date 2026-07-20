@@ -30,8 +30,14 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 			},
 		},
 		NodeRuns: []protocol.WorkflowNodeRun{
-			{NodeRunID: "node-running", NodeKey: "running", Status: protocol.WorkflowNodeRunStatusRunning},
-			{NodeRunID: "node-pending", NodeKey: "pending", Status: protocol.WorkflowNodeRunStatusPending},
+			{NodeRunID: "node-running", NodeKey: "running", Status: protocol.WorkflowNodeRunStatusRunning, TaskID: "task-running"},
+			{
+				NodeRunID:    "node-pending",
+				NodeKey:      "pending",
+				Status:       protocol.WorkflowNodeRunStatusPending,
+				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+				Output:       map[string]any{"child_workflow_id": "wf-child"},
+			},
 			{NodeRunID: "node-stale-failed", NodeKey: "succeeded", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
 			{NodeRunID: "node-succeeded", NodeKey: "succeeded", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
 			{NodeRunID: "node-failed", NodeKey: "failed", Status: protocol.WorkflowNodeRunStatusFailed},
@@ -60,7 +66,8 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		event.ActiveNodeCount != 2 ||
 		event.CompletedNodeCount != 3 ||
 		event.FailedNodeCount != 1 ||
-		event.RetryableNodeCount != 2 {
+		event.RetryableNodeCount != 2 ||
+		event.RedispatchActiveNodeCount != 2 {
 		t.Fatalf("workflow event snapshot = %+v", event)
 	}
 }

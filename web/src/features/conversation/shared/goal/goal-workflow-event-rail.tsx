@@ -80,9 +80,13 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
 
 function activityLabel(activity: GoalWorkflowActivity): string {
   if (activity.needsAttention) {
-    return activity.retryableNodeCount > 0 || activity.failedNodeCount > 0
-      ? "Workflow 需要重试"
-      : "Workflow 需要处理";
+    if (activity.retryableNodeCount > 0 || activity.failedNodeCount > 0) {
+      return "Workflow 需要重试";
+    }
+    if (activity.redispatchActiveNodeCount > 0) {
+      return "Workflow 可恢复";
+    }
+    return "Workflow 需要处理";
   }
   return EVENT_LABELS[activity.action] ?? "Workflow 更新";
 }
@@ -120,6 +124,7 @@ function activityTitle(activity: GoalWorkflowActivity): string {
     activity.runId ? `Workflow run ${activity.runId}` : "",
     activity.latestPhase ? `phase ${activity.latestPhase}` : "",
     activity.latestNodeKey ? `node ${activity.latestNodeKey}` : "",
+    activity.redispatchActiveNodeCount > 0 ? `recoverable active nodes ${activity.redispatchActiveNodeCount}` : "",
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : "Workflow";
 }

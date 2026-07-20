@@ -309,6 +309,21 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       status: "running",
       latest_phase: "Notify",
     }),
+    event("active-recovery", "2026-07-04T12:05:00Z", {
+      action: "node_task_running",
+      workflow_id: "wf-recovery",
+      run_id: "run-recovery",
+      node_key: "stale-agent",
+      attempt: 1,
+      status: "running",
+      latest_phase: "Recovery",
+      node_count: 2,
+      active_node_count: 1,
+      completed_node_count: 1,
+      failed_node_count: 0,
+      retryable_node_count: 0,
+      redispatch_active_node_count: 1,
+    }),
   ], 5);
 
   const review = activities.find((activity) => activity.runId === "run-review");
@@ -332,6 +347,12 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.equal(tool.completedNodeCount, 1);
   assert.equal(tool.activeNodeCount, 0);
   assert.equal(tool.needsAttention, false);
+
+  const recovery = activities.find((activity) => activity.runId === "run-recovery");
+  assert.ok(recovery, "active redispatch recovery should stay visible");
+  assert.equal(recovery.needsAttention, true);
+  assert.equal(recovery.redispatchActiveNodeCount, 1);
+  assert.equal(recovery.retryableNodeCount, 0);
 });
 
 test("Room Workflow event details expose child workflow and tool calls", async () => {

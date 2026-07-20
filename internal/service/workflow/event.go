@@ -100,7 +100,40 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 		if workflowNodeRunStatusRetryable(nodeRun.Status) {
 			event.RetryableNodeCount++
 		}
+		if workflowNodeRunRedispatchActiveSnapshot(run.Status, nodeRun) {
+			event.RedispatchActiveNodeCount++
+		}
 	}
+}
+
+func workflowNodeRunRedispatchActiveSnapshot(runStatus protocol.WorkflowRunStatus, nodeRun protocol.WorkflowNodeRun) bool {
+	if runStatus != protocol.WorkflowRunStatusQueued && runStatus != protocol.WorkflowRunStatusRunning {
+		return false
+	}
+	switch nodeRun.Status {
+	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+	default:
+		return false
+	}
+	if nodeRun.Status == protocol.WorkflowNodeRunStatusRunning && strings.TrimSpace(nodeRun.TaskID) != "" {
+		return true
+	}
+	return workflowNodeRunRecoverableChildStartupSnapshot(nodeRun)
+}
+
+func workflowNodeRunRecoverableChildStartupSnapshot(nodeRun protocol.WorkflowNodeRun) bool {
+	if nodeRun.ExecutorType != protocol.WorkflowExecutorTypeWorkflow || workflowNodeRunChildRunID(nodeRun) != "" {
+		return false
+	}
+	for _, source := range []map[string]any{nodeRun.Output, nodeRun.Input} {
+		if source == nil {
+			continue
+		}
+		if workflowString(source["child_workflow_id"]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowLatestNodeRunAttempts(items []protocol.WorkflowNodeRun) []protocol.WorkflowNodeRun {

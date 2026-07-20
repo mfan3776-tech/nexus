@@ -21,6 +21,7 @@ export interface GoalWorkflowActivity {
   activeNodeCount: number;
   completedNodeCount: number;
   failedNodeCount: number;
+  redispatchActiveNodeCount: number;
   retryableNodeCount: number;
   eventCount: number;
   needsAttention: boolean;
@@ -42,6 +43,7 @@ interface MutableWorkflowActivity {
   activeNodeCount: number | null;
   completedNodeCount: number | null;
   failedNodeCount: number | null;
+  redispatchActiveNodeCount: number | null;
   retryableNodeCount: number | null;
   nodes: Map<string, WorkflowActivityNodeState>;
 }
@@ -91,6 +93,7 @@ function createActivityGroup(
     failedNodeCount: null,
     nodeCount: null,
     nodes: new Map(),
+    redispatchActiveNodeCount: null,
     retryableNodeCount: null,
     runId,
     status: "",
@@ -112,6 +115,7 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.activeNodeCount = payloadNumber(event, "active_node_count") ?? activity.activeNodeCount;
   activity.completedNodeCount = payloadNumber(event, "completed_node_count") ?? activity.completedNodeCount;
   activity.failedNodeCount = payloadNumber(event, "failed_node_count") ?? activity.failedNodeCount;
+  activity.redispatchActiveNodeCount = payloadNumber(event, "redispatch_active_node_count") ?? activity.redispatchActiveNodeCount;
   activity.retryableNodeCount = payloadNumber(event, "retryable_node_count") ?? activity.retryableNodeCount;
   const nodeKey = payloadString(event, "node_key") || payloadString(event, "node_run_id");
   if (nodeKey) {
@@ -136,6 +140,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
   const completedNodeCount = activity.completedNodeCount ?? inferredCompletedNodeCount;
   const failedNodeCount = activity.failedNodeCount ?? inferredFailedNodeCount;
   const nodeCount = activity.nodeCount ?? nodes.length;
+  const redispatchActiveNodeCount = activity.redispatchActiveNodeCount ?? 0;
   const retryableNodeCount = activity.retryableNodeCount ?? inferredFailedNodeCount;
   return {
     action: activity.action,
@@ -148,8 +153,9 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     latestAttempt: activity.latestAttempt,
     latestNodeKey: activity.latestNodeKey,
     latestPhase: activity.latestPhase,
-    needsAttention: workflowActivityNeedsAttention(activity, retryableNodeCount, failedNodeCount),
+    needsAttention: workflowActivityNeedsAttention(activity, retryableNodeCount, failedNodeCount, redispatchActiveNodeCount),
     nodeCount,
+    redispatchActiveNodeCount,
     retryableNodeCount,
     runId: activity.runId,
     status: activity.status,
@@ -195,9 +201,11 @@ function workflowActivityNeedsAttention(
   activity: MutableWorkflowActivity,
   retryableNodeCount: number,
   failedNodeCount: number,
+  redispatchActiveNodeCount: number,
 ): boolean {
   return retryableNodeCount > 0 ||
     failedNodeCount > 0 ||
+    redispatchActiveNodeCount > 0 ||
     activity.status === "failed" ||
     activity.status === "paused" ||
     activity.action === "script_waiting_for_human" ||
