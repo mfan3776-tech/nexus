@@ -767,20 +767,27 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 	}
 	call := workflowWorkflowCallFromParentNodeRun(parentNodeRun, childRun)
 	output := workflowChildRunNodeOutput(call, childRun)
+	payload := map[string]any{
+		"node_run_id":       parentNodeRun.NodeRunID,
+		"node_key":          parentNodeRun.NodeKey,
+		"call_key":          workflowNodeRunCallKey(parentNodeRun),
+		"child_workflow_id": childRun.WorkflowID,
+		"child_run_id":      childRun.RunID,
+		"child_status":      childRun.Status,
+	}
+	if retryOfNodeRunID := workflowString(childRun.Input["retry_of_node_run_id"]); retryOfNodeRunID != "" {
+		payload["retry_of_node_run_id"] = retryOfNodeRunID
+	}
+	if redispatchSource := workflowString(childRun.Input["redispatch_source"]); redispatchSource != "" {
+		payload["redispatch_source"] = redispatchSource
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     parentRun.RunID,
 		NodeID:    parentNodeRun.NodeID,
 		EventType: "workflow_child_run_completed",
 		Message:   "Workflow child run completed.",
-		Payload: map[string]any{
-			"node_run_id":       parentNodeRun.NodeRunID,
-			"node_key":          parentNodeRun.NodeKey,
-			"call_key":          workflowNodeRunCallKey(parentNodeRun),
-			"child_workflow_id": childRun.WorkflowID,
-			"child_run_id":      childRun.RunID,
-			"child_status":      childRun.Status,
-		},
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	updatedRun, err := s.repo.UpdateNodeRunResult(
@@ -963,6 +970,9 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		"child_workflow_id": childRun.WorkflowID,
 		"child_run_id":      childRun.RunID,
 		"child_status":      childRun.Status,
+	}
+	if retryOfNodeRunID := workflowNodeRunRetryOfNodeRunID(nodeRun); retryOfNodeRunID != "" {
+		payload["retry_of_node_run_id"] = retryOfNodeRunID
 	}
 	if redispatchSource != "" {
 		payload["redispatch_source"] = redispatchSource
@@ -1155,6 +1165,13 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 		}
 		if len(metadata) > 0 {
 			input["metadata"] = metadata
+		}
+	}
+	if retryRequest, ok := workflowMap(parentNodeRun.Input["retry_request"]); ok && len(retryRequest) > 0 {
+		input["retry_request"] = cloneMap(retryRequest)
+		input["redispatch_source"] = "retry"
+		if retryOfNodeRunID := workflowString(retryRequest["retry_of_node_run_id"]); retryOfNodeRunID != "" {
+			input["retry_of_node_run_id"] = retryOfNodeRunID
 		}
 	}
 	return input
@@ -2184,6 +2201,13 @@ func workflowNodeRunChildRunID(nodeRun protocol.WorkflowNodeRun) string {
 		if value := workflowString(source["child_run_id"]); value != "" {
 			return value
 		}
+	}
+	return ""
+}
+
+func workflowNodeRunRetryOfNodeRunID(nodeRun protocol.WorkflowNodeRun) string {
+	if retryRequest, ok := workflowMap(nodeRun.Input["retry_request"]); ok {
+		return workflowString(retryRequest["retry_of_node_run_id"])
 	}
 	return ""
 }

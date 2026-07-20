@@ -12,7 +12,7 @@ import (
 	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
 )
 
-// RetryNodeRun 创建下一次节点尝试，并派发到 Room runtime 执行。
+// RetryNodeRun 创建下一次节点尝试，并按 executor 类型派发执行。
 func (s *Service) RetryNodeRun(ctx context.Context, runID string, nodeRunID string, request protocol.RetryWorkflowNodeRunRequest) (*protocol.WorkflowRun, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrRunNotFound
@@ -183,6 +183,9 @@ func (s *Service) dispatchRetriedNodeRun(
 	previous protocol.WorkflowNodeRun,
 	retry protocol.WorkflowNodeRun,
 ) (*protocol.WorkflowRun, error) {
+	if workflowNodeRunUsesWorkflowExecutor(retry) {
+		return s.dispatchRetriedWorkflowNodeRun(ctx, definition, run, previous, retry)
+	}
 	contextValue, defaultTargetAgentIDs, err := s.resolveRoomRunContextAndDefaultTargets(ctx, run.ConversationID)
 	if err != nil {
 		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
@@ -243,6 +246,27 @@ func (s *Service) dispatchRetriedNodeRun(
 	)
 }
 
+func (s *Service) dispatchRetriedWorkflowNodeRun(
+	ctx context.Context,
+	definition protocol.WorkflowDefinition,
+	run protocol.WorkflowRun,
+	previous protocol.WorkflowNodeRun,
+	retry protocol.WorkflowNodeRun,
+) (*protocol.WorkflowRun, error) {
+	call := workflowWorkflowCallFromRetryNodeRun(retry)
+	if strings.TrimSpace(call.Key) == "" {
+		call.Key = workflowNodeRunCallKey(previous)
+	}
+	if strings.TrimSpace(call.Name) == "" && strings.TrimSpace(call.WorkflowID) == "" {
+		return s.recordNodeRetryDispatchFailure(ctx, run, retry, newInvalidInputError("workflow node retry 缺少 workflow_id 或 name"))
+	}
+	updatedRun, err := s.dispatchWorkflowNodeWorkflowCall(ctx, definition, run, retry, call, workflowNodeRunCallIndex(retry), "retry")
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "workflow_child_retry_dispatched", *updatedRun)
+	}
+	return updatedRun, err
+}
+
 func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protocol.WorkflowRun, retry protocol.WorkflowNodeRun, cause error) (*protocol.WorkflowRun, error) {
 	now := s.nowFn()
 	message := "Workflow node retry could not be dispatched to the Room runtime."
@@ -282,6 +306,43 @@ func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protoc
 		s.notifyWorkflowNodeRunChanged(ctx, "node_retry_dispatch_failed", *failedRun, retry)
 	}
 	return failedRun, cause
+}
+
+func workflowWorkflowCallFromRetryNodeRun(nodeRun protocol.WorkflowNodeRun) workflowScriptWorkflowCall {
+	return workflowScriptWorkflowCall{
+		Key:        workflowNodeRunCallKey(nodeRun),
+		Name:       workflowString(nodeRun.Input["workflow_name"]),
+		WorkflowID: workflowString(nodeRun.Input["workflow_id"]),
+		Label:      workflowString(nodeRun.Input["label"]),
+		Checkpoint: workflowString(nodeRun.Input["checkpoint"]),
+		Phase:      workflowString(nodeRun.Input["phase"]),
+		Args:       nodeRun.Input["args"],
+		Metadata:   workflowStringMetadata(nodeRun.Input["metadata"]),
+	}
+}
+
+func workflowStringMetadata(value any) map[string]string {
+	source, ok := workflowMap(value)
+	if !ok || len(source) == 0 {
+		return nil
+	}
+	metadata := make(map[string]string, len(source))
+	for key, raw := range source {
+		key = strings.TrimSpace(key)
+		text := strings.TrimSpace(workflowString(raw))
+		if key == "" || text == "" {
+			continue
+		}
+		metadata[key] = text
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func workflowNodeRunCallIndex(nodeRun protocol.WorkflowNodeRun) int {
+	return workflowRetryInt(nodeRun.Input["call_index"])
 }
 
 func renderRoomNodeRetryInstruction(definition protocol.WorkflowDefinition, run protocol.WorkflowRun, previous protocol.WorkflowNodeRun, retry protocol.WorkflowNodeRun) string {

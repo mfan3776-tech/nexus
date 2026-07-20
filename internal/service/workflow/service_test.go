@@ -3651,6 +3651,159 @@ return {
 	}
 }
 
+func TestRetryWorkflowNodeRunRestartsChildWorkflow(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 12, 40, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "retry-child-flow",
+		Title:       "Retry child flow",
+		Script: `return {
+  status: "failed",
+  summary: "child failed " + args.topic,
+  error: "missing evidence",
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-retries-child-flow",
+		Title:       "Parent retries child flow",
+		Script: `const child = await Workflow({
+  name: "/retry-child-flow",
+  args: { topic: "retry" },
+  label: "child-flow",
+  checkpoint: "child:retry",
+  phase: "Delegate",
+  metadata: { node_key: "child-flow" },
+});
+return {
+  status: "succeeded",
+  summary: "parent got " + child.summary,
+  child_run_id: child.child_run_id,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, parent.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusFailed || len(room.requests) != 0 {
+		t.Fatalf("initial parent run = %+v roomRequests=%d", run, len(room.requests))
+	}
+	var failedChildNode protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow {
+			failedChildNode = candidate
+			break
+		}
+	}
+	firstChildRunID := workflowString(failedChildNode.Output["child_run_id"])
+	if failedChildNode.NodeRunID == "" ||
+		failedChildNode.Status != protocol.WorkflowNodeRunStatusFailed ||
+		workflowString(failedChildNode.Input["workflow_name"]) != "retry-child-flow" ||
+		workflowString(failedChildNode.Input["checkpoint"]) != "child:retry" ||
+		workflowString(failedChildNode.Input["phase"]) != "Delegate" ||
+		firstChildRunID == "" {
+		t.Fatalf("failed child node = %+v", failedChildNode)
+	}
+
+	successScript := `return {
+  status: "succeeded",
+  summary: "child recovered " + args.topic,
+};`
+	if _, err := service.UpdateDefinition(ctx, child.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Script:      &successScript,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	retriedRun, err := service.RetryNodeRun(ctx, run.RunID, failedChildNode.NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "retry child workflow",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 0 {
+		t.Fatalf("workflow child retry should not dispatch Room agent request: %d", len(room.requests))
+	}
+	if retriedRun.Status != protocol.WorkflowRunStatusSucceeded ||
+		retriedRun.Summary != "parent got child recovered retry" {
+		t.Fatalf("retried parent run = %+v", retriedRun)
+	}
+	var retryChildNode protocol.WorkflowNodeRun
+	for _, candidate := range retriedRun.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow && candidate.Attempt == 2 {
+			retryChildNode = candidate
+			break
+		}
+	}
+	secondChildRunID := workflowString(retryChildNode.Output["child_run_id"])
+	if retryChildNode.NodeRunID == "" ||
+		retryChildNode.Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		workflowNodeRunCallKey(retryChildNode) != workflowNodeRunCallKey(failedChildNode) ||
+		secondChildRunID == "" ||
+		secondChildRunID == firstChildRunID ||
+		workflowString(retryChildNode.Output["summary"]) != "child recovered retry" {
+		t.Fatalf("retry child node = %+v", retryChildNode)
+	}
+	childRun, err := service.GetRun(ctx, "owner-1", secondChildRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryRequest, _ := workflowMap(childRun.Input["retry_request"])
+	if childRun.Status != protocol.WorkflowRunStatusSucceeded ||
+		workflowString(childRun.Input["parent_node_run_id"]) != retryChildNode.NodeRunID ||
+		workflowString(childRun.Input["retry_of_node_run_id"]) != failedChildNode.NodeRunID ||
+		workflowString(retryRequest["retry_of_node_run_id"]) != failedChildNode.NodeRunID ||
+		workflowString(retryRequest["reason"]) != "retry child workflow" {
+		t.Fatalf("retry child run input = %+v", childRun.Input)
+	}
+	foundRetryChildEvent := false
+	for _, event := range retriedRun.Events {
+		if event.EventType == "workflow_child_run_completed" &&
+			workflowString(event.Payload["node_run_id"]) == retryChildNode.NodeRunID &&
+			workflowString(event.Payload["retry_of_node_run_id"]) == failedChildNode.NodeRunID &&
+			workflowString(event.Payload["redispatch_source"]) == "retry" {
+			foundRetryChildEvent = true
+			break
+		}
+	}
+	if !foundRetryChildEvent {
+		t.Fatalf("workflow child retry completion event missing: %+v", retriedRun.Events)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeDoesNotLetUserCatchSwallowPending(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

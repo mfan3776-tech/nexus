@@ -76,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
 - Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
+- Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
 - Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
 - Kept duplicate Workflow JS `agent(...)` calls distinct across yield and resume so repeated parallel or looped subagent work does not collapse into one node.
 - Failed Workflow node dispatch and retry when an explicit JS `agentType` has no matching Room member instead of silently falling back to the host agent.
