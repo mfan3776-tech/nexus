@@ -258,7 +258,25 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
 		{CommandName: "workflows", Title: "Workflows", Source: "system", Enabled: true},
 		{CommandName: "draft-flow", Title: "Draft", Source: "workflow", WorkflowID: "wf-draft", Enabled: false},
-		{CommandName: "launch-flow", Title: "Launch", Description: "Run launch", WhenToUse: "Use when launching a coordinated Room workflow.", ArgumentHint: "<topic>", RequiresCommandOrchestration: true, Source: "workflow", WorkflowID: "wf-1", Enabled: true},
+		{
+			CommandName:                  "launch-flow",
+			Title:                        "Launch",
+			Description:                  "Run launch",
+			WhenToUse:                    "Use when launching a coordinated Room workflow.",
+			ArgumentHint:                 "<topic>",
+			RequiresCommandOrchestration: true,
+			DefinitionSource:             "file",
+			FilePath:                     "/workspace/.claude/workflows/launch-flow.js",
+			CommandFilePath:              "/workspace/.claude/commands/launch.md",
+			ArgsTemplate:                 map[string]any{"topic": "<topic>"},
+			Phases: []protocol.WorkflowCommandPhase{
+				{Title: "Plan", Detail: "Shape the launch plan"},
+				{Title: "Execute"},
+			},
+			Source:     "workflow",
+			WorkflowID: "wf-1",
+			Enabled:    true,
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflows", nil)
 	if isError {
@@ -281,6 +299,22 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 	if items[0].(map[string]any)["argument_hint"] != "<topic>" ||
 		items[0].(map[string]any)["requires_command_orchestration"] != true {
 		t.Fatalf("workflow launch hints 未输出: %+v", items[0])
+	}
+	if items[0].(map[string]any)["definition_source"] != "file" ||
+		items[0].(map[string]any)["file_path"] != "/workspace/.claude/workflows/launch-flow.js" ||
+		items[0].(map[string]any)["command_file_path"] != "/workspace/.claude/commands/launch.md" {
+		t.Fatalf("workflow source metadata 未输出: %+v", items[0])
+	}
+	argsTemplate, _ := items[0].(map[string]any)["args_template"].(map[string]any)
+	if argsTemplate["topic"] != "<topic>" {
+		t.Fatalf("workflow args_template 未输出: %+v", items[0])
+	}
+	phases, _ := items[0].(map[string]any)["phases"].([]any)
+	if len(phases) != 2 ||
+		phases[0].(map[string]any)["title"] != "Plan" ||
+		phases[0].(map[string]any)["detail"] != "Shape the launch plan" ||
+		phases[1].(map[string]any)["title"] != "Execute" {
+		t.Fatalf("workflow phases 未输出: %+v", items[0])
 	}
 }
 

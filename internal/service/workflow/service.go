@@ -482,6 +482,11 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 		WhenToUse:                    workflowString(definition.Metadata["when_to_use"]),
 		ArgumentHint:                 argumentHint,
 		RequiresCommandOrchestration: requiresCommandOrchestration,
+		DefinitionSource:             workflowString(definition.Metadata["source"]),
+		FilePath:                     workflowString(definition.Metadata["file_path"]),
+		CommandFilePath:              alias.CommandFilePath,
+		ArgsTemplate:                 cloneMap(alias.ArgsTemplate),
+		Phases:                       workflowCommandPhaseSummaries(definition.Metadata["phases"]),
 		Source:                       "workflow",
 		WorkflowID:                   definition.WorkflowID,
 		Enabled:                      definition.CommandEnabled,
@@ -493,6 +498,58 @@ func workflowCommandDescription(definition protocol.WorkflowDefinition) string {
 		workflowString(definition.Metadata["when_to_use"]),
 		definition.Description,
 	)
+}
+
+func workflowCommandPhaseSummaries(value any) []protocol.WorkflowCommandPhase {
+	switch typed := value.(type) {
+	case []protocol.WorkflowCommandPhase:
+		return compactWorkflowCommandPhases(typed)
+	case []map[string]any:
+		phases := make([]protocol.WorkflowCommandPhase, 0, len(typed))
+		for _, item := range typed {
+			phases = append(phases, workflowCommandPhaseFromMap(item))
+		}
+		return compactWorkflowCommandPhases(phases)
+	case []any:
+		phases := make([]protocol.WorkflowCommandPhase, 0, len(typed))
+		for _, item := range typed {
+			switch phase := item.(type) {
+			case string:
+				phases = append(phases, protocol.WorkflowCommandPhase{Title: strings.TrimSpace(phase)})
+			case map[string]any:
+				phases = append(phases, workflowCommandPhaseFromMap(phase))
+			}
+		}
+		return compactWorkflowCommandPhases(phases)
+	case []string:
+		phases := make([]protocol.WorkflowCommandPhase, 0, len(typed))
+		for _, item := range typed {
+			phases = append(phases, protocol.WorkflowCommandPhase{Title: strings.TrimSpace(item)})
+		}
+		return compactWorkflowCommandPhases(phases)
+	default:
+		return nil
+	}
+}
+
+func workflowCommandPhaseFromMap(item map[string]any) protocol.WorkflowCommandPhase {
+	return protocol.WorkflowCommandPhase{
+		Title:  strings.TrimSpace(workflowString(item["title"])),
+		Detail: strings.TrimSpace(workflowString(item["detail"])),
+	}
+}
+
+func compactWorkflowCommandPhases(input []protocol.WorkflowCommandPhase) []protocol.WorkflowCommandPhase {
+	result := make([]protocol.WorkflowCommandPhase, 0, len(input))
+	for _, item := range input {
+		item.Title = strings.TrimSpace(item.Title)
+		item.Detail = strings.TrimSpace(item.Detail)
+		if item.Title == "" {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 func (s *Service) definitionForCommand(ctx context.Context, ownerUserID string, roomID string, commandName string) (*protocol.WorkflowDefinition, error) {

@@ -385,6 +385,21 @@ func workflowCommandOutputs(items []protocol.WorkflowCommand) []map[string]any {
 		if item.RequiresCommandOrchestration {
 			output["requires_command_orchestration"] = true
 		}
+		if strings.TrimSpace(item.DefinitionSource) != "" {
+			output["definition_source"] = item.DefinitionSource
+		}
+		if strings.TrimSpace(item.FilePath) != "" {
+			output["file_path"] = item.FilePath
+		}
+		if strings.TrimSpace(item.CommandFilePath) != "" {
+			output["command_file_path"] = item.CommandFilePath
+		}
+		if len(item.ArgsTemplate) > 0 {
+			output["args_template"] = item.ArgsTemplate
+		}
+		if len(item.Phases) > 0 {
+			output["phases"] = item.Phases
+		}
 		result = append(result, output)
 	}
 	return result

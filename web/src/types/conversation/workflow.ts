@@ -119,6 +119,11 @@ export interface WorkflowRun {
   updated_at: string;
 }
 
+export interface WorkflowCommandPhase {
+  title: string;
+  detail?: string;
+}
+
 export interface WorkflowCommand {
   command_name: string;
   title: string;
@@ -126,6 +131,11 @@ export interface WorkflowCommand {
   when_to_use?: string;
   argument_hint?: string;
   requires_command_orchestration?: boolean;
+  definition_source?: string;
+  file_path?: string;
+  command_file_path?: string;
+  args_template?: Record<string, unknown>;
+  phases?: WorkflowCommandPhase[];
   source: string;
   workflow_id?: string;
   enabled: boolean;

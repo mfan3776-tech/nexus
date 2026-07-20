@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced the latest Workflow script phase in Goal progress events and the Goal workflow activity rail.
 - Surfaced Claude Workflow `whenToUse` as structured `when_to_use` data in workflow command catalogs and model-visible Workflow MCP listings.
 - Surfaced Workflow command argument hints and command-orchestration requirements in slash-command catalogs and model-visible Workflow MCP listings.
+- Surfaced Workflow command selection metadata, including synced source, file paths, phase cards, and alias args templates, in command catalogs and model-visible Workflow MCP listings.
 - Surfaced persisted Workflow events and artifacts in model-visible Workflow run details so agents can inspect checkpoints, logs, and saved outputs before resuming or retrying.
 - Surfaced Workflow node run input and output in model-visible run details so agents can inspect original prompts, schemas, call keys, and failed patches before retrying.
 - Show Workflow definition source and synced file paths in the Room Workflow surface so Claude-compatible file workflows remain traceable after import.

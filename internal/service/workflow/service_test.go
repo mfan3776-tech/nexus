@@ -4006,7 +4006,8 @@ const question = (typeof args === "string" && args.trim()) || ""
 if (!question) throw new Error("question required")
 return await agent("research " + question, { label: "research" })
 `
-	if err := os.WriteFile(dir+"/deep-research.js", []byte(script), 0o600); err != nil {
+	scriptPath := filepath.Join(dir, "deep-research.js")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pluginDir := dir + "/plugins/code-modernization/workflows"
@@ -4064,6 +4065,16 @@ Workflow({
 	if command.WhenToUse != "Use for deep research" {
 		t.Fatalf("workflow command when_to_use = %q", command.WhenToUse)
 	}
+	if command.DefinitionSource != "file" || command.FilePath != scriptPath {
+		t.Fatalf("workflow command source metadata = %+v", command)
+	}
+	if len(command.Phases) != 2 ||
+		command.Phases[0].Title != "Scope" ||
+		command.Phases[0].Detail != "Clarify question" ||
+		command.Phases[1].Title != "Search" ||
+		command.Phases[1].Detail != "Parallel search" {
+		t.Fatalf("workflow command phases = %+v", command.Phases)
+	}
 	var pluginAliasCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
 		if item.CommandName == "modernize-assess" {
@@ -4083,6 +4094,10 @@ Workflow({
 	if pluginAliasCommand.ArgumentHint != "<system-dir> [--show-secrets] | --portfolio <parent-dir>" ||
 		!pluginAliasCommand.RequiresCommandOrchestration {
 		t.Fatalf("plugin workflow command launch hints = %+v", pluginAliasCommand)
+	}
+	if pluginAliasCommand.DefinitionSource != "file" ||
+		pluginAliasCommand.CommandFilePath != filepath.Join(pluginCommandDir, "modernize-assess.md") {
+		t.Fatalf("plugin workflow command selection metadata = %+v", pluginAliasCommand)
 	}
 	var primaryPluginCommand protocol.WorkflowCommand
 	for _, item := range commands.Items {
@@ -4227,6 +4242,14 @@ Workflow({
 	if aliasCommand.ArgumentHint != "<system-dir> [--show-secrets]" ||
 		aliasCommand.RequiresCommandOrchestration {
 		t.Fatalf("alias command launch hints = %+v", aliasCommand)
+	}
+	if aliasCommand.CommandFilePath != filepath.Join(commandDir, "modernize-harden.md") ||
+		workflowString(aliasCommand.ArgsTemplate["system"]) != "$1" {
+		t.Fatalf("alias command selection metadata = %+v", aliasCommand)
+	}
+	templateOptions, _ := workflowMap(aliasCommand.ArgsTemplate["options"])
+	if workflowString(templateOptions["mode"]) != "harden" || workflowString(templateOptions["raw"]) != "$ARGUMENTS" {
+		t.Fatalf("alias command args template = %+v", aliasCommand.ArgsTemplate)
 	}
 
 	run, err := service.CreateRunFromCommand(ctx, "modernize-harden", protocol.CreateWorkflowRunRequest{
