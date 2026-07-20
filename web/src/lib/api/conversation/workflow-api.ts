@@ -23,6 +23,7 @@ import type {
   WorkflowRunGoalScope,
   WorkflowRun,
   WorkflowRunList,
+  WorkflowTemplateList,
 } from "@/types/conversation/workflow";
 
 const AGENT_API_BASE_URL = getAgentApiBaseUrl();
@@ -49,6 +50,12 @@ export async function listWorkflowsApi(input: {
   });
 }
 
+export async function listWorkflowTemplatesApi(): Promise<WorkflowTemplateList> {
+  return requestApi<WorkflowTemplateList>(`${AGENT_API_BASE_URL}/workflow-templates`, {
+    method: "GET",
+  });
+}
+
 export async function createWorkflowApi(
   input: CreateWorkflowDefinitionInput,
 ): Promise<WorkflowDefinition> {
@@ -60,6 +67,7 @@ export async function createWorkflowApi(
       name: input.name,
       title: input.title,
       description: input.description,
+      template_id: input.template_id,
       command_name: input.command_name,
       command_enabled: input.command_enabled,
       script: input.script,

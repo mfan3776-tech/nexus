@@ -20,8 +20,9 @@
 - [13. Scheduled Tasks 定时任务](#13-scheduled-tasks-定时任务)
 - [14. Heartbeat 心跳自动化](#14-heartbeat-心跳自动化)
 - [15. Goal 目标](#15-goal-目标)
-- [16. Admin 订阅管理](#16-admin-订阅管理)
-- [17. WebSocket 实时通信](#17-websocket-实时通信)
+- [16. Workflow 编排](#16-workflow-编排)
+- [17. Admin 订阅管理](#17-admin-订阅管理)
+- [18. WebSocket 实时通信](#18-websocket-实时通信)
 - [附：路径前缀与别名](#附路径前缀与别名)
 
 ---
@@ -458,7 +459,33 @@ task 的控制请求由 task item 的 `host_agent_id` 路由到实际承载该 s
 
 ---
 
-## 16. Admin 订阅管理
+## 16. Workflow 编排
+
+Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Room/Goal 绑定运行、断点恢复和节点重试。前端入口位于 Room Workflow surface，模型入口为 Room runtime 内建 `nexus_workflow` MCP server。
+
+| 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
+|------|------|------|---------------|---------|
+| GET | `/workflow-templates` | 内建 workflow 创建模板目录，包含模板 ID、阶段、能力和建议命令前缀 | — | `listWorkflowTemplatesApi` |
+| GET | `/workflows` | workflow 定义列表；query: `room_id?` | — | `listWorkflowsApi` |
+| POST | `/workflows` | 创建 workflow 定义；空脚本时按 `template_id` 生成模板脚本 | `{ scope?, room_id?, name, title, description?, template_id?, command_name?, command_enabled?, script?, nodes?, metadata? }` | `createWorkflowApi` |
+| GET | `/workflows/{workflow_id}` | workflow 定义详情 | — | — |
+| PATCH | `/workflows/{workflow_id}` | 更新 workflow 定义；文件同步 workflow 只能修改源文件 | `{ title?, description?, command_name?, command_enabled?, status?, script?, metadata? }` | `updateWorkflowApi` |
+| GET | `/workflow-commands` | 可发现 slash command 目录；query: `room_id?` | — | `listWorkflowCommandsApi` |
+| POST | `/workflow-commands/{command_name}/runs` | 通过 slash command 创建 workflow run，并自动绑定当前 Room/Goal 输入 | `CreateWorkflowRunInput` | `createWorkflowCommandRunApi` |
+| GET | `/workflow-runs` | workflow run 列表；query: `workflow_id?`, `room_id?`, `conversation_id?`, `goal_id?`, `goal_scope?`, `limit?` | — | `listWorkflowRunsApi` |
+| POST | `/workflows/{workflow_id}/runs` | 创建 workflow run | `CreateWorkflowRunInput` | `createWorkflowRunApi` |
+| GET | `/workflow-runs/{run_id}` | workflow run 详情，包含节点尝试、事件和 artifacts | — | — |
+| POST | `/workflow-runs/resume-active` | 批量恢复指定 Room/Goal 范围内仍可推进的 run | `{ workflow_id?, room_id?, conversation_id?, goal_id?, goal_scope?, limit?, reason? }` | `resumeActiveWorkflowRunsApi` |
+| POST | `/workflow-runs/{run_id}/resume` | 恢复暂停、缺失任务或 human checkpoint 等可恢复 run | `{ reason?, checkpoint_key?, response? }` | `resumeWorkflowRunApi` |
+| POST | `/workflow-runs/{run_id}/pause` | 暂停自动推进 | `{ reason? }` | `pauseWorkflowRunApi` |
+| POST | `/workflow-runs/{run_id}/cancel` | 取消 run，并级联停止活跃 Room/child workflow 节点 | `{ reason? }` | `cancelWorkflowRunApi` |
+| POST | `/workflow-runs/{run_id}/node-runs/{node_run_id}/retry` | 重试失败、取消或跳过的最新节点尝试 | `{ reason?, input? }` | `retryWorkflowNodeRunApi` |
+
+`CreateWorkflowRunInput` 字段：`room_id`、`conversation_id`、`session_key`、`goal_id`、`goal_task_id`、`input`、`decision`。前端 `createWorkflowRunWithCurrentGoalApi` 和 `createWorkflowCommandRunWithCurrentGoalApi` 会读取当前 Goal，并把 token budget 快照写入 `input.goal_budget`。
+
+---
+
+## 17. Admin 订阅管理
 
 > 仅管理员可见。
 
@@ -488,7 +515,7 @@ task 的控制请求由 task item 的 `host_agent_id` 路由到实际承载该 s
 
 ---
 
-## 17. WebSocket 实时通信
+## 18. WebSocket 实时通信
 
 ### 连接
 

@@ -6333,6 +6333,152 @@ func TestCreateRunRejectsInactiveDefinition(t *testing.T) {
 	}
 }
 
+func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+
+	templates := service.ListTemplates()
+	if len(templates.Items) < 3 {
+		t.Fatalf("templates = %+v", templates.Items)
+	}
+	var toolTemplate protocol.WorkflowTemplate
+	for _, item := range templates.Items {
+		if item.TemplateID == "tool-preflight" {
+			toolTemplate = item
+			break
+		}
+	}
+	if toolTemplate.TemplateID == "" ||
+		toolTemplate.CommandName != "tool-flow" ||
+		!workflowStringSliceContains(toolTemplate.Capabilities, "tool") ||
+		len(toolTemplate.Phases) != 3 {
+		t.Fatalf("tool template = %+v", toolTemplate)
+	}
+
+	created, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "tool-flow-demo",
+		Title:       "Tool flow demo",
+		Description: "Use a safe tool preflight.",
+		TemplateID:  "tool-preflight",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(created.Script, `tool("nexus_workflow.list_workflows"`) {
+		t.Fatalf("created script does not use workflow tool preflight:\n%s", created.Script)
+	}
+	if workflowString(created.Metadata["template_id"]) != "tool-preflight" ||
+		workflowString(created.Metadata["template_title"]) != toolTemplate.Title ||
+		workflowString(created.Metadata["when_to_use"]) == "" {
+		t.Fatalf("template metadata = %+v", created.Metadata)
+	}
+	capabilities, _ := created.Metadata["capabilities"].([]any)
+	if !workflowAnySliceContains(capabilities, "tool") || !workflowAnySliceContains(capabilities, "agent") {
+		t.Fatalf("template capabilities = %+v", created.Metadata["capabilities"])
+	}
+	if phases := workflowCommandPhaseSummaries(created.Metadata["phases"]); len(phases) != 3 || phases[0].Title != "Tool preflight" {
+		t.Fatalf("template phases = %+v", created.Metadata["phases"])
+	}
+
+	commands, err := service.ListCommands(ctx, "owner-1", "room-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.WorkflowID == created.WorkflowID {
+			command = item
+			break
+		}
+	}
+	if command.TemplateID != "tool-preflight" ||
+		command.TemplateTitle != toolTemplate.Title ||
+		!workflowStringSliceContains(command.Capabilities, "tool") ||
+		len(command.Phases) != 3 {
+		t.Fatalf("template command projection = %+v", command)
+	}
+}
+
+func TestCreateDefinitionRejectsUnknownWorkflowTemplate(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+
+	created, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "unknown-template",
+		Title:       "Unknown template",
+		TemplateID:  "missing-template",
+	})
+	if created != nil || !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("unknown template create = %+v err=%v", created, err)
+	}
+}
+
+func TestWorkflowTemplateScriptsYieldExpectedCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	for _, templateID := range []string{"room-dag", "tool-preflight", "human-gated"} {
+		templateID := templateID
+		t.Run(templateID, func(t *testing.T) {
+			definition := protocol.WorkflowDefinition{
+				WorkflowID: "wf-" + templateID,
+				Name:       templateID,
+				Title:      templateID,
+				Script:     DefaultScriptForTemplate(templateID, templateID, "Template syntax test."),
+			}
+			run := protocol.WorkflowRun{
+				RunID:      "run-" + templateID,
+				WorkflowID: definition.WorkflowID,
+				Input:      map[string]any{"args": "verify template"},
+			}
+			result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+			if err != nil {
+				t.Fatalf("template script error: %v", err)
+			}
+			if !result.Pending {
+				t.Fatalf("template script should yield pending work: %+v", result)
+			}
+			switch templateID {
+			case "tool-preflight":
+				if len(result.ToolCalls) != 1 ||
+					result.ToolCalls[0].Server != "nexus_workflow" ||
+					result.ToolCalls[0].Name != "list_workflows" {
+					t.Fatalf("tool template calls = %+v", result.ToolCalls)
+				}
+			default:
+				if len(result.AgentCalls) != 1 {
+					t.Fatalf("template agent calls = %+v", result.AgentCalls)
+				}
+			}
+		})
+	}
+}
+
+func workflowStringSliceContains(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowAnySliceContains(values []any, target string) bool {
+	for _, value := range values {
+		if workflowString(value) == target {
+			return true
+		}
+	}
+	return false
+}
+
 type fakeWorkflowRoomRunner struct {
 	contextValue *protocol.ConversationContextAggregate
 	requests     []roomsvc.ChatRequest

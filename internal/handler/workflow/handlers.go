@@ -40,6 +40,11 @@ func (h *Handlers) HandleListDefinitions(writer http.ResponseWriter, request *ht
 	h.api.WriteSuccess(writer, items)
 }
 
+// HandleListTemplates 返回 workflow 创建模板目录。
+func (h *Handlers) HandleListTemplates(writer http.ResponseWriter, _ *http.Request) {
+	h.api.WriteSuccess(writer, h.workflows.ListTemplates())
+}
+
 // HandleCreateDefinition 创建 workflow 定义。
 func (h *Handlers) HandleCreateDefinition(writer http.ResponseWriter, request *http.Request) {
 	var input protocol.CreateWorkflowDefinitionRequest

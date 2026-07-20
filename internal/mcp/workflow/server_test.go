@@ -454,6 +454,9 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 			ArgumentHint:                 "<topic>",
 			RequiresCommandOrchestration: true,
 			DefinitionSource:             "file",
+			TemplateID:                   "room-dag",
+			TemplateTitle:                "Room DAG orchestration",
+			Capabilities:                 []string{"agent", "room", "retry"},
 			FilePath:                     "/workspace/.claude/workflows/launch-flow.js",
 			CommandFilePath:              "/workspace/.claude/commands/launch.md",
 			ArgsTemplate:                 map[string]any{"topic": "<topic>"},
@@ -492,6 +495,14 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 		items[0].(map[string]any)["file_path"] != "/workspace/.claude/workflows/launch-flow.js" ||
 		items[0].(map[string]any)["command_file_path"] != "/workspace/.claude/commands/launch.md" {
 		t.Fatalf("workflow source metadata 未输出: %+v", items[0])
+	}
+	if items[0].(map[string]any)["template_id"] != "room-dag" ||
+		items[0].(map[string]any)["template_title"] != "Room DAG orchestration" {
+		t.Fatalf("workflow template metadata 未输出: %+v", items[0])
+	}
+	capabilities, _ := items[0].(map[string]any)["capabilities"].([]any)
+	if len(capabilities) != 3 || capabilities[0] != "agent" || capabilities[2] != "retry" {
+		t.Fatalf("workflow capabilities 未输出: %+v", items[0])
 	}
 	argsTemplate, _ := items[0].(map[string]any)["args_template"].(map[string]any)
 	if argsTemplate["topic"] != "<topic>" {

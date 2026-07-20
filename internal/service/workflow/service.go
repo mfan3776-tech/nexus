@@ -196,9 +196,21 @@ func (s *Service) CreateDefinition(ctx context.Context, request protocol.CreateW
 	if err := s.validateDefinitionIdentity(ctx, ownerUserID, "", name, commandName, commandEnabled); err != nil {
 		return nil, err
 	}
+	templateID := normalizeWorkflowTemplateID(request.TemplateID)
+	templateSpec := workflowTemplateByID(templateID)
+	if templateID != "" && templateSpec.TemplateID == "" {
+		return nil, newInvalidInputError("workflow template_id 不存在")
+	}
 	script := strings.TrimSpace(request.Script)
 	if script == "" {
-		script = DefaultScript(name, request.Description)
+		if templateSpec.TemplateID == "" {
+			templateSpec = workflowTemplateByID(defaultWorkflowTemplateID)
+		}
+		script = DefaultScriptForTemplate(templateSpec.TemplateID, name, request.Description)
+	}
+	metadata := cloneMap(request.Metadata)
+	if templateSpec.TemplateID != "" {
+		metadata = workflowTemplateMetadata(metadata, templateSpec)
 	}
 
 	now := s.nowFn()
@@ -214,7 +226,7 @@ func (s *Service) CreateDefinition(ctx context.Context, request protocol.CreateW
 		CommandEnabled: commandEnabled,
 		Status:         protocol.WorkflowDefinitionStatusActive,
 		Script:         script,
-		Metadata:       cloneMap(request.Metadata),
+		Metadata:       metadata,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -528,6 +540,9 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 		ArgumentHint:                 argumentHint,
 		RequiresCommandOrchestration: requiresCommandOrchestration,
 		DefinitionSource:             workflowString(definition.Metadata["source"]),
+		TemplateID:                   workflowString(definition.Metadata["template_id"]),
+		TemplateTitle:                workflowString(definition.Metadata["template_title"]),
+		Capabilities:                 workflowCommandCapabilities(definition.Metadata["capabilities"]),
 		FilePath:                     workflowString(definition.Metadata["file_path"]),
 		CommandFilePath:              alias.CommandFilePath,
 		ArgsTemplate:                 cloneMap(alias.ArgsTemplate),
@@ -543,6 +558,42 @@ func workflowCommandDescription(definition protocol.WorkflowDefinition) string {
 		workflowString(definition.Metadata["when_to_use"]),
 		definition.Description,
 	)
+}
+
+func workflowCommandCapabilities(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return compactWorkflowStrings(typed)
+	case []any:
+		items := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := strings.TrimSpace(workflowString(item)); text != "" {
+				items = append(items, text)
+			}
+		}
+		return compactWorkflowStrings(items)
+	case string:
+		return compactWorkflowStrings(strings.Split(typed, ","))
+	default:
+		return nil
+	}
+}
+
+func compactWorkflowStrings(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
 }
 
 func workflowCommandPhaseSummaries(value any) []protocol.WorkflowCommandPhase {

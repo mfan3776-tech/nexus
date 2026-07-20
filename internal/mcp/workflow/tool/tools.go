@@ -479,6 +479,15 @@ func workflowCommandOutput(item protocol.WorkflowCommand) map[string]any {
 	if strings.TrimSpace(item.DefinitionSource) != "" {
 		output["definition_source"] = item.DefinitionSource
 	}
+	if strings.TrimSpace(item.TemplateID) != "" {
+		output["template_id"] = item.TemplateID
+	}
+	if strings.TrimSpace(item.TemplateTitle) != "" {
+		output["template_title"] = item.TemplateTitle
+	}
+	if len(item.Capabilities) > 0 {
+		output["capabilities"] = item.Capabilities
+	}
 	if strings.TrimSpace(item.FilePath) != "" {
 		output["file_path"] = item.FilePath
 	}

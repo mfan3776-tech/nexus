@@ -11,12 +11,14 @@ import {
   AlertCircle,
   ArrowRight,
   Ban,
+  Bot,
   CheckCircle2,
   CircleDot,
   Code2,
   Command,
   FileText,
   GitBranch,
+  LayoutTemplate,
   LoaderCircle,
   PauseCircle,
   Pencil,
@@ -24,9 +26,12 @@ import {
   Plus,
   RefreshCw,
   Save,
+  UserCheck,
   Workflow,
+  Wrench,
   X,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 import { getCurrentGoalApi } from "@/lib/api/conversation/goal-api";
 import {
@@ -36,6 +41,7 @@ import {
   createWorkflowRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
   listWorkflowRunsApi,
+  listWorkflowTemplatesApi,
   pauseWorkflowRunApi,
   listWorkflowsApi,
   resumeActiveWorkflowRunsApi,
@@ -69,6 +75,7 @@ import type {
   WorkflowRunGoalScope,
   WorkflowRun,
   WorkflowRunStatus,
+  WorkflowTemplate,
 } from "@/types/conversation/workflow";
 import type { EventMessage } from "@/types/generated/protocol";
 
@@ -97,6 +104,8 @@ export function RoomWorkflowSurface({
   const [definitions, set_definitions] = useState<WorkflowDefinition[]>([]);
   const [runs, set_runs] = useState<WorkflowRun[]>([]);
   const [commands, set_commands] = useState<WorkflowCommand[]>([]);
+  const [templates, set_templates] = useState<WorkflowTemplate[]>([]);
+  const [selected_template_id, set_selected_template_id] = useState<string>("room-dag");
   const [selected_workflow_id, set_selected_workflow_id] = useState<string | null>(null);
   const [is_loading, set_is_loading] = useState(false);
   const [is_creating, set_is_creating] = useState(false);
@@ -132,6 +141,9 @@ export function RoomWorkflowSurface({
   }, [runs, selected_definition]);
 
   const has_active_runs = useMemo(() => runs.some(isWorkflowRunActive), [runs]);
+  const selected_template = useMemo(() => (
+    templates.find((template) => template.template_id === selected_template_id) ?? templates[0] ?? null
+  ), [selected_template_id, templates]);
 
   const reload = useCallback(async (options?: { silent?: boolean; resumeActive?: boolean }) => {
     if (!options?.silent) {
@@ -162,7 +174,7 @@ export function RoomWorkflowSurface({
           resume_error = error;
         }
       }
-      const [definition_list, run_list, command_list] = await Promise.all([
+      const [definition_list, run_list, command_list, template_list] = await Promise.all([
         listWorkflowsApi({ room_id: roomId }),
         listWorkflowRunsApi({
           room_id: roomId,
@@ -172,10 +184,18 @@ export function RoomWorkflowSurface({
           limit: 30,
         }),
         listWorkflowCommandsApi({ room_id: roomId }),
+        listWorkflowTemplatesApi(),
       ]);
       set_definitions(definition_list.items);
       set_runs(run_list.items);
       set_commands(command_list.items);
+      set_templates(template_list.items);
+      set_selected_template_id((current) => {
+        if (current && template_list.items.some((item) => item.template_id === current)) {
+          return current;
+        }
+        return template_list.items[0]?.template_id ?? "room-dag";
+      });
       set_selected_workflow_id((current) => {
         if (current && definition_list.items.some((item) => item.workflow_id === current)) {
           return current;
@@ -274,13 +294,16 @@ export function RoomWorkflowSurface({
     set_error_message(null);
     try {
       const suffix = Date.now().toString(36).slice(-5);
+      const template = selected_template;
+      const command_prefix = workflow_template_command_prefix(template);
       const created = await createWorkflowApi({
         scope: "room",
         room_id: roomId,
-        name: `room-orchestration-${suffix}`,
-        title: t("room.workflow_default_title"),
-        description: t("room.workflow_default_description"),
-        command_name: `room-flow-${suffix}`,
+        name: `${command_prefix}-${suffix}`,
+        title: template?.title ?? t("room.workflow_default_title"),
+        description: template?.description ?? t("room.workflow_default_description"),
+        template_id: template?.template_id,
+        command_name: `${command_prefix}-${suffix}`,
         command_enabled: true,
       });
       await reload();
@@ -466,6 +489,18 @@ export function RoomWorkflowSurface({
 
         <div className="mt-4 border-t border-(--divider-subtle-color) pt-3">
           <div className="mb-2 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
+            <LayoutTemplate className="h-3.5 w-3.5 text-(--icon-muted)" />
+            {t("room.workflow_templates")}
+          </div>
+          <WorkflowTemplatePicker
+            onSelect={set_selected_template_id}
+            selectedTemplateId={selected_template?.template_id ?? selected_template_id}
+            templates={templates}
+          />
+        </div>
+
+        <div className="mt-4 border-t border-(--divider-subtle-color) pt-3">
+          <div className="mb-2 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
             <Command className="h-3.5 w-3.5 text-(--icon-muted)" />
             {t("room.workflow_commands")}
           </div>
@@ -517,6 +552,66 @@ export function RoomWorkflowSurface({
   );
 }
 
+function WorkflowTemplatePicker({
+  templates,
+  selectedTemplateId,
+  onSelect,
+}: {
+  templates: WorkflowTemplate[];
+  selectedTemplateId: string;
+  onSelect: (templateId: string) => void;
+}) {
+  const { t } = useI18n();
+  if (templates.length === 0) {
+    return (
+      <div className="rounded-[8px] border border-dashed border-(--divider-subtle-color) px-3 py-4 text-center text-[11px] text-(--text-soft)">
+        {t("common.loading")}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      {templates.map((template) => {
+        const isActive = template.template_id === selectedTemplateId;
+        const capabilities = template.capabilities ?? [];
+        return (
+          <button
+            className={cn(
+              "w-full rounded-[8px] border px-2.5 py-2 text-left transition duration-(--motion-duration-fast) ease-out",
+              isActive
+                ? "border-[color:color-mix(in_srgb,#6a9bcc_46%,var(--divider-subtle-color)_54%)] bg-[color:color-mix(in_srgb,#6a9bcc_9%,transparent)]"
+                : "border-(--divider-subtle-color) bg-transparent hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background)",
+            )}
+            key={template.template_id}
+            onClick={() => onSelect(template.template_id)}
+            title={workflow_template_title(template)}
+            type="button"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="truncate text-[12px] font-semibold text-(--text-strong)">
+                {template.title}
+              </span>
+              {isActive ? (
+                <span className="shrink-0 rounded-[5px] bg-[color:color-mix(in_srgb,#6a9bcc_16%,transparent)] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-(--text-default)">
+                  {t("room.workflow_template_selected")}
+                </span>
+              ) : null}
+            </div>
+            {template.description ? (
+              <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-soft)">
+                {template.description}
+              </p>
+            ) : null}
+            {capabilities.length > 0 ? (
+              <WorkflowCapabilityStrip capabilities={capabilities.slice(0, 5)} />
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function WorkflowCommandItem({ command }: { command: WorkflowCommand }) {
   const { t } = useI18n();
   const description = workflow_command_description(command);
@@ -547,6 +642,9 @@ function WorkflowCommandItem({ command }: { command: WorkflowCommand }) {
           {description}
         </p>
       ) : null}
+      {command.capabilities?.length ? (
+        <WorkflowCapabilityStrip capabilities={command.capabilities.slice(0, 5)} />
+      ) : null}
     </div>
   );
 }
@@ -565,6 +663,8 @@ function WorkflowDefinitionItem({
     file: t("room.workflow_source_file"),
     saved: t("room.workflow_source_saved"),
   });
+  const template_label = workflow_metadata_string(definition, "template_title");
+  const capabilities = workflow_definition_capabilities(definition);
   const command_warning = workflow_definition_command_warning(definition, (command) =>
     t("room.workflow_command_conflict", { command }),
   );
@@ -589,17 +689,34 @@ function WorkflowDefinitionItem({
       <p className="mt-1 line-clamp-2 text-[11.5px] leading-5 text-(--text-soft)">
         {definition.description || definition.name}
       </p>
-      {definition.command_enabled && definition.command_name ? (
-        <code className="mt-2 inline-flex max-w-full items-center rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
-          /{definition.command_name}
-        </code>
-      ) : command_warning ? (
-        <span
-          className="mt-2 inline-flex max-w-full truncate rounded-[5px] bg-[color:color-mix(in_srgb,#d97757_10%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#b65f3b]"
-          title={command_warning}
-        >
-          {command_warning}
-        </span>
+      {(definition.command_enabled && definition.command_name) || template_label || command_warning ? (
+        <div className="mt-2 flex min-w-0 flex-wrap gap-1">
+          {definition.command_enabled && definition.command_name ? (
+            <code className="inline-flex max-w-full items-center rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
+              /{definition.command_name}
+            </code>
+          ) : null}
+          {template_label ? (
+            <span
+              className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-(--divider-subtle-color) px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)"
+              title={template_label}
+            >
+              <LayoutTemplate className="h-2.5 w-2.5 shrink-0 text-(--icon-muted)" />
+              <span className="truncate">{template_label}</span>
+            </span>
+          ) : null}
+          {command_warning ? (
+            <span
+              className="inline-flex max-w-full truncate rounded-[5px] bg-[color:color-mix(in_srgb,#d97757_10%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#b65f3b]"
+              title={command_warning}
+            >
+              {command_warning}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {capabilities.length > 0 ? (
+        <WorkflowCapabilityStrip capabilities={capabilities.slice(0, 4)} />
       ) : null}
     </button>
   );
@@ -663,6 +780,8 @@ function WorkflowDetail({
     file: t("room.workflow_source_file"),
     saved: t("room.workflow_source_saved"),
   });
+  const template_label = workflow_metadata_string(definition, "template_title");
+  const capabilities = workflow_definition_capabilities(definition);
   const command_warning = workflow_definition_command_warning(definition, (command) =>
     t("room.workflow_command_conflict", { command }),
   );
@@ -714,6 +833,15 @@ function WorkflowDetail({
               <code className="rounded-[5px] bg-[color:color-mix(in_srgb,#141413_6%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)">
                 /{definition.command_name}
               </code>
+            ) : null}
+            {template_label ? (
+              <span
+                className="inline-flex max-w-[260px] items-center gap-1 rounded-[5px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,#6a9bcc_8%,transparent)] px-1.5 py-0.5 text-[10.5px] font-semibold text-(--text-default)"
+                title={template_label}
+              >
+                <LayoutTemplate className="h-2.5 w-2.5 shrink-0 text-[#6a9bcc]" />
+                <span className="truncate">{template_label}</span>
+              </span>
             ) : null}
             {command_warning ? (
               <span
@@ -785,6 +913,16 @@ function WorkflowDetail({
           )}
         </div>
       </div>
+
+      {capabilities.length > 0 ? (
+        <section className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
+            <Wrench className="h-3.5 w-3.5 text-(--icon-muted)" />
+            {t("room.workflow_capabilities")}
+          </div>
+          <WorkflowCapabilityStrip capabilities={capabilities} />
+        </section>
+      ) : null}
 
       {is_editing ? (
         <section className="grid min-w-0 grid-cols-2 gap-3 max-lg:grid-cols-1">
@@ -1028,7 +1166,76 @@ function workflow_command_title(command: WorkflowCommand, description: string, a
     `/${command.command_name}`,
     argument_hint,
     description,
+    command.template_title,
+    (command.capabilities ?? []).join(", "),
   ].filter(Boolean).join("\n");
+}
+
+function workflow_template_title(template: WorkflowTemplate): string {
+  return [
+    template.title,
+    template.when_to_use,
+    (template.capabilities ?? []).join(", "),
+  ].filter(Boolean).join("\n");
+}
+
+function workflow_template_command_prefix(template: WorkflowTemplate | null): string {
+  return normalize_workflow_command_prefix(template?.command_name || template?.template_id || "room-flow") || "room-flow";
+}
+
+function normalize_workflow_command_prefix(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, "")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-");
+}
+
+function workflow_definition_capabilities(definition: WorkflowDefinition): string[] {
+  const metadata = definition.metadata ?? {};
+  const raw = metadata.capabilities;
+  if (Array.isArray(raw)) {
+    return compact_workflow_capabilities(raw.flatMap((item) => (typeof item === "string" ? [item] : [])));
+  }
+  if (typeof raw === "string") {
+    return compact_workflow_capabilities(raw.split(","));
+  }
+  return [];
+}
+
+function compact_workflow_capabilities(capabilities: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of capabilities) {
+    const capability = raw.trim();
+    if (!capability || seen.has(capability)) {
+      continue;
+    }
+    seen.add(capability);
+    result.push(capability);
+  }
+  return result;
+}
+
+function workflow_capability_icon(capability: string): LucideIcon {
+  switch (capability) {
+    case "agent":
+    case "parallel":
+    case "pipeline":
+      return Bot;
+    case "tool":
+    case "retry":
+    case "state":
+      return Wrench;
+    case "human":
+    case "resume":
+      return UserCheck;
+    case "room":
+    default:
+      return Workflow;
+  }
 }
 
 function WorkflowSourcePill({ label, title }: { label: string; title?: string }) {
@@ -1039,6 +1246,30 @@ function WorkflowSourcePill({ label, title }: { label: string; title?: string })
     >
       {label}
     </span>
+  );
+}
+
+function WorkflowCapabilityStrip({ capabilities }: { capabilities: string[] }) {
+  const items = compact_workflow_capabilities(capabilities);
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 flex min-w-0 flex-wrap gap-1">
+      {items.map((capability) => {
+        const Icon = workflow_capability_icon(capability);
+        return (
+          <span
+            className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-default)"
+            key={capability}
+            title={capability}
+          >
+            <Icon className="h-2.5 w-2.5 shrink-0 text-(--icon-muted)" />
+            <span className="truncate">{capability}</span>
+          </span>
+        );
+      })}
+    </div>
   );
 }
 

@@ -181,6 +181,9 @@ type WorkflowCommand struct {
 	ArgumentHint                 string                 `json:"argument_hint,omitempty"`
 	RequiresCommandOrchestration bool                   `json:"requires_command_orchestration,omitempty"`
 	DefinitionSource             string                 `json:"definition_source,omitempty"`
+	TemplateID                   string                 `json:"template_id,omitempty"`
+	TemplateTitle                string                 `json:"template_title,omitempty"`
+	Capabilities                 []string               `json:"capabilities,omitempty"`
 	FilePath                     string                 `json:"file_path,omitempty"`
 	CommandFilePath              string                 `json:"command_file_path,omitempty"`
 	ArgsTemplate                 map[string]any         `json:"args_template,omitempty"`
@@ -194,6 +197,17 @@ type WorkflowCommand struct {
 type WorkflowCommandPhase struct {
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// WorkflowTemplate 表示可保存 Workflow 的脚本模板目录项。
+type WorkflowTemplate struct {
+	TemplateID   string                 `json:"template_id"`
+	Title        string                 `json:"title"`
+	Description  string                 `json:"description,omitempty"`
+	WhenToUse    string                 `json:"when_to_use,omitempty"`
+	CommandName  string                 `json:"command_name,omitempty"`
+	Capabilities []string               `json:"capabilities,omitempty"`
+	Phases       []WorkflowCommandPhase `json:"phases,omitempty"`
 }
 
 // WorkflowChangeEvent 表示 workflow 变更广播的轻量 payload。
@@ -228,6 +242,7 @@ type CreateWorkflowDefinitionRequest struct {
 	Name           string                      `json:"name"`
 	Title          string                      `json:"title"`
 	Description    string                      `json:"description,omitempty"`
+	TemplateID     string                      `json:"template_id,omitempty"`
 	CommandName    string                      `json:"command_name,omitempty"`
 	CommandEnabled *bool                       `json:"command_enabled,omitempty"`
 	Script         string                      `json:"script,omitempty"`
@@ -324,4 +339,9 @@ type WorkflowRunList struct {
 // WorkflowCommandList 表示 workflow slash command 列表响应。
 type WorkflowCommandList struct {
 	Items []WorkflowCommand `json:"items"`
+}
+
+// WorkflowTemplateList 表示 workflow 模板目录响应。
+type WorkflowTemplateList struct {
+	Items []WorkflowTemplate `json:"items"`
 }

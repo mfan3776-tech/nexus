@@ -133,6 +133,9 @@ export interface WorkflowCommand {
   argument_hint?: string;
   requires_command_orchestration?: boolean;
   definition_source?: string;
+  template_id?: string;
+  template_title?: string;
+  capabilities?: string[];
   file_path?: string;
   command_file_path?: string;
   args_template?: Record<string, unknown>;
@@ -140,6 +143,16 @@ export interface WorkflowCommand {
   source: string;
   workflow_id?: string;
   enabled: boolean;
+}
+
+export interface WorkflowTemplate {
+  template_id: string;
+  title: string;
+  description?: string;
+  when_to_use?: string;
+  command_name?: string;
+  capabilities?: string[];
+  phases?: WorkflowCommandPhase[];
 }
 
 export interface WorkflowDefinitionList {
@@ -154,12 +167,17 @@ export interface WorkflowCommandList {
   items: WorkflowCommand[];
 }
 
+export interface WorkflowTemplateList {
+  items: WorkflowTemplate[];
+}
+
 export interface CreateWorkflowDefinitionInput {
   scope?: string;
   room_id?: string | null;
   name: string;
   title: string;
   description?: string;
+  template_id?: string;
   command_name?: string;
   command_enabled?: boolean;
   script?: string;
