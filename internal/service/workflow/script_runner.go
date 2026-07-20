@@ -37,26 +37,28 @@ type workflowScriptResult struct {
 }
 
 type workflowScriptAgentCall struct {
-	Key        string            `json:"key,omitempty"`
-	Prompt     string            `json:"prompt"`
-	Label      string            `json:"label,omitempty"`
-	Checkpoint string            `json:"checkpoint,omitempty"`
-	AgentType  string            `json:"agent_type,omitempty"`
-	Phase      string            `json:"phase,omitempty"`
-	Schema     map[string]any    `json:"schema,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	Retry      map[string]any    `json:"retry,omitempty"`
+	Key                string            `json:"key,omitempty"`
+	Prompt             string            `json:"prompt"`
+	Label              string            `json:"label,omitempty"`
+	Checkpoint         string            `json:"checkpoint,omitempty"`
+	AgentType          string            `json:"agent_type,omitempty"`
+	Phase              string            `json:"phase,omitempty"`
+	Schema             map[string]any    `json:"schema,omitempty"`
+	Metadata           map[string]string `json:"metadata_strings,omitempty"`
+	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
+	Retry              map[string]any    `json:"retry,omitempty"`
 }
 
 type workflowScriptWorkflowCall struct {
-	Key        string            `json:"key,omitempty"`
-	Name       string            `json:"name,omitempty"`
-	WorkflowID string            `json:"workflow_id,omitempty"`
-	Label      string            `json:"label,omitempty"`
-	Checkpoint string            `json:"checkpoint,omitempty"`
-	Phase      string            `json:"phase,omitempty"`
-	Args       any               `json:"args,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
+	Key                string            `json:"key,omitempty"`
+	Name               string            `json:"name,omitempty"`
+	WorkflowID         string            `json:"workflow_id,omitempty"`
+	Label              string            `json:"label,omitempty"`
+	Checkpoint         string            `json:"checkpoint,omitempty"`
+	Phase              string            `json:"phase,omitempty"`
+	Args               any               `json:"args,omitempty"`
+	Metadata           map[string]string `json:"metadata_strings,omitempty"`
+	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
 }
 
 type workflowScriptCheckpoint struct {
@@ -213,17 +215,13 @@ func normalizeWorkflowScriptAgentCalls(calls []workflowScriptAgentCall) []workfl
 		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
 		call.AgentType = strings.TrimSpace(call.AgentType)
 		call.Phase = strings.TrimSpace(call.Phase)
-		if call.Metadata != nil {
-			metadata := make(map[string]string, len(call.Metadata))
-			for key, value := range call.Metadata {
-				key = strings.TrimSpace(key)
-				value = strings.TrimSpace(value)
-				if key == "" || value == "" {
-					continue
-				}
-				metadata[key] = value
-			}
-			call.Metadata = metadata
+		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
+		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
+		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
+			call.Metadata = workflowScriptStringMetadata(call.StructuredMetadata)
+		}
+		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
+			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
 		}
 		if call.Prompt == "" {
 			continue
@@ -242,17 +240,13 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 		call.Label = strings.TrimSpace(call.Label)
 		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
 		call.Phase = strings.TrimSpace(call.Phase)
-		if call.Metadata != nil {
-			metadata := make(map[string]string, len(call.Metadata))
-			for key, value := range call.Metadata {
-				key = strings.TrimSpace(key)
-				value = strings.TrimSpace(value)
-				if key == "" || value == "" {
-					continue
-				}
-				metadata[key] = value
-			}
-			call.Metadata = metadata
+		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
+		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
+		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
+			call.Metadata = workflowScriptStringMetadata(call.StructuredMetadata)
+		}
+		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
+			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
 		}
 		if call.Name == "" && call.WorkflowID == "" {
 			continue
@@ -260,6 +254,166 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 		result = append(result, call)
 	}
 	return result
+}
+
+func normalizeWorkflowScriptStringMetadata(input map[string]string) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	metadata := make(map[string]string, len(input))
+	for key, value := range input {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" {
+			continue
+		}
+		metadata[key] = value
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func normalizeWorkflowScriptStructuredMetadata(input map[string]any) map[string]any {
+	if len(input) == 0 {
+		return nil
+	}
+	metadata := make(map[string]any, len(input))
+	for key, value := range input {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		normalized, ok := normalizeWorkflowScriptMetadataValue(value)
+		if !ok {
+			continue
+		}
+		metadata[key] = normalized
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func normalizeWorkflowScriptMetadataValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, false
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return nil, false
+		}
+		return trimmed, true
+	case []any:
+		result := make([]any, 0, len(typed))
+		for _, item := range typed {
+			normalized, ok := normalizeWorkflowScriptMetadataValue(item)
+			if ok {
+				result = append(result, normalized)
+			}
+		}
+		return result, len(result) > 0
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for key, item := range typed {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			normalized, ok := normalizeWorkflowScriptMetadataValue(item)
+			if ok {
+				result[key] = normalized
+			}
+		}
+		return result, len(result) > 0
+	case bool, float64, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return typed, true
+	default:
+		text := workflowString(typed)
+		if text == "" {
+			return nil, false
+		}
+		return text, true
+	}
+}
+
+func workflowScriptStructuredMetadataFromStrings(input map[string]string) map[string]any {
+	if len(input) == 0 {
+		return nil
+	}
+	metadata := make(map[string]any, len(input))
+	for key, value := range input {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key != "" && value != "" {
+			metadata[key] = value
+		}
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func workflowScriptStringMetadata(input map[string]any) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	metadata := make(map[string]string, len(input))
+	for key, value := range input {
+		key = strings.TrimSpace(key)
+		text := workflowScriptMetadataStringValue(value)
+		if key != "" && text != "" {
+			metadata[key] = text
+		}
+	}
+	if len(metadata) == 0 {
+		return nil
+	}
+	return metadata
+}
+
+func workflowScriptMetadataStringValue(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(typed)
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			text := workflowScriptMetadataStringValue(item)
+			if text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, ",")
+	case []string:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := strings.TrimSpace(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, ",")
+	default:
+		if encoded, err := json.Marshal(typed); err == nil {
+			text := strings.TrimSpace(string(encoded))
+			if strings.HasPrefix(text, `"`) && strings.HasSuffix(text, `"`) {
+				var decoded string
+				if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+					return strings.TrimSpace(decoded)
+				}
+			}
+			if text != "" && text != "null" {
+				return text
+			}
+		}
+		return workflowString(typed)
+	}
 }
 
 func normalizeWorkflowScriptArtifacts(artifacts []workflowScriptArtifact) []workflowScriptArtifact {

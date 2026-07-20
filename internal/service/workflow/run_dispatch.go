@@ -368,7 +368,7 @@ func workflowNodeRunTargetAgentIDs(
 }
 
 func workflowNodeRunTargetRefs(nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall) []string {
-	refs := workflowMetadataTargetRefs(call.Metadata)
+	refs := workflowMetadataTargetRefs(workflowAgentCallStringMetadata(call))
 	if len(refs) == 0 {
 		refs = appendWorkflowTargetRefs(refs, workflowNodeRunExecutorRefTarget(nodeRun))
 	}
@@ -401,17 +401,67 @@ func workflowMetadataTargetRefs(metadata map[string]string) []string {
 	return refs
 }
 
+func workflowAgentCallStructuredMetadata(call workflowScriptAgentCall) map[string]any {
+	if len(call.StructuredMetadata) > 0 {
+		return cloneStructuredWorkflowMetadata(call.StructuredMetadata)
+	}
+	return workflowScriptStructuredMetadataFromStrings(call.Metadata)
+}
+
+func workflowAgentCallStringMetadata(call workflowScriptAgentCall) map[string]string {
+	if len(call.Metadata) > 0 {
+		return normalizeWorkflowScriptStringMetadata(call.Metadata)
+	}
+	return workflowScriptStringMetadata(call.StructuredMetadata)
+}
+
+func workflowWorkflowCallStructuredMetadata(call workflowScriptWorkflowCall) map[string]any {
+	if len(call.StructuredMetadata) > 0 {
+		return cloneStructuredWorkflowMetadata(call.StructuredMetadata)
+	}
+	return workflowScriptStructuredMetadataFromStrings(call.Metadata)
+}
+
+func cloneStructuredWorkflowMetadata(source map[string]any) map[string]any {
+	if len(source) == 0 {
+		return nil
+	}
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		normalized, ok := normalizeWorkflowScriptMetadataValue(value)
+		if ok {
+			result[key] = normalized
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowStructuredMetadata(value any) map[string]any {
+	source, ok := workflowMap(value)
+	if !ok || len(source) == 0 {
+		return nil
+	}
+	return normalizeWorkflowScriptStructuredMetadata(source)
+}
+
 func workflowInputTargetRefs(input map[string]any) []string {
 	if len(input) == 0 {
 		return nil
 	}
 	refs := make([]string, 0, 2)
 	for _, key := range workflowTargetRefKeys {
-		refs = appendWorkflowTargetRefs(refs, workflowString(input[key]))
+		refs = appendWorkflowTargetRefsValue(refs, input[key])
 	}
 	if metadata, ok := workflowMap(input["metadata"]); ok {
 		for _, key := range workflowTargetRefKeys {
-			refs = appendWorkflowTargetRefs(refs, workflowString(metadata[key]))
+			refs = appendWorkflowTargetRefsValue(refs, metadata[key])
 		}
 	}
 	return refs
@@ -427,6 +477,23 @@ func appendWorkflowTargetRefs(refs []string, value string) []string {
 		}
 	}
 	return refs
+}
+
+func appendWorkflowTargetRefsValue(refs []string, value any) []string {
+	switch typed := value.(type) {
+	case []any:
+		for _, item := range typed {
+			refs = appendWorkflowTargetRefsValue(refs, item)
+		}
+		return refs
+	case []string:
+		for _, item := range typed {
+			refs = appendWorkflowTargetRefs(refs, item)
+		}
+		return refs
+	default:
+		return appendWorkflowTargetRefs(refs, workflowScriptMetadataStringValue(value))
+	}
 }
 
 func workflowTargetAgentIDsForRefs(contextValue *protocol.ConversationContextAggregate, refs []string) ([]string, error) {
@@ -1042,19 +1109,8 @@ func workflowNodeRunWithAgentCallInput(nodeRun protocol.WorkflowNodeRun, call wo
 	if len(call.Retry) > 0 {
 		input["retry"] = cloneMap(call.Retry)
 	}
-	if len(call.Metadata) > 0 {
-		metadata := make(map[string]any, len(call.Metadata))
-		for key, value := range call.Metadata {
-			key = strings.TrimSpace(key)
-			value = strings.TrimSpace(value)
-			if key == "" || value == "" {
-				continue
-			}
-			metadata[key] = value
-		}
-		if len(metadata) > 0 {
-			input["metadata"] = metadata
-		}
+	if metadata := workflowAgentCallStructuredMetadata(call); len(metadata) > 0 {
+		input["metadata"] = metadata
 	}
 	nodeRun.Input = input
 	return nodeRun
@@ -1085,19 +1141,8 @@ func workflowNodeRunWorkflowCallInput(input map[string]any, call workflowScriptW
 	if call.Args != nil {
 		input["args"] = call.Args
 	}
-	if len(call.Metadata) > 0 {
-		metadata := make(map[string]any, len(call.Metadata))
-		for key, value := range call.Metadata {
-			key = strings.TrimSpace(key)
-			value = strings.TrimSpace(value)
-			if key == "" || value == "" {
-				continue
-			}
-			metadata[key] = value
-		}
-		if len(metadata) > 0 {
-			input["metadata"] = metadata
-		}
+	if metadata := workflowWorkflowCallStructuredMetadata(call); len(metadata) > 0 {
+		input["metadata"] = metadata
 	}
 	return input
 }
@@ -1153,19 +1198,8 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 	if call.Name != "" {
 		input["command_name"] = normalizeCommandName(call.Name)
 	}
-	if len(call.Metadata) > 0 {
-		metadata := make(map[string]any, len(call.Metadata))
-		for key, value := range call.Metadata {
-			key = strings.TrimSpace(key)
-			value = strings.TrimSpace(value)
-			if key == "" || value == "" {
-				continue
-			}
-			metadata[key] = value
-		}
-		if len(metadata) > 0 {
-			input["metadata"] = metadata
-		}
+	if metadata := workflowWorkflowCallStructuredMetadata(call); len(metadata) > 0 {
+		input["metadata"] = metadata
 	}
 	if retryRequest, ok := workflowMap(parentNodeRun.Input["retry_request"]); ok && len(retryRequest) > 0 {
 		input["retry_request"] = cloneMap(retryRequest)
@@ -1221,13 +1255,15 @@ func workflowNodeRunStatusFromChildRunStatus(status protocol.WorkflowRunStatus) 
 
 func workflowWorkflowCallFromParentNodeRun(nodeRun protocol.WorkflowNodeRun, childRun protocol.WorkflowRun) workflowScriptWorkflowCall {
 	return workflowScriptWorkflowCall{
-		Key:        workflowNodeRunCallKey(nodeRun),
-		Name:       workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_name"]), workflowString(childRun.Input["command_name"])),
-		WorkflowID: workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_id"]), childRun.WorkflowID),
-		Label:      workflowString(nodeRun.Input["label"]),
-		Checkpoint: workflowString(nodeRun.Input["checkpoint"]),
-		Phase:      workflowString(nodeRun.Input["phase"]),
-		Args:       nodeRun.Input["args"],
+		Key:                workflowNodeRunCallKey(nodeRun),
+		Name:               workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_name"]), workflowString(childRun.Input["command_name"])),
+		WorkflowID:         workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_id"]), childRun.WorkflowID),
+		Label:              workflowString(nodeRun.Input["label"]),
+		Checkpoint:         workflowString(nodeRun.Input["checkpoint"]),
+		Phase:              workflowString(nodeRun.Input["phase"]),
+		Args:               nodeRun.Input["args"],
+		Metadata:           workflowStringMetadata(nodeRun.Input["metadata"]),
+		StructuredMetadata: workflowStructuredMetadata(nodeRun.Input["metadata"]),
 	}
 }
 
@@ -1805,7 +1841,7 @@ func workflowNodeCallMetadata(definition protocol.WorkflowDefinition, run protoc
 	if call.AgentType != "" {
 		metadata["workflow_agent_type"] = call.AgentType
 	}
-	for key, value := range call.Metadata {
+	for key, value := range workflowAgentCallStringMetadata(call) {
 		if _, reserved := metadata[key]; reserved {
 			continue
 		}
@@ -1843,10 +1879,10 @@ func workflowRunStatusFromScriptValue(value any) (protocol.WorkflowRunStatus, st
 }
 
 func workflowScriptMetadata(call workflowScriptAgentCall, key string) string {
-	if call.Metadata == nil {
-		return ""
+	if value := strings.TrimSpace(call.Metadata[key]); value != "" {
+		return value
 	}
-	return strings.TrimSpace(call.Metadata[key])
+	return workflowScriptMetadataStringValue(call.StructuredMetadata[key])
 }
 
 func workflowAgentCallSummaries(calls []workflowScriptAgentCall) []map[string]any {
@@ -2223,10 +2259,10 @@ func findWorkflowNodeRunByID(nodeRuns []protocol.WorkflowNodeRun, nodeRunID stri
 }
 
 func workflowScriptWorkflowMetadata(call workflowScriptWorkflowCall, key string) string {
-	if call.Metadata == nil {
-		return ""
+	if value := strings.TrimSpace(call.Metadata[key]); value != "" {
+		return value
 	}
-	return strings.TrimSpace(call.Metadata[key])
+	return workflowScriptMetadataStringValue(call.StructuredMetadata[key])
 }
 
 func workflowChildCallExecutorRef(call workflowScriptWorkflowCall) string {

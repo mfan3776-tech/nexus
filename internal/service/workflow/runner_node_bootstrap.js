@@ -17,7 +17,11 @@ function normalize_metadata(value) {
     if (raw === undefined || raw === null) {
       continue;
     }
-    result[String(key)] = String(raw);
+    const normalized = safe_json(raw);
+    if (normalized === null || normalized === undefined) {
+      continue;
+    }
+    result[String(key)] = normalized;
   }
   return result;
 }
@@ -35,7 +39,7 @@ function first_defined(...values) {
   return undefined;
 }
 
-function metadata_value(value) {
+function metadata_text(value) {
   if (Array.isArray(value)) {
     return value
       .map(item => String(item ?? "").trim())
@@ -46,11 +50,11 @@ function metadata_value(value) {
 }
 
 function set_metadata_option(metadata, key, value) {
-  const text = metadata_value(value);
+  const text = metadata_text(value);
   if (!text || metadata[key]) {
     return;
   }
-  metadata[key] = text;
+  metadata[key] = safe_json(value);
 }
 
 function apply_agent_option_metadata(metadata, options) {
@@ -83,6 +87,17 @@ function safe_json(value) {
   } catch (error) {
     return { error: String(error && error.message ? error.message : error) };
   }
+}
+
+function stringify_metadata(metadata) {
+  const result = {};
+  for (const [key, value] of Object.entries(metadata || {})) {
+    const text = metadata_text(value);
+    if (text) {
+      result[key] = text;
+    }
+  }
+  return result;
 }
 
 function normalize_budget(value) {
@@ -279,6 +294,7 @@ async function main() {
       phase: String(options.phase || ""),
       schema: safe_json(options.schema ?? null),
       metadata,
+      metadata_strings: stringify_metadata(metadata),
       retry: safe_json(options.retry ?? null),
     };
     const base_key = workflow_agent_call_key(call);
@@ -322,6 +338,7 @@ async function main() {
       checkpoint,
       phase,
       metadata,
+      metadata_strings: stringify_metadata(metadata),
     };
     if (!call.name && !call.workflow_id) {
       throw new Error("Workflow(...) requires name or workflow_id");

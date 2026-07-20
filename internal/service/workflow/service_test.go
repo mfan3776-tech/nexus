@@ -637,8 +637,11 @@ func TestWorkflowScriptAgentTargetOptionsDispatchRoomMembers(t *testing.T) {
 		t.Fatalf("content = %q", request.Content)
 	}
 	nodeMetadata, ok := workflowMap(run.NodeRuns[0].Input["metadata"])
+	targets, _ := nodeMetadata["target_agent_ids"].([]any)
 	if !ok ||
-		workflowString(nodeMetadata["target_agent_ids"]) != "agent-worker,agent-reviewer" ||
+		len(targets) != 2 ||
+		workflowString(targets[0]) != "agent-worker" ||
+		workflowString(targets[1]) != "agent-reviewer" ||
 		workflowString(nodeMetadata["task_type"]) != "workflow_node" {
 		t.Fatalf("node metadata = %+v", run.NodeRuns[0].Input)
 	}
@@ -3022,7 +3025,10 @@ phase("Scope");
 log("starting");
 const first = await agent("discover " + args, {
   label: "discovery",
-  metadata: { node_key: "discovery" },
+  metadata: {
+    node_key: "discovery",
+    evidence: { paths: ["README.md"], required: true },
+  },
 });
 const work = await parallel([
   () => agent("write " + first.summary, { label: "write", phase: "Work", schema: { type: "object" }, metadata: { node_key: "write" } }),
@@ -3052,6 +3058,11 @@ return { status: "succeeded", summary };`,
 	if firstKey == "" || result.AgentCalls[0].Prompt != "discover release notes" ||
 		result.AgentCalls[0].Metadata["node_key"] != "discovery" {
 		t.Fatalf("agent calls = %+v", result.AgentCalls)
+	}
+	evidence, _ := workflowMap(result.AgentCalls[0].StructuredMetadata["evidence"])
+	paths, _ := evidence["paths"].([]any)
+	if len(paths) != 1 || workflowString(paths[0]) != "README.md" || evidence["required"] != true {
+		t.Fatalf("structured metadata = %+v", result.AgentCalls[0].StructuredMetadata)
 	}
 	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Scope" {
 		t.Fatalf("checkpoints = %+v", result.Checkpoints)

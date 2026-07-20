@@ -310,14 +310,15 @@ func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protoc
 
 func workflowWorkflowCallFromRetryNodeRun(nodeRun protocol.WorkflowNodeRun) workflowScriptWorkflowCall {
 	return workflowScriptWorkflowCall{
-		Key:        workflowNodeRunCallKey(nodeRun),
-		Name:       workflowString(nodeRun.Input["workflow_name"]),
-		WorkflowID: workflowString(nodeRun.Input["workflow_id"]),
-		Label:      workflowString(nodeRun.Input["label"]),
-		Checkpoint: workflowString(nodeRun.Input["checkpoint"]),
-		Phase:      workflowString(nodeRun.Input["phase"]),
-		Args:       nodeRun.Input["args"],
-		Metadata:   workflowStringMetadata(nodeRun.Input["metadata"]),
+		Key:                workflowNodeRunCallKey(nodeRun),
+		Name:               workflowString(nodeRun.Input["workflow_name"]),
+		WorkflowID:         workflowString(nodeRun.Input["workflow_id"]),
+		Label:              workflowString(nodeRun.Input["label"]),
+		Checkpoint:         workflowString(nodeRun.Input["checkpoint"]),
+		Phase:              workflowString(nodeRun.Input["phase"]),
+		Args:               nodeRun.Input["args"],
+		Metadata:           workflowStringMetadata(nodeRun.Input["metadata"]),
+		StructuredMetadata: workflowStructuredMetadata(nodeRun.Input["metadata"]),
 	}
 }
 
@@ -329,7 +330,7 @@ func workflowStringMetadata(value any) map[string]string {
 	metadata := make(map[string]string, len(source))
 	for key, raw := range source {
 		key = strings.TrimSpace(key)
-		text := strings.TrimSpace(workflowString(raw))
+		text := strings.TrimSpace(workflowScriptMetadataStringValue(raw))
 		if key == "" || text == "" {
 			continue
 		}
