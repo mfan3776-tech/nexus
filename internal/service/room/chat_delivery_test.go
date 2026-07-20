@@ -169,6 +169,8 @@ func TestRealtimeServiceHandleChatWithDirectRoomFallbackTarget(t *testing.T) {
 		"Private Room directed message sending is disabled",
 		`"room host default takeover"`,
 		"When a directed message wakes you, answer once in the final reply",
+		"evaluate nexus_workflow before ordinary chat execution",
+		"nexus_workflow.get_workflow_definition",
 		"The final reply may be persisted or projected verbatim",
 		"# Nexus Room Member Directory",
 		"<room_member_directory>",

@@ -154,6 +154,12 @@ func TestBuildRoomVisibleContextKeepsPublicRoomContract(t *testing.T) {
 		`"room host default takeover"`,
 		"Never expose private content publicly",
 		"a completed summary must not @ anyone",
+		"evaluate nexus_workflow before ordinary chat execution",
+		"nexus_workflow.list_workflows",
+		"nexus_workflow.get_workflow_definition",
+		"nexus_workflow.start_workflow",
+		"start_workflow carries the current Goal context",
+		"Do not use Workflow for a simple one-shot answer",
 	} {
 		if !strings.Contains(systemPrompt, expected) {
 			t.Fatalf("Room system prompt 缺少片段 %q:\n%s", expected, systemPrompt)

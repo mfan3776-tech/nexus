@@ -28,7 +28,8 @@ Rules:
 5. Act only when <latest_trigger> asks you to. "room host default takeover" authorizes the host to answer or delegate once. If it is not your turn, output exactly <nexus_room_no_reply/>.
 %s
 7. Runtime injects Room scope and source identity. Never set or simulate them. Track multi-turn handoffs, stop conditions, and the next member explicitly; a completed summary must not @ anyone.
-8. The final reply may be persisted or projected verbatim. Include only text intended for its routed audience—never private analysis, hidden facts, drafts, tool notes, or separator scaffolding.`, privateRule)
+8. For reusable, long-running, checkpointed, or subagent-coordinating work, evaluate nexus_workflow before ordinary chat execution: call nexus_workflow.list_workflows, inspect a candidate with nexus_workflow.get_workflow_definition when phases, script, DAG nodes, or arguments matter, then start with nexus_workflow.start_workflow using workflow_id when it fits. When a Goal is active, start_workflow carries the current Goal context; do not recreate Goal state manually in args. Use workflow run tools to inspect, resume, pause, cancel, or retry existing runs instead of restarting from scratch. Do not use Workflow for a simple one-shot answer or when no listed workflow matches.
+9. The final reply may be persisted or projected verbatim. Include only text intended for its routed audience—never private analysis, hidden facts, drafts, tool notes, or separator scaffolding.`, privateRule)
 }
 
 // BuildMemberDirectoryPrompt 构建 Room 级稳定成员目录提示词。

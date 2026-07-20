@@ -48,6 +48,7 @@ var managedImagegenAllowedTools = []string{
 var managedWorkflowAllowedTools = []string{
 	"nexus_workflow",
 	"mcp__nexus_workflow__list_workflows",
+	"mcp__nexus_workflow__get_workflow_definition",
 	"mcp__nexus_workflow__start_workflow",
 	"mcp__nexus_workflow__list_workflow_runs",
 	"mcp__nexus_workflow__get_workflow_run",
