@@ -60,6 +60,7 @@ import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/wor
 import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
 import {
   isWorkflowRunActive,
+  workflowRunCanRedispatchActiveFromSurface,
   workflowRunCanResumeFromSurface,
   workflowRunProgressFromSurface,
 } from "./room-workflow-recovery-model";
@@ -112,6 +113,7 @@ export function RoomWorkflowSurface({
   const [running_workflow_id, set_running_workflow_id] = useState<string | null>(null);
   const [updating_workflow_id, set_updating_workflow_id] = useState<string | null>(null);
   const [resuming_run_id, set_resuming_run_id] = useState<string | null>(null);
+  const [redispatching_active_run_id, set_redispatching_active_run_id] = useState<string | null>(null);
   const [pausing_run_id, set_pausing_run_id] = useState<string | null>(null);
   const [cancelling_run_id, set_cancelling_run_id] = useState<string | null>(null);
   const [retrying_node_run_id, set_retrying_node_run_id] = useState<string | null>(null);
@@ -390,6 +392,24 @@ export function RoomWorkflowSurface({
     }
   };
 
+  const handle_redispatch_active_run = async (run: WorkflowRun) => {
+    set_redispatching_active_run_id(run.run_id);
+    set_error_message(null);
+    try {
+      await resumeWorkflowRunApi(run.run_id, {
+        reason: "Stale active workflow node recovery requested from Room workflow surface.",
+        redispatch_active: true,
+      });
+      await reload();
+      set_selected_workflow_id(run.workflow_id);
+    } catch (error) {
+      set_error_message(error instanceof Error ? error.message : t("common.request_failed"));
+      await reload();
+    } finally {
+      set_redispatching_active_run_id(null);
+    }
+  };
+
   const handle_pause_run = async (run: WorkflowRun) => {
     set_pausing_run_id(run.run_id);
     set_error_message(null);
@@ -534,8 +554,10 @@ export function RoomWorkflowSurface({
             onResumeRun={(run) => void handle_resume_run(run)}
             onPauseRun={(run) => void handle_pause_run(run)}
             onCancelRun={(run) => void handle_cancel_run(run)}
+            onRedispatchActiveRun={(run) => void handle_redispatch_active_run(run)}
             onRetryNodeRun={(run, node_run) => void handle_retry_node_run(run, node_run)}
             resumingRunId={resuming_run_id}
+            redispatchingActiveRunId={redispatching_active_run_id}
             pausingRunId={pausing_run_id}
             cancellingRunId={cancelling_run_id}
             retryingNodeRunId={retrying_node_run_id}
@@ -751,8 +773,10 @@ function WorkflowDetail({
   onResumeRun,
   onPauseRun,
   onCancelRun,
+  onRedispatchActiveRun,
   onRetryNodeRun,
   resumingRunId,
+  redispatchingActiveRunId,
   pausingRunId,
   cancellingRunId,
   retryingNodeRunId,
@@ -767,8 +791,10 @@ function WorkflowDetail({
   onResumeRun: (run: WorkflowRun) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
+  onRedispatchActiveRun: (run: WorkflowRun) => void;
   onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
   resumingRunId: string | null;
+  redispatchingActiveRunId: string | null;
   pausingRunId: string | null;
   cancellingRunId: string | null;
   retryingNodeRunId: string | null;
@@ -1016,9 +1042,11 @@ function WorkflowDetail({
                   cancellingRunId={cancellingRunId}
                   onCancelRun={onCancelRun}
                   onPauseRun={onPauseRun}
+                  onRedispatchActiveRun={onRedispatchActiveRun}
                   onResumeRun={onResumeRun}
                   onRetryNodeRun={onRetryNodeRun}
                   pausingRunId={pausingRunId}
+                  redispatchingActiveRunId={redispatchingActiveRunId}
                   resumingRunId={resumingRunId}
                   retryingNodeRunId={retryingNodeRunId}
                   relatedRuns={relatedRuns}
@@ -1278,8 +1306,10 @@ function WorkflowRunItem({
   onResumeRun,
   onPauseRun,
   onCancelRun,
+  onRedispatchActiveRun,
   onRetryNodeRun,
   resumingRunId,
+  redispatchingActiveRunId,
   pausingRunId,
   cancellingRunId,
   retryingNodeRunId,
@@ -1289,8 +1319,10 @@ function WorkflowRunItem({
   onResumeRun: (run: WorkflowRun) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
+  onRedispatchActiveRun: (run: WorkflowRun) => void;
   onRetryNodeRun: (run: WorkflowRun, node_run: WorkflowNodeRun) => void;
   resumingRunId: string | null;
+  redispatchingActiveRunId: string | null;
   pausingRunId: string | null;
   cancellingRunId: string | null;
   retryingNodeRunId: string | null;
@@ -1304,6 +1336,7 @@ function WorkflowRunItem({
   const recent_events = (run.events ?? []).slice(-3).reverse();
   const progress = workflowRunProgressFromSurface(run);
   const can_resume = workflowRunCanResumeFromSurface(run);
+  const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = run.status === "queued" || run.status === "running";
   const can_cancel = isWorkflowRunActive(run);
@@ -1341,7 +1374,7 @@ function WorkflowRunItem({
                 })}
               </span>
             </div>
-            {can_resume || can_pause || can_cancel || progress.retryableNodeRuns.length > 0 ? (
+            {can_resume || can_redispatch_active || can_pause || can_cancel || progress.retryableNodeRuns.length > 0 ? (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
                 {can_pause ? (
                   <button
@@ -1373,6 +1406,22 @@ function WorkflowRunItem({
                       <RefreshCw className="h-3 w-3 shrink-0" />
                     )}
                     <span className="truncate">{resume_label}</span>
+                  </button>
+                ) : null}
+                {can_redispatch_active ? (
+                  <button
+                    className="inline-flex h-6 max-w-[132px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
+                    disabled={redispatchingActiveRunId === run.run_id}
+                    onClick={() => onRedispatchActiveRun(run)}
+                    title={t("room.workflow_recover_stale_node")}
+                    type="button"
+                  >
+                    {redispatchingActiveRunId === run.run_id ? (
+                      <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="truncate">{t("room.workflow_recover_stale_node")}</span>
                   </button>
                 ) : null}
                 {can_cancel ? (

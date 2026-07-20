@@ -24,6 +24,13 @@ export function workflowRunCanResumeFromSurface(run: WorkflowRun): boolean {
   return run.status === "paused" || workflowRunNeedsManualResume(run);
 }
 
+export function workflowRunCanRedispatchActiveFromSurface(run: WorkflowRun): boolean {
+  if (run.status !== "queued" && run.status !== "running") {
+    return false;
+  }
+  return latestWorkflowNodeRunAttempts(run.node_runs ?? []).some(workflowNodeRunCanRedispatchActive);
+}
+
 export function workflowRunNeedsManualResume(run: WorkflowRun): boolean {
   if (run.status !== "queued" && run.status !== "running") {
     return false;
@@ -74,6 +81,16 @@ function workflowNodeRunIsActive(node_run: WorkflowNodeRun): boolean {
   return Boolean(node_run.task_id || workflowNodeRunHasActiveChild(node_run));
 }
 
+function workflowNodeRunCanRedispatchActive(node_run: WorkflowNodeRun): boolean {
+  if (node_run.status !== "pending" && node_run.status !== "running") {
+    return false;
+  }
+  if (node_run.status === "running" && node_run.task_id?.trim()) {
+    return true;
+  }
+  return workflowNodeRunHasRecoverableChildStartup(node_run);
+}
+
 function workflowNodeRunIsActiveStatus(nodeRun: WorkflowNodeRun): boolean {
   return nodeRun.status === "pending" || nodeRun.status === "running";
 }
@@ -93,6 +110,16 @@ function workflowNodeRunHasActiveChild(node_run: WorkflowNodeRun): boolean {
   return Boolean(
     workflowNodeRunField(node_run, "child_run_id") ||
       workflowNodeRunField(node_run, "child_workflow_id"),
+  );
+}
+
+function workflowNodeRunHasRecoverableChildStartup(node_run: WorkflowNodeRun): boolean {
+  if (node_run.executor_type !== "workflow") {
+    return false;
+  }
+  return Boolean(
+    workflowNodeRunField(node_run, "child_workflow_id") &&
+      !workflowNodeRunField(node_run, "child_run_id"),
   );
 }
 

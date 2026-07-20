@@ -46,9 +46,10 @@ test("Room mention Markdown keeps the internal URL for the avatar chip", async (
   );
 });
 
-test("Room Workflow recovery controls expose missing-task checkpoints only", async () => {
+test("Room Workflow recovery controls separate checkpoint resume from active redispatch", async () => {
   const {
     workflowRunProgressFromSurface,
+    workflowRunCanRedispatchActiveFromSurface: canRedispatchActive,
     workflowRunCanResumeFromSurface: canResume,
     workflowRunNeedsManualResume: needsManualResume,
     workflowRunHasActiveNode: hasActiveNode,
@@ -78,6 +79,7 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
     }],
   };
   assert.equal(canResume(missingTaskRun), true);
+  assert.equal(canRedispatchActive(missingTaskRun), false);
   assert.equal(needsManualResume(missingTaskRun), true);
   assert.equal(hasActiveNode(missingTaskRun), false);
 
@@ -89,6 +91,7 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
     }],
   };
   assert.equal(canResume(activeTaskRun), false);
+  assert.equal(canRedispatchActive(activeTaskRun), true);
   assert.equal(needsManualResume(activeTaskRun), false);
   assert.equal(hasActiveNode(activeTaskRun), true);
 
@@ -111,6 +114,7 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
   };
   assert.equal(hasActiveNode(staleActiveAttemptRun), false);
   assert.equal(canResume(staleActiveAttemptRun), true);
+  assert.equal(canRedispatchActive(staleActiveAttemptRun), false);
 
   const retriedNodeRun = {
     ...baseRun,
@@ -155,10 +159,24 @@ test("Room Workflow recovery controls expose missing-task checkpoints only", asy
     }],
   };
   assert.equal(canResume(activeChildWorkflowRun), false);
+  assert.equal(canRedispatchActive(activeChildWorkflowRun), false);
   assert.equal(needsManualResume(activeChildWorkflowRun), false);
   assert.equal(hasActiveNode(activeChildWorkflowRun), true);
 
+  const stuckChildWorkflowStartupRun = {
+    ...baseRun,
+    node_runs: [{
+      ...missingTaskRun.node_runs[0],
+      executor_type: "workflow",
+      output: { child_workflow_id: "child-workflow-1" },
+    }],
+  };
+  assert.equal(canResume(stuckChildWorkflowStartupRun), false);
+  assert.equal(canRedispatchActive(stuckChildWorkflowStartupRun), true);
+  assert.equal(hasActiveNode(stuckChildWorkflowStartupRun), true);
+
   assert.equal(canResume({ ...baseRun, status: "paused", node_runs: activeTaskRun.node_runs }), true);
+  assert.equal(canRedispatchActive({ ...baseRun, status: "paused", node_runs: activeTaskRun.node_runs }), false);
   assert.equal(canResume({ ...baseRun, status: "failed", node_runs: [] }), false);
 });
 
