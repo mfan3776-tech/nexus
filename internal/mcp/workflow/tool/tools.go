@@ -90,7 +90,7 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			return jsonResult(map[string]any{
 				"domain": "workflow",
 				"action": "start_workflow",
-				"run":    workflowRunOutput(run),
+				"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
 			}), nil
 		},
 	}
@@ -568,24 +568,6 @@ func workflowRunProgressSnapshot(run protocol.WorkflowRun) workflowRunProgress {
 		}
 	}
 	return progress
-}
-
-func workflowRunOutput(run *protocol.WorkflowRun) map[string]any {
-	if run == nil {
-		return map[string]any{}
-	}
-	return map[string]any{
-		"run_id":          run.RunID,
-		"workflow_id":     run.WorkflowID,
-		"status":          run.Status,
-		"room_id":         run.RoomID,
-		"conversation_id": run.ConversationID,
-		"session_key":     run.SessionKey,
-		"goal_id":         run.GoalID,
-		"goal_task_id":    run.GoalTaskID,
-		"created_at":      run.CreatedAt,
-		"updated_at":      run.UpdatedAt,
-	}
 }
 
 func workflowNodeRunOutputs(items []protocol.WorkflowNodeRun) []map[string]any {

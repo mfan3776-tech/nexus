@@ -134,6 +134,23 @@ func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, comma
 		SessionKey:     request.SessionKey,
 		GoalID:         request.GoalID,
 		Status:         protocol.WorkflowRunStatusRunning,
+		Events: []protocol.WorkflowEvent{
+			{
+				EventID:   "event-start-phase",
+				RunID:     "run-1",
+				EventType: "script_yielded",
+				Payload:   map[string]any{"phases": []any{"Dispatch"}},
+			},
+		},
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-active",
+				NodeKey:   "research",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				TaskID:    "task-active",
+			},
+		},
 	}, nil
 }
 
@@ -149,6 +166,15 @@ func (s *stubWorkflowMCPService) CreateRun(ctx context.Context, workflowID strin
 		SessionKey:     request.SessionKey,
 		GoalID:         request.GoalID,
 		Status:         protocol.WorkflowRunStatusRunning,
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-active",
+				NodeKey:   "research",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				TaskID:    "task-active",
+			},
+		},
 	}, nil
 }
 
@@ -309,6 +335,19 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["run_id"] != "run-1" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+	if run["latest_phase"] != "Dispatch" {
+		t.Fatalf("start_workflow 应输出当前 phase: %+v", run)
+	}
+	progress := run["progress"].(map[string]any)
+	recovery := run["recovery"].(map[string]any)
+	nodeRuns := run["node_runs"].([]any)
+	if progress["active_node_count"] != float64(1) ||
+		recovery["state"] != "waiting_for_node" ||
+		recovery["next_action"] != "wait_for_active_nodes" ||
+		len(nodeRuns) != 1 ||
+		nodeRuns[0].(map[string]any)["node_run_id"] != "node-active" {
+		t.Fatalf("start_workflow 未输出可判断下一步的 run detail: %+v", run)
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
