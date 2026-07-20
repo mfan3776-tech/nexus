@@ -4,7 +4,7 @@
 //
 // 成员清单：
 //   - service.go / state_machine.go / transition.go：Service 与状态机、状态迁移。
-//   - continuation.go / progress.go / resume.go / steering.go：续跑 reserve/claim/release、revision 安全的进展记录、恢复、DM/Room runtime 导向。
+//   - continuation.go / continuation_workflow.go / progress.go / resume.go / steering.go：续跑 reserve/claim/release、Workflow recovery 上下文、revision 安全的进展记录、恢复、DM/Room runtime 导向。
 //   - context.go / runtime.go / runtime_*.go：运行时上下文、accounting、wall clock。
 //   - objective.go / preview.go / appserver.go：目标改写、预览填充、Codex app-server 语义。
 //   - room_metadata.go / room_collaboration.go / room_completion.go / tool.go / retarget.go / event.go / cleanup.go / helpers.go：Room creator/lead 权限、revision 安全的协作证据、运行中工作 completion gate、模型工具状态更新与同 ID 目标替换、事件广播、清理、辅助。

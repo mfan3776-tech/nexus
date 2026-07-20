@@ -140,6 +140,10 @@ func (s *Service) planContinuationForLoadedGoal(ctx context.Context, item *proto
 		_, err := s.limitForSystem(ctx, *item, protocol.GoalStatusUsageLimited, "usage_limited", previousRoundID, "Goal auto-continuation limit reached")
 		return nil, err
 	}
+	workflowRecoveryNote, err := s.continuationWorkflowRecoveryNote(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
 
 	roundID := s.idFactory("goal_continuation")
 	expectedVersion := item.Version
@@ -166,7 +170,7 @@ func (s *Service) planContinuationForLoadedGoal(ctx context.Context, item *proto
 	return &protocol.GoalContinuation{
 		Goal:           *updated,
 		RoundID:        roundID,
-		Prompt:         buildContinuationPrompt(*updated, previousRoundID),
+		Prompt:         buildContinuationPrompt(*updated, previousRoundID, workflowRecoveryNote),
 		HiddenFromUser: true,
 		Synthetic:      true,
 		Purpose:        goalContinuationPurpose,
@@ -422,7 +426,7 @@ func (s *Service) limitForSystem(
 	return s.persistTransition(ctx, item, status, protocol.GoalUpdateSourceSystem, eventType, roundID, payload)
 }
 
-func buildContinuationPrompt(item protocol.Goal, previousRoundID string) string {
+func buildContinuationPrompt(item protocol.Goal, previousRoundID string, workflowRecoveryNote string) string {
 	objective := escapeGoalPromptText(strings.TrimSpace(item.Objective))
 	tokenBudget := "none"
 	if item.TokenBudget != nil {
@@ -435,6 +439,7 @@ func buildContinuationPrompt(item protocol.Goal, previousRoundID string) string 
 	return renderGoalPromptTemplate(continuationPromptTemplate, map[string]string{
 		"objective":                  objective,
 		"room_goal_lead_note":        buildRoomGoalLeadNote(item),
+		"workflow_recovery_note":     strings.TrimSpace(workflowRecoveryNote),
 		"completion_tool_retry_note": buildCompletionToolRetryNote(item),
 		"tokens_used":                fmt.Sprintf("%d", item.Usage.Total()),
 		"token_budget":               tokenBudget,

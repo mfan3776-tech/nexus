@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced Workflow active redispatch counts in `workflow_changed` events and the Goal workflow activity rail so Goal-bound runs can show recoverable stuck active nodes without opening the Workflow surface first.
 - Show child Workflow phase, node progress, and recovery next action inside the Room Workflow run detail so parent DAG nodes expose child orchestration state without opening separate runs.
 - Surfaced persisted Workflow script state snapshots in Room run details so durable checkpoints, cursors, and human checkpoint resume state are visible after reload or recovery.
+- Injected recent Workflow recovery context into hidden Goal continuations so Goal loops can inspect the current run, phase, next action, and recovery capability before deciding whether to wait, resume, retry, or redispatch.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.
 - Guided Room agents to use the model-visible Workflow MCP tools for reusable, long-running, checkpointed, or subagent-coordinating workflows instead of sending slash commands as plain chat.
 - Guided Room agents to evaluate `list_workflows`, `get_workflow_definition`, and `start_workflow` before ordinary chat execution for reusable, long-running, checkpointed, Goal-bound, or subagent-coordinating work.

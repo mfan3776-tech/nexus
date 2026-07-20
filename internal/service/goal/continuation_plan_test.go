@@ -120,6 +120,80 @@ func TestServicePlanContinuationForRoomGoalIncludesLeadPrompt(t *testing.T) {
 	}
 }
 
+func TestServicePlanContinuationIncludesWorkflowRecoveryContext(t *testing.T) {
+	repo := newMemoryRepository()
+	service := NewService(config.Config{
+		GoalEnabled:                true,
+		GoalAutoContinueEnabled:    true,
+		GoalMaxContinuationsPerRun: 3,
+	}, repo)
+	service.nowFn = fixedClock()
+	service.idFactory = sequentialID()
+	ctx := context.Background()
+
+	created, err := service.Create(ctx, protocol.CreateGoalRequest{
+		SessionKey: "room:group:workflow-goal",
+		Objective:  "Recover the workflow before closing the Goal",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordWorkflowEvent(ctx, protocol.WorkflowChangeEvent{
+		Action:                    "node_task_failed",
+		WorkflowID:                "wf-1",
+		RunID:                     "run-1",
+		Trigger:                   "workflow_tool",
+		CommandName:               "deep-research",
+		NodeRunID:                 "node-run-verify",
+		NodeKey:                   "verify",
+		Attempt:                   2,
+		RoomID:                    "room-1",
+		ConversationID:            "conversation-1",
+		GoalID:                    created.ID,
+		GoalTaskID:                "goal-task-1",
+		Status:                    protocol.WorkflowRunStatusRunning,
+		NodeStatus:                protocol.WorkflowNodeRunStatusFailed,
+		LatestPhase:               "Verify",
+		RecoveryState:             "retryable_node",
+		RecoveryNextAction:        "retry_workflow_node",
+		RecoveryCanRetry:          true,
+		RecoveryCanPause:          true,
+		RecoveryCanCancel:         true,
+		NodeCount:                 4,
+		ActiveNodeCount:           1,
+		CompletedNodeCount:        3,
+		FailedNodeCount:           1,
+		RetryableNodeCount:        1,
+		RedispatchActiveNodeCount: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := service.PlanContinuationForSession(ctx, created.SessionKey, "room-round-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Workflow recovery context:",
+		"recent `workflow_changed` events for this Goal",
+		"Workflow /deep-research run-1 (wf-1)",
+		"status running",
+		"phase Verify",
+		"recovery retryable_node",
+		"next retry_workflow_node",
+		"node verify attempt 2",
+		"progress 3/4 completed, active 1, failed 1, retryable 1, redispatch_active 0",
+		"capabilities retry,pause,cancel",
+		"mcp__nexus_workflow__get_workflow_run",
+		"mcp__nexus_workflow__retry_workflow_node",
+		"mcp__nexus_workflow__resume_workflow",
+	} {
+		if plan == nil || !strings.Contains(plan.Prompt, want) {
+			t.Fatalf("workflow recovery continuation prompt missing %q: %s", want, plan.Prompt)
+		}
+	}
+}
+
 func TestServicePlanContinuationRetriesVersionStale(t *testing.T) {
 	repo := &staleOnceVersionRepository{
 		memoryRepository: newMemoryRepository(),
