@@ -180,6 +180,85 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
   assert.equal(canResume({ ...baseRun, status: "failed", node_runs: [] }), false);
 });
 
+test("Room Workflow state rows keep durable checkpoint resume state", async () => {
+  const {
+    workflowRunStateRows,
+    workflowRunStateSnapshot,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-state-model.ts",
+  );
+
+  const run = {
+    run_id: "run-state",
+    workflow_id: "wf-state",
+    status: "running",
+    created_at: "2026-07-04T12:00:00Z",
+    updated_at: "2026-07-04T12:03:00Z",
+    events: [
+      {
+        event_id: "wait",
+        run_id: "run-state",
+        event_type: "script_waiting_for_human",
+        payload: {
+          state: {
+            cursor: { phase: "Review", step: 2 },
+            objective: "verify release claim",
+            __human_checkpoints: {
+              "human:approval": { status: "waiting", prompt: "Approve continuation" },
+            },
+          },
+        },
+        created_at: "2026-07-04T12:01:00Z",
+      },
+      {
+        event_id: "resume",
+        run_id: "run-state",
+        event_type: "run_resumed",
+        payload: {
+          state: {
+            cursor: { phase: "Review", step: 2 },
+            objective: "verify release claim",
+            __human_checkpoints: {
+              "human:approval": { status: "resumed", response: { approved: true } },
+            },
+          },
+        },
+        created_at: "2026-07-04T12:02:00Z",
+      },
+      {
+        event_id: "yield",
+        run_id: "run-state",
+        event_type: "script_yielded",
+        payload: {
+          state: {
+            cursor: { phase: "Synthesis", step: 3 },
+            objective: "verify release claim",
+            __human_checkpoints: {
+              "human:approval": { status: "waiting", prompt: "Approve continuation" },
+            },
+          },
+        },
+        created_at: "2026-07-04T12:03:00Z",
+      },
+    ],
+  };
+
+  const snapshot = workflowRunStateSnapshot(run);
+  assert.equal(snapshot.objective, "verify release claim");
+  assert.equal(snapshot.cursor.phase, "Synthesis");
+  assert.equal(snapshot.__human_checkpoints["human:approval"].status, "resumed");
+
+  const rows = workflowRunStateRows(run);
+  assert.deepEqual(
+    rows.map((row) => [row.key, row.value]),
+    [
+      ["cursor", "phase, step"],
+      ["objective", "verify release claim"],
+      ["__human_checkpoints", "resumed 1"],
+    ],
+  );
+});
+
 test("Goal Workflow rail groups events by run and keeps recovery signals", async () => {
   const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",

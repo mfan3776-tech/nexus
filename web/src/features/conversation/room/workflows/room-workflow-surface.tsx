@@ -65,6 +65,7 @@ import {
   workflowRunProgressFromSurface,
 } from "./room-workflow-recovery-model";
 import { workflowEventDetails } from "./room-workflow-event-model";
+import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
   UpdateWorkflowDefinitionInput,
   WorkflowEvent,
@@ -1335,6 +1336,7 @@ function WorkflowRunItem({
   const artifacts = run.artifacts ?? [];
   const recent_events = (run.events ?? []).slice(-3).reverse();
   const progress = workflowRunProgressFromSurface(run);
+  const state_rows = workflowRunStateRows(run);
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
@@ -1465,6 +1467,7 @@ function WorkflowRunItem({
               {t("room.workflow_run_detail")}
             </summary>
             <WorkflowNodeRunDetailList nodeRuns={node_runs} relatedRuns={relatedRuns} />
+            <WorkflowRunStateList rows={state_rows} />
             {artifacts.length > 0 ? <WorkflowArtifactList artifacts={artifacts} /> : null}
             {(run.events ?? []).length > 3 ? (
               <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
@@ -1477,6 +1480,28 @@ function WorkflowRunItem({
           </details>
         </>
       ) : null}
+    </div>
+  );
+}
+
+function WorkflowRunStateList({ rows }: { rows: WorkflowRunStateRow[] }) {
+  const { t } = useI18n();
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
+      <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+        {t("room.workflow_state")}
+      </div>
+      <div className="grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft) max-sm:grid-cols-1">
+        {rows.map((row) => (
+          <div className="min-w-0" key={row.key} title={row.title}>
+            <span className="font-semibold text-(--text-default)">{row.label}: </span>
+            <span className="break-words">{row.value}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

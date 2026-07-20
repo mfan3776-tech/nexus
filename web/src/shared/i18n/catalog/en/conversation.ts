@@ -167,6 +167,7 @@ export const enConversationMessages = {
   "room.workflow_no_nodes": "No nodes yet",
   "room.workflow_node_attempts": "{completed}/{total} nodes, {failed} failed, {running} running",
   "room.workflow_run_detail": "Run detail",
+  "room.workflow_state": "State",
   "room.workflow_artifacts": "Artifacts",
   "room.workflow_event_timeline": "Event timeline",
   "room.workflow_attempt_number": "Attempt {attempt}",
