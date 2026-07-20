@@ -1439,6 +1439,10 @@ function workflow_event_details(event: WorkflowEvent): string[] {
       logs.length,
     ));
   }
+  const state_keys = workflow_event_state_keys(payload.state);
+  if (state_keys.length > 0) {
+    details.push(workflow_event_list_detail("State", state_keys, state_keys.length));
+  }
   const value = workflow_event_value_label(payload.value);
   if (value) {
     details.push(`Value ${value}`);
@@ -1451,6 +1455,19 @@ function workflow_event_records(value: unknown): Record<string, unknown>[] {
     ? value.filter((item): item is Record<string, unknown> =>
       Boolean(item && typeof item === "object" && !Array.isArray(item)),
     )
+    : [];
+}
+
+function workflow_event_record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function workflow_event_state_keys(value: unknown): string[] {
+  const record = workflow_event_record(value);
+  return record
+    ? Object.keys(record).map((key) => key.trim()).filter(Boolean)
     : [];
 }
 

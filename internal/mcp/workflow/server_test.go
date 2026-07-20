@@ -135,6 +135,10 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 						map[string]any{"name": "Discovery", "data": map[string]any{"type": "phase"}},
 						map[string]any{"name": "Verify", "data": map[string]any{"type": "phase"}},
 					},
+					"state": map[string]any{
+						"objective": "verify release claim",
+						"cursor":    map[string]any{"phase": "Verify", "step": float64(2)},
+					},
 				},
 			},
 		},
@@ -823,6 +827,13 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	getRun := getPayload["run"].(map[string]any)
 	if getRun["latest_phase"] != "Verify" {
 		t.Fatalf("run detail latest_phase 未从 phase checkpoint 输出: %+v", getRun)
+	}
+	state := getRun["state"].(map[string]any)
+	cursor := state["cursor"].(map[string]any)
+	if state["objective"] != "verify release claim" ||
+		cursor["phase"] != "Verify" ||
+		cursor["step"] != float64(2) {
+		t.Fatalf("run detail state 未输出: %+v", getRun["state"])
 	}
 	detailProgress := getRun["progress"].(map[string]any)
 	if detailProgress["node_count"] != float64(2) ||

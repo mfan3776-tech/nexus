@@ -29,6 +29,7 @@ type workflowScriptExecutor func(context.Context, protocol.WorkflowDefinition, p
 type workflowScriptResult struct {
 	Value         any                          `json:"value,omitempty"`
 	Pending       bool                         `json:"pending,omitempty"`
+	State         map[string]any               `json:"state,omitempty"`
 	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
 	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
 	Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints,omitempty"`
@@ -97,6 +98,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		"run":                     run,
 		"node_runs":               run.NodeRuns,
 		"completed_agent_results": workflowCompletedAgentResultsForScript(run),
+		"state":                   workflowScriptState(run),
 		"budget":                  workflowScriptBudget(run.Input),
 		"timeout_ms":              workflowScriptSandboxMillis,
 	}
@@ -122,6 +124,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		Error         string                       `json:"error"`
 		Value         any                          `json:"value"`
 		Pending       bool                         `json:"pending"`
+		State         map[string]any               `json:"state"`
 		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
 		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
 		Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints"`
@@ -148,12 +151,30 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 	return workflowScriptResult{
 		Value:         response.Value,
 		Pending:       response.Pending,
+		State:         normalizeWorkflowScriptState(response.State),
 		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
 		Checkpoints:   response.Checkpoints,
 		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
 		Logs:          response.Logs,
 	}, nil
+}
+
+func workflowScriptState(run protocol.WorkflowRun) map[string]any {
+	var state map[string]any
+	for _, event := range run.Events {
+		switch event.EventType {
+		case "script_yielded", "script_completed":
+		default:
+			continue
+		}
+		next, ok := workflowMap(event.Payload["state"])
+		if !ok || len(next) == 0 {
+			continue
+		}
+		state = normalizeWorkflowScriptState(next)
+	}
+	return state
 }
 
 func workflowScriptArgs(input map[string]any) any {
@@ -299,6 +320,27 @@ func normalizeWorkflowScriptStructuredMetadata(input map[string]any) map[string]
 		return nil
 	}
 	return metadata
+}
+
+func normalizeWorkflowScriptState(input map[string]any) map[string]any {
+	if len(input) == 0 {
+		return nil
+	}
+	state := make(map[string]any, len(input))
+	for key, value := range input {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		normalized, ok := normalizeWorkflowScriptMetadataValue(value)
+		if ok {
+			state[key] = normalized
+		}
+	}
+	if len(state) == 0 {
+		return nil
+	}
+	return state
 }
 
 func normalizeWorkflowScriptMetadataValue(value any) (any, bool) {

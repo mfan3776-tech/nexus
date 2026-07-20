@@ -647,6 +647,74 @@ func TestWorkflowScriptAgentTargetOptionsDispatchRoomMembers(t *testing.T) {
 	}
 }
 
+func TestWorkflowScriptStatePersistsInYieldEvents(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 20, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "state-yield-flow",
+		Title:       "State yield flow",
+		Script: `state("objective", input.prompt);
+state("cursor", { phase: "Discovery", step: 1 });
+return await agent("inspect " + state("objective"), {
+  key: "inspect",
+  label: "inspect",
+  metadata: { node_key: "inspect" },
+});`,
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "inspect", Title: "Inspect", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Input: map[string]any{
+			"prompt": "stateful recovery",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	event, ok := workflowRunEventByType(run.Events, "script_yielded")
+	if !ok {
+		t.Fatalf("script_yielded event missing: %+v", run.Events)
+	}
+	state, ok := workflowMap(event.Payload["state"])
+	cursor, _ := workflowMap(state["cursor"])
+	if !ok ||
+		workflowString(state["objective"]) != "stateful recovery" ||
+		workflowString(cursor["phase"]) != "Discovery" ||
+		workflowScriptBudgetInt(cursor["step"]) != 1 {
+		t.Fatalf("yielded state = %+v", event.Payload["state"])
+	}
+}
+
 func TestWorkflowAgentTypeMissingRoomMemberFailsNodeDispatch(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -3813,6 +3881,98 @@ return { status: "succeeded", summary: work.map(item => item.summary).join("|") 
 		result.AgentCalls[0].Key != "agent:review" ||
 		result.AgentCalls[1].Key != "agent:review#2" {
 		t.Fatalf("duplicate explicit agent keys = %+v", result.AgentCalls)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeRestoresWorkflowState(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-state",
+		Name:       "state-flow",
+		Title:      "State flow",
+		Script: `let discovery = state("discovery_summary");
+if (!discovery) {
+  const first = await agent("discover " + input.topic, { key: "discover", label: "discover" });
+  discovery = first.summary;
+  state({
+    discovery_summary: discovery,
+    original_topic: input.topic,
+  });
+}
+const verify = await agent("verify " + discovery + " for " + input.topic, { key: "verify", label: "verify" });
+return {
+  status: "succeeded",
+  summary: state("discovery_summary") + "|" + verify.summary,
+  original_topic: state("original_topic"),
+};`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-state",
+		Input: map[string]any{
+			"topic": "initial",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 || result.AgentCalls[0].Key != "agent:discover" || len(result.State) != 0 {
+		t.Fatalf("initial state result = %+v", result)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-discover",
+			NodeKey:   "discover",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": "agent:discover"},
+			Output:    map[string]any{"patch": map[string]any{"summary": "facts"}},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending ||
+		len(result.AgentCalls) != 1 ||
+		result.AgentCalls[0].Key != "agent:verify" ||
+		workflowString(result.State["discovery_summary"]) != "facts" ||
+		workflowString(result.State["original_topic"]) != "initial" {
+		t.Fatalf("yielded state result = %+v", result)
+	}
+
+	run.Input["topic"] = "changed"
+	run.Events = []protocol.WorkflowEvent{
+		{
+			EventType: "script_yielded",
+			Payload: map[string]any{
+				"state": result.State,
+			},
+		},
+	}
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID: "nr-verify",
+			NodeKey:   "verify",
+			Status:    protocol.WorkflowNodeRunStatusSucceeded,
+			Input:     map[string]any{"call_key": "agent:verify"},
+			Output:    map[string]any{"patch": map[string]any{"summary": "checked"}},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending ||
+		len(result.AgentCalls) != 0 ||
+		!ok ||
+		value["summary"] != "facts|checked" ||
+		value["original_topic"] != "initial" {
+		t.Fatalf("restored state result = %+v", result)
 	}
 }
 

@@ -114,6 +114,14 @@ function normalize_budget(value) {
   return { total, used, remaining };
 }
 
+function normalize_state(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const normalized = safe_json(value);
+  return normalized && typeof normalized === "object" && !Array.isArray(normalized) ? normalized : {};
+}
+
 function positive_number(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
@@ -287,6 +295,7 @@ async function main() {
   const logs = [];
   const completed_agent_results = request.completed_agent_results || {};
   const workflow_budget = normalize_budget(request.budget);
+  const workflow_state = normalize_state(request.state);
 
   const console_api = {};
   for (const level of ["log", "info", "warn", "error"]) {
@@ -510,6 +519,32 @@ async function main() {
     });
   }
 
+  function state(key, value) {
+    if (arguments.length === 0) {
+      return safe_json(workflow_state);
+    }
+    if (key && typeof key === "object" && !Array.isArray(key)) {
+      const next = normalize_state(key);
+      for (const [name, item] of Object.entries(next)) {
+        workflow_state[name] = item;
+      }
+      return safe_json(workflow_state);
+    }
+    const name = String(key ?? "").trim();
+    if (!name) {
+      return undefined;
+    }
+    if (arguments.length === 1) {
+      return safe_json(workflow_state[name]);
+    }
+    if (value === undefined) {
+      delete workflow_state[name];
+      return undefined;
+    }
+    workflow_state[name] = safe_json(value);
+    return safe_json(workflow_state[name]);
+  }
+
   const context = {
     input: request.input || {},
     args: request.args ?? "",
@@ -525,6 +560,7 @@ async function main() {
     artifact,
     log,
     phase,
+    state,
     budget: {
       total: workflow_budget.total,
       used: workflow_budget.used,
@@ -568,6 +604,7 @@ async function main() {
       checkpoints: safe_json(checkpoints),
       artifacts: safe_json(artifacts),
       logs: safe_json(logs),
+      state: safe_json(workflow_state),
     }),
   );
 }

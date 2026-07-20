@@ -629,6 +629,9 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["node_runs"] = workflowNodeRunOutputs(run.NodeRuns)
 	item["events"] = workflowEventOutputs(run.Events)
 	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
+	if state := workflowRunStateOutput(*run); len(state) > 0 {
+		item["state"] = state
+	}
 	return item
 }
 
@@ -826,6 +829,44 @@ func workflowEventOutputs(items []protocol.WorkflowEvent) []map[string]any {
 			"payload":    item.Payload,
 			"created_at": item.CreatedAt,
 		})
+	}
+	return result
+}
+
+func workflowRunStateOutput(run protocol.WorkflowRun) map[string]any {
+	var state map[string]any
+	for _, event := range run.Events {
+		payloadState, ok := workflowPayloadMap(event.Payload["state"])
+		if !ok || len(payloadState) == 0 {
+			continue
+		}
+		state = cloneWorkflowPayloadMap(payloadState)
+	}
+	return state
+}
+
+func workflowPayloadMap(value any) (map[string]any, bool) {
+	source, ok := value.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	return source, true
+}
+
+func cloneWorkflowPayloadMap(source map[string]any) map[string]any {
+	if len(source) == 0 {
+		return nil
+	}
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		result[key] = value
+	}
+	if len(result) == 0 {
+		return nil
 	}
 	return result
 }

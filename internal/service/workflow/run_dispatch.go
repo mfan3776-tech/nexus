@@ -678,22 +678,26 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 	}
 	runStatus, summary, errorMessage := workflowRunStatusFromScriptValue(result.Value)
 	phases := workflowScriptPhaseNames(result.Checkpoints)
+	payload := map[string]any{
+		"value":            result.Value,
+		"checkpoint_count": len(result.Checkpoints),
+		"checkpoints":      result.Checkpoints,
+		"phase_count":      len(phases),
+		"phases":           phases,
+		"artifact_count":   len(artifacts),
+		"artifacts":        workflowArtifactSummaries(artifacts),
+		"log_count":        len(result.Logs),
+		"logs":             result.Logs,
+	}
+	if len(result.State) > 0 {
+		payload["state"] = cloneMap(result.State)
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "script_completed",
 		Message:   "Workflow JS script completed.",
-		Payload: map[string]any{
-			"value":            result.Value,
-			"checkpoint_count": len(result.Checkpoints),
-			"checkpoints":      result.Checkpoints,
-			"phase_count":      len(phases),
-			"phases":           phases,
-			"artifact_count":   len(artifacts),
-			"artifacts":        workflowArtifactSummaries(artifacts),
-			"log_count":        len(result.Logs),
-			"logs":             result.Logs,
-		},
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, runStatus, summary, errorMessage, &now, &now, event)
@@ -713,25 +717,29 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		return nil, err
 	}
 	phases := workflowScriptPhaseNames(result.Checkpoints)
+	payload := map[string]any{
+		"workflow_id":      definition.WorkflowID,
+		"pending":          result.Pending,
+		"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
+		"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
+		"checkpoint_count": len(result.Checkpoints),
+		"checkpoints":      result.Checkpoints,
+		"phase_count":      len(phases),
+		"phases":           phases,
+		"artifact_count":   len(artifacts),
+		"artifacts":        workflowArtifactSummaries(artifacts),
+		"log_count":        len(result.Logs),
+		"logs":             result.Logs,
+	}
+	if len(result.State) > 0 {
+		payload["state"] = cloneMap(result.State)
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "script_yielded",
 		Message:   "Workflow JS script yielded pending calls.",
-		Payload: map[string]any{
-			"workflow_id":      definition.WorkflowID,
-			"pending":          result.Pending,
-			"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
-			"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
-			"checkpoint_count": len(result.Checkpoints),
-			"checkpoints":      result.Checkpoints,
-			"phase_count":      len(phases),
-			"phases":           phases,
-			"artifact_count":   len(artifacts),
-			"artifacts":        workflowArtifactSummaries(artifacts),
-			"log_count":        len(result.Logs),
-			"logs":             result.Logs,
-		},
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, run.Summary, "", &now, nil, event)
