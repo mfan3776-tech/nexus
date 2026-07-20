@@ -41,9 +41,21 @@ function workflowMetadata(label, task = {}) {
     goal_task_id: runContext.goal_task_id,
     node_key: label,
     node_run_id: nodeRun.node_run_id ?? nodeRun.id,
-    target_agent_id: task.targetAgentId ?? task.target_agent_id,
-    target_agent_ids: task.targetAgentIds ?? task.target_agent_ids,
-    target_agent_name: task.targetAgentName ?? task.target_agent_name,
+  };
+}
+
+function workflowTargetOptions(task = {}) {
+  return {
+    targetAgentId: task.targetAgentId ?? task.target_agent_id,
+    targetAgentIds: task.targetAgentIds ?? task.target_agent_ids,
+    targetAgentName: task.targetAgentName ?? task.target_agent_name,
+    agentType: task.agentType ?? task.agent_type,
+    taskType: task.taskType ?? task.task_type,
+    name: task.name ?? task.label,
+    description: task.description,
+    model: task.model,
+    teamName: task.teamName ?? task.team_name,
+    outputFile: task.outputFile ?? task.output_file,
   };
 }
 
@@ -70,10 +82,10 @@ const tasks = discovery.tasks ?? [
 phase("Parallel work");
 const work = await pipeline(tasks, task =>
   agent(task.prompt ?? String(task), {
+    ...workflowTargetOptions(task),
     label: task.label ?? "workflow-node",
     phase: "Parallel work",
     checkpoint: "node:" + (task.label ?? "workflow-node"),
-    agentType: task.agentType ?? task.agent_type,
     metadata: workflowMetadata(task.label ?? "workflow-node", task),
     retry: { maxAttempts: meta.maxRetries },
   }),

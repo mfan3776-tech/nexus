@@ -542,6 +542,108 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 	}
 }
 
+func TestWorkflowScriptAgentTargetOptionsDispatchRoomMembers(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 10, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-script-target-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-worker"},
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-reviewer"},
+			},
+			MemberAgents: []protocol.Agent{
+				{AgentID: "agent-host", Name: "host"},
+				{AgentID: "agent-worker", Name: "Legacy Analyst"},
+				{AgentID: "agent-reviewer", Name: "Evidence Reviewer"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "script-target-flow",
+		Title:       "Script target flow",
+		Script: `return await agent("audit legacy subsystem", {
+  label: "audit",
+  phase: "Discovery",
+  targetAgentIds: ["agent-worker", "agent-reviewer"],
+  taskType: "workflow_node",
+  name: "Legacy audit",
+  description: "Audit the legacy subsystem",
+  model: "sonnet",
+  teamName: "modernization",
+  outputFile: "audit.md",
+})`,
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "audit", Title: "Audit", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	request := room.requests[0]
+	if len(request.TargetAgentIDs) != 2 ||
+		request.TargetAgentIDs[0] != "agent-worker" ||
+		request.TargetAgentIDs[1] != "agent-reviewer" {
+		t.Fatalf("target agent ids = %+v", request.TargetAgentIDs)
+	}
+	metadata := request.InputOptions.Metadata
+	expectedMetadata := map[string]string{
+		"workflow_call_label": "audit",
+		"workflow_phase":      "Discovery",
+		"target_agent_ids":    "agent-worker,agent-reviewer",
+		"task_type":           "workflow_node",
+		"name":                "Legacy audit",
+		"description":         "Audit the legacy subsystem",
+		"model":               "sonnet",
+		"team_name":           "modernization",
+		"output_file":         "audit.md",
+	}
+	for key, want := range expectedMetadata {
+		if metadata[key] != want {
+			t.Fatalf("metadata[%s] = %q, want %q; metadata=%+v", key, metadata[key], want, metadata)
+		}
+	}
+	if !strings.Contains(request.Content, `"target_agent_ids": "agent-worker,agent-reviewer"`) ||
+		!strings.Contains(request.Content, `"task_type": "workflow_node"`) {
+		t.Fatalf("content = %q", request.Content)
+	}
+	nodeMetadata, ok := workflowMap(run.NodeRuns[0].Input["metadata"])
+	if !ok ||
+		workflowString(nodeMetadata["target_agent_ids"]) != "agent-worker,agent-reviewer" ||
+		workflowString(nodeMetadata["task_type"]) != "workflow_node" {
+		t.Fatalf("node metadata = %+v", run.NodeRuns[0].Input)
+	}
+}
+
 func TestWorkflowAgentTypeMissingRoomMemberFailsNodeDispatch(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -2909,6 +3011,59 @@ return { status: "succeeded", summary };`,
 		result.Artifacts[0].NodeKey != "write" ||
 		result.Artifacts[1].URI != "file://workflow-log.md" {
 		t.Fatalf("completed artifacts = %+v", result.Artifacts)
+	}
+}
+
+func TestExecuteWorkflowScriptAgentOptionsPopulateTargetMetadata(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-js-target",
+		Name:       "js-target-flow",
+		Title:      "JS target flow",
+		Script: `return await agent("audit target", {
+  label: "audit",
+  targetAgentId: "agent-worker",
+  targetAgentName: "Legacy Analyst",
+  agentType: "legacy-analyst",
+  taskType: "workflow_node",
+  description: "Audit target subsystem",
+  name: "Target audit",
+  model: "sonnet",
+  teamName: "modernization",
+  outputFile: "audit.md",
+  metadata: { node_key: "audit" },
+})`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-js-target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.AgentCalls) != 1 {
+		t.Fatalf("agent calls = %+v", result.AgentCalls)
+	}
+	call := result.AgentCalls[0]
+	expectedMetadata := map[string]string{
+		"node_key":          "audit",
+		"target_agent_id":   "agent-worker",
+		"target_agent_name": "Legacy Analyst",
+		"agent_type":        "legacy-analyst",
+		"task_type":         "workflow_node",
+		"description":       "Audit target subsystem",
+		"name":              "Target audit",
+		"model":             "sonnet",
+		"team_name":         "modernization",
+		"output_file":       "audit.md",
+	}
+	for key, want := range expectedMetadata {
+		if call.Metadata[key] != want {
+			t.Fatalf("metadata[%s] = %q, want %q; call=%+v", key, call.Metadata[key], want, call)
+		}
+	}
+	if call.AgentType != "legacy-analyst" {
+		t.Fatalf("agent type = %q", call.AgentType)
 	}
 }
 

@@ -22,6 +22,52 @@ function normalize_metadata(value) {
   return result;
 }
 
+function first_defined(...values) {
+  for (const value of values) {
+    if (value === undefined || value === null) {
+      continue;
+    }
+    if (String(value).trim() === "") {
+      continue;
+    }
+    return value;
+  }
+  return undefined;
+}
+
+function metadata_value(value) {
+  if (Array.isArray(value)) {
+    return value
+      .map(item => String(item ?? "").trim())
+      .filter(Boolean)
+      .join(",");
+  }
+  return String(value ?? "").trim();
+}
+
+function set_metadata_option(metadata, key, value) {
+  const text = metadata_value(value);
+  if (!text || metadata[key]) {
+    return;
+  }
+  metadata[key] = text;
+}
+
+function apply_agent_option_metadata(metadata, options) {
+  set_metadata_option(metadata, "target_agent_ids", first_defined(options.targetAgentIds, options.target_agent_ids));
+  set_metadata_option(metadata, "target_agent_id", first_defined(options.targetAgentId, options.target_agent_id, options.agentId, options.agent_id));
+  set_metadata_option(metadata, "target_agent", first_defined(options.targetAgent, options.target_agent));
+  set_metadata_option(metadata, "target_agent_name", first_defined(options.targetAgentName, options.target_agent_name, options.agentName, options.agent_name));
+  set_metadata_option(metadata, "agent_type", first_defined(options.agentType, options.agent_type));
+  set_metadata_option(metadata, "task_type", first_defined(options.taskType, options.task_type));
+  set_metadata_option(metadata, "description", options.description);
+  set_metadata_option(metadata, "name", options.name);
+  set_metadata_option(metadata, "model", options.model);
+  set_metadata_option(metadata, "team_name", first_defined(options.teamName, options.team_name));
+  set_metadata_option(metadata, "output_file", first_defined(options.outputFile, options.output_file));
+  return metadata;
+}
+
 function safe_json(value) {
   try {
     const encoded = JSON.stringify(value, (_key, raw) => {
@@ -222,7 +268,7 @@ async function main() {
   }
 
   function agent(prompt, options = {}) {
-    const metadata = normalize_metadata(options.metadata);
+    const metadata = apply_agent_option_metadata(normalize_metadata(options.metadata), options);
     const label = String(options.label || metadata.node_key || options.checkpoint || "agent");
     const checkpoint = options.checkpoint === undefined ? "" : String(options.checkpoint);
     const call = {
