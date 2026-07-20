@@ -136,7 +136,7 @@ func (s *Service) dispatchWorkflowAgentCalls(
 		usedNodeRuns[selected.NodeRunID] = struct{}{}
 		targetAgentIDs, err := workflowAgentCallTargetAgentIDs(contextValue, defaultTargetAgentIDs, selected, call)
 		if err != nil {
-			return s.recordRunDispatchFailure(ctx, current, err)
+			return s.recordNodeDispatchFailure(ctx, current, selected, call, err)
 		}
 		if options.ResumeEvent != nil {
 			updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
@@ -245,6 +245,9 @@ func workflowAgentCallTargetAgentIDs(
 	if targets := workflowAgentIDsForType(contextValue, call.AgentType); len(targets) > 0 {
 		return targets, nil
 	}
+	if strings.TrimSpace(call.AgentType) != "" {
+		return nil, fmt.Errorf("workflow agent type has no matching room member: %s", strings.TrimSpace(call.AgentType))
+	}
 	return append([]string(nil), defaultTargetAgentIDs...), nil
 }
 
@@ -261,6 +264,12 @@ func workflowNodeRunTargetAgentIDs(
 		workflowString(nodeRun.Input["workflow_agent_type"]),
 	)); len(targets) > 0 {
 		return targets, nil
+	}
+	if agentType := workflowFirstNonEmpty(
+		workflowString(nodeRun.Input["agent_type"]),
+		workflowString(nodeRun.Input["workflow_agent_type"]),
+	); agentType != "" {
+		return nil, fmt.Errorf("workflow agent type has no matching room member: %s", agentType)
 	}
 	return append([]string(nil), defaultTargetAgentIDs...), nil
 }
@@ -754,6 +763,17 @@ func workflowSetNodeRunInputString(input map[string]any, key string, value strin
 }
 
 func (s *Service) recordNodeDispatchFailure(ctx context.Context, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, call workflowScriptAgentCall, cause error) (*protocol.WorkflowRun, error) {
+	nodeRun = workflowNodeRunWithAgentCallInput(nodeRun, call)
+	persistedRun, err := s.repo.UpdateNodeRunInput(ctx, run.OwnerUserID, run.RunID, nodeRun.NodeRunID, nodeRun.Input)
+	if err != nil {
+		return nil, err
+	}
+	if persistedRun != nil {
+		run = *persistedRun
+		if persistedNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+			nodeRun = persistedNodeRun
+		}
+	}
 	now := s.nowFn()
 	message := "Workflow node could not be dispatched to the Room runtime."
 	if cause != nil {

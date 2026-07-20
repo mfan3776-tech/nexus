@@ -542,6 +542,218 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 	}
 }
 
+func TestWorkflowAgentTypeMissingRoomMemberFailsNodeDispatch(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 30, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-missing-target-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+			MemberAgents: []protocol.Agent{
+				{AgentID: "agent-host", Name: "host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:       "v2:missing-agent",
+				Prompt:    "audit legacy system",
+				Label:     "audit",
+				AgentType: "code-modernization:legacy-analyst",
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "missing-target-flow",
+		Title:       "Missing target flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "audit", Title: "Audit", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "workflow agent type has no matching room member") {
+		t.Fatalf("CreateRun error = %v", err)
+	}
+	if run == nil {
+		t.Fatal("CreateRun returned nil run")
+	}
+	if len(room.requests) != 0 {
+		t.Fatalf("room requests = %d, want 0", len(room.requests))
+	}
+	storedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedRun.Status != protocol.WorkflowRunStatusFailed ||
+		len(storedRun.NodeRuns) != 1 ||
+		storedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed {
+		t.Fatalf("stored run = %+v", storedRun)
+	}
+	if workflowNodeRunCallKey(storedRun.NodeRuns[0]) != "v2:missing-agent" ||
+		workflowString(storedRun.NodeRuns[0].Input["agent_type"]) != "code-modernization:legacy-analyst" ||
+		!strings.Contains(storedRun.NodeRuns[0].Error, "legacy-analyst") {
+		t.Fatalf("failed node run = %+v", storedRun.NodeRuns[0])
+	}
+	if len(storedRun.Events) == 0 || storedRun.Events[len(storedRun.Events)-1].EventType != "node_dispatch_failed" {
+		t.Fatalf("events = %+v", storedRun.Events)
+	}
+}
+
+func TestWorkflowAgentTypeMissingOnRetryFailsRetryNodeDispatch(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 11, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-retry-target-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-worker"},
+			},
+			MemberAgents: []protocol.Agent{
+				{AgentID: "agent-host", Name: "host"},
+				{AgentID: "agent-worker", Name: "Legacy Analyst", VibeTags: []string{"legacy-analyst"}},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{
+			{
+				Key:       "v2:legacy-retry",
+				Prompt:    "audit legacy system",
+				Label:     "audit",
+				AgentType: "code-modernization:legacy-analyst",
+				Metadata: map[string]string{
+					"node_key":    "audit",
+					"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "audit"),
+				},
+			},
+		}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "retry-missing-target-flow",
+		Title:       "Retry missing target flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "audit", Title: "Audit", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 || room.requests[0].TargetAgentIDs[0] != "agent-worker" {
+		t.Fatalf("initial room request = %+v", room.requests)
+	}
+	originalRequest := room.requests[0]
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-original",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 11, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	originalRequest.EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-original",
+				"status":  "failed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 11, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+	failedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed ||
+		workflowString(failedRun.NodeRuns[0].Input["agent_type"]) != "code-modernization:legacy-analyst" {
+		t.Fatalf("failed node run = %+v", failedRun.NodeRuns[0])
+	}
+
+	room.contextValue = &protocol.ConversationContextAggregate{
+		Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+		Members: []protocol.MemberRecord{
+			{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+		},
+		MemberAgents: []protocol.Agent{
+			{AgentID: "agent-host", Name: "host"},
+		},
+	}
+	retriedRun, err := service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "worker removed",
+	})
+	if err == nil || !strings.Contains(err.Error(), "workflow agent type has no matching room member") {
+		t.Fatalf("RetryNodeRun error = %v", err)
+	}
+	if retriedRun == nil {
+		t.Fatal("RetryNodeRun returned nil run")
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after retry = %d, want 1", len(room.requests))
+	}
+	if len(retriedRun.NodeRuns) != 2 ||
+		retriedRun.NodeRuns[1].Status != protocol.WorkflowNodeRunStatusFailed ||
+		retriedRun.NodeRuns[1].Attempt != 2 ||
+		workflowString(retriedRun.NodeRuns[1].Input["agent_type"]) != "code-modernization:legacy-analyst" ||
+		!strings.Contains(retriedRun.NodeRuns[1].Error, "legacy-analyst") {
+		t.Fatalf("retried run = %+v", retriedRun.NodeRuns)
+	}
+}
+
 func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
