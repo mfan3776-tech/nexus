@@ -35,7 +35,7 @@ func (s *Service) notifyWorkflowRunChanged(ctx context.Context, action string, r
 	if s == nil || s.notifier == nil {
 		return
 	}
-	s.notifier.NotifyWorkflowChanged(ctx, protocol.WorkflowChangeEvent{
+	event := protocol.WorkflowChangeEvent{
 		Action:         strings.TrimSpace(action),
 		WorkflowID:     strings.TrimSpace(run.WorkflowID),
 		RunID:          strings.TrimSpace(run.RunID),
@@ -47,14 +47,16 @@ func (s *Service) notifyWorkflowRunChanged(ctx context.Context, action string, r
 		GoalTaskID:     strings.TrimSpace(run.GoalTaskID),
 		Status:         run.Status,
 		LatestPhase:    latestWorkflowRunPhase(run),
-	})
+	}
+	workflowApplyRunSnapshot(&event, run)
+	s.notifier.NotifyWorkflowChanged(ctx, event)
 }
 
 func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action string, run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun) {
 	if s == nil || s.notifier == nil {
 		return
 	}
-	s.notifier.NotifyWorkflowChanged(ctx, protocol.WorkflowChangeEvent{
+	event := protocol.WorkflowChangeEvent{
 		Action:         strings.TrimSpace(action),
 		WorkflowID:     strings.TrimSpace(run.WorkflowID),
 		RunID:          strings.TrimSpace(run.RunID),
@@ -69,7 +71,34 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		GoalTaskID:     strings.TrimSpace(run.GoalTaskID),
 		Status:         run.Status,
 		NodeStatus:     nodeRun.Status,
-	})
+		LatestPhase:    latestWorkflowRunPhase(run),
+	}
+	workflowApplyRunSnapshot(&event, run)
+	s.notifier.NotifyWorkflowChanged(ctx, event)
+}
+
+func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.WorkflowRun) {
+	if event == nil {
+		return
+	}
+	event.NodeCount = len(run.NodeRuns)
+	for _, nodeRun := range run.NodeRuns {
+		switch nodeRun.Status {
+		case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+			event.ActiveNodeCount++
+		case protocol.WorkflowNodeRunStatusSucceeded,
+			protocol.WorkflowNodeRunStatusFailed,
+			protocol.WorkflowNodeRunStatusSkipped,
+			protocol.WorkflowNodeRunStatusCancelled:
+			event.CompletedNodeCount++
+		}
+		if nodeRun.Status == protocol.WorkflowNodeRunStatusFailed {
+			event.FailedNodeCount++
+		}
+		if workflowNodeRunStatusRetryable(nodeRun.Status) {
+			event.RetryableNodeCount++
+		}
+	}
 }
 
 func workflowRunTrigger(run protocol.WorkflowRun) string {

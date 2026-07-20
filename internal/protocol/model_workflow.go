@@ -177,21 +177,26 @@ type WorkflowCommand struct {
 
 // WorkflowChangeEvent 表示 workflow 变更广播的轻量 payload。
 type WorkflowChangeEvent struct {
-	Action         string                `json:"action"`
-	WorkflowID     string                `json:"workflow_id,omitempty"`
-	RunID          string                `json:"run_id,omitempty"`
-	Trigger        string                `json:"trigger,omitempty"`
-	CommandName    string                `json:"command_name,omitempty"`
-	NodeRunID      string                `json:"node_run_id,omitempty"`
-	NodeKey        string                `json:"node_key,omitempty"`
-	Attempt        int                   `json:"attempt,omitempty"`
-	RoomID         string                `json:"room_id,omitempty"`
-	ConversationID string                `json:"conversation_id,omitempty"`
-	GoalID         string                `json:"goal_id,omitempty"`
-	GoalTaskID     string                `json:"goal_task_id,omitempty"`
-	Status         WorkflowRunStatus     `json:"status,omitempty"`
-	NodeStatus     WorkflowNodeRunStatus `json:"node_status,omitempty"`
-	LatestPhase    string                `json:"latest_phase,omitempty"`
+	Action             string                `json:"action"`
+	WorkflowID         string                `json:"workflow_id,omitempty"`
+	RunID              string                `json:"run_id,omitempty"`
+	Trigger            string                `json:"trigger,omitempty"`
+	CommandName        string                `json:"command_name,omitempty"`
+	NodeRunID          string                `json:"node_run_id,omitempty"`
+	NodeKey            string                `json:"node_key,omitempty"`
+	Attempt            int                   `json:"attempt,omitempty"`
+	RoomID             string                `json:"room_id,omitempty"`
+	ConversationID     string                `json:"conversation_id,omitempty"`
+	GoalID             string                `json:"goal_id,omitempty"`
+	GoalTaskID         string                `json:"goal_task_id,omitempty"`
+	Status             WorkflowRunStatus     `json:"status,omitempty"`
+	NodeStatus         WorkflowNodeRunStatus `json:"node_status,omitempty"`
+	LatestPhase        string                `json:"latest_phase,omitempty"`
+	NodeCount          int                   `json:"node_count,omitempty"`
+	ActiveNodeCount    int                   `json:"active_node_count,omitempty"`
+	CompletedNodeCount int                   `json:"completed_node_count,omitempty"`
+	FailedNodeCount    int                   `json:"failed_node_count,omitempty"`
+	RetryableNodeCount int                   `json:"retryable_node_count,omitempty"`
 }
 
 // CreateWorkflowDefinitionRequest 表示创建 workflow 定义的请求。

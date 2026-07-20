@@ -79,7 +79,9 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
 
 function activityLabel(activity: GoalWorkflowActivity): string {
   if (activity.needsAttention) {
-    return activity.failedNodeCount > 0 ? "Workflow 需要重试" : "Workflow 需要处理";
+    return activity.retryableNodeCount > 0 || activity.failedNodeCount > 0
+      ? "Workflow 需要重试"
+      : "Workflow 需要处理";
   }
   return EVENT_LABELS[activity.action] ?? "Workflow 更新";
 }

@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show Workflow resume, pause, cancel, retry, and target-agent event context in the Room Workflow timeline.
 - Show Workflow resume, pause, cancel, and retry actions explicitly in the Goal workflow activity rail.
 - Group Goal workflow activity by Workflow run so the Goal panel shows per-run phase, node progress, and retry attention instead of only the last few raw workflow events.
+- Included Workflow run node progress and retryable-node counts in workflow change events so Goal workflow activity can render current run snapshots instead of inferring progress from sparse event history.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Exposed current Goal token-budget snapshots to Workflow scripts through `budget.total`, `budget.used`, and `budget.remaining()`.

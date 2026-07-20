@@ -145,6 +145,11 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
       node_status: "failed",
       attempt: 2,
       latest_phase: "Verification",
+      node_count: 4,
+      active_node_count: 1,
+      completed_node_count: 3,
+      failed_node_count: 1,
+      retryable_node_count: 1,
     }),
     event("e4", "2026-07-04T12:03:00Z", {
       action: "script_completed",
@@ -159,9 +164,11 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[0].runId, "run-b", "最新 run 应排在前面");
   assert.equal(activities[1].runId, "run-a");
   assert.equal(activities[1].eventCount, 3);
-  assert.equal(activities[1].nodeCount, 2);
-  assert.equal(activities[1].completedNodeCount, 2);
+  assert.equal(activities[1].nodeCount, 4);
+  assert.equal(activities[1].activeNodeCount, 1);
+  assert.equal(activities[1].completedNodeCount, 3);
   assert.equal(activities[1].failedNodeCount, 1);
+  assert.equal(activities[1].retryableNodeCount, 1);
   assert.equal(activities[1].needsAttention, true);
   assert.equal(activities[1].latestNodeKey, "verify");
   assert.equal(activities[1].latestAttempt, 2);

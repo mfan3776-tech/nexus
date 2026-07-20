@@ -21,6 +21,7 @@ export interface GoalWorkflowActivity {
   activeNodeCount: number;
   completedNodeCount: number;
   failedNodeCount: number;
+  retryableNodeCount: number;
   eventCount: number;
   needsAttention: boolean;
   updatedAt: string;
@@ -37,6 +38,11 @@ interface MutableWorkflowActivity {
   status: WorkflowRunStatus | "";
   updatedAt: string;
   workflowId: string;
+  nodeCount: number | null;
+  activeNodeCount: number | null;
+  completedNodeCount: number | null;
+  failedNodeCount: number | null;
+  retryableNodeCount: number | null;
   nodes: Map<string, WorkflowActivityNodeState>;
 }
 
@@ -80,7 +86,12 @@ function createActivityGroup(
     latestAttempt: null,
     latestNodeKey: "",
     latestPhase: "",
+    activeNodeCount: null,
+    completedNodeCount: null,
+    failedNodeCount: null,
+    nodeCount: null,
     nodes: new Map(),
+    retryableNodeCount: null,
     runId,
     status: "",
     updatedAt: event.created_at,
@@ -97,6 +108,11 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.commandName = payloadString(event, "command_name") || activity.commandName;
   activity.latestPhase = payloadString(event, "latest_phase") || activity.latestPhase;
   activity.status = payloadWorkflowRunStatus(event) || activity.status;
+  activity.nodeCount = payloadNumber(event, "node_count") ?? activity.nodeCount;
+  activity.activeNodeCount = payloadNumber(event, "active_node_count") ?? activity.activeNodeCount;
+  activity.completedNodeCount = payloadNumber(event, "completed_node_count") ?? activity.completedNodeCount;
+  activity.failedNodeCount = payloadNumber(event, "failed_node_count") ?? activity.failedNodeCount;
+  activity.retryableNodeCount = payloadNumber(event, "retryable_node_count") ?? activity.retryableNodeCount;
   const nodeKey = payloadString(event, "node_key") || payloadString(event, "node_run_id");
   if (nodeKey) {
     activity.latestNodeKey = nodeKey;
@@ -113,9 +129,14 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
 
 function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkflowActivity {
   const nodes = [...activity.nodes.values()];
-  const failedNodeCount = nodes.filter((node) => isFailedNodeStatus(node.status)).length;
-  const activeNodeCount = nodes.filter((node) => isActiveNodeStatus(node.status)).length;
-  const completedNodeCount = nodes.filter((node) => isTerminalNodeStatus(node.status)).length;
+  const inferredFailedNodeCount = nodes.filter((node) => isFailedNodeStatus(node.status)).length;
+  const inferredActiveNodeCount = nodes.filter((node) => isActiveNodeStatus(node.status)).length;
+  const inferredCompletedNodeCount = nodes.filter((node) => isTerminalNodeStatus(node.status)).length;
+  const activeNodeCount = activity.activeNodeCount ?? inferredActiveNodeCount;
+  const completedNodeCount = activity.completedNodeCount ?? inferredCompletedNodeCount;
+  const failedNodeCount = activity.failedNodeCount ?? inferredFailedNodeCount;
+  const nodeCount = activity.nodeCount ?? nodes.length;
+  const retryableNodeCount = activity.retryableNodeCount ?? inferredFailedNodeCount;
   return {
     action: activity.action,
     activeNodeCount,
@@ -127,8 +148,9 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     latestAttempt: activity.latestAttempt,
     latestNodeKey: activity.latestNodeKey,
     latestPhase: activity.latestPhase,
-    needsAttention: failedNodeCount > 0 || activity.status === "failed" || activity.action.includes("failed"),
-    nodeCount: nodes.length,
+    needsAttention: retryableNodeCount > 0 || failedNodeCount > 0 || activity.status === "failed" || activity.action.includes("failed"),
+    nodeCount,
+    retryableNodeCount,
     runId: activity.runId,
     status: activity.status,
     updatedAt: activity.updatedAt,

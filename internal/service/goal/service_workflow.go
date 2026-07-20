@@ -67,5 +67,12 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if latestPhase := strings.TrimSpace(event.LatestPhase); latestPhase != "" {
 		payload["latest_phase"] = latestPhase
 	}
+	if event.NodeCount > 0 {
+		payload["node_count"] = event.NodeCount
+		payload["active_node_count"] = event.ActiveNodeCount
+		payload["completed_node_count"] = event.CompletedNodeCount
+		payload["failed_node_count"] = event.FailedNodeCount
+		payload["retryable_node_count"] = event.RetryableNodeCount
+	}
 	return payload
 }
