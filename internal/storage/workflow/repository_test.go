@@ -178,6 +178,18 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	if _, err := repository.CreateRun(ctx, otherGoalRun, otherGoalEvent, nil); err != nil {
 		t.Fatal(err)
 	}
+	unboundRun := run
+	unboundRun.RunID = "run-3"
+	unboundRun.GoalID = ""
+	unboundRun.CreatedAt = now.Add(3 * time.Minute)
+	unboundRun.UpdatedAt = unboundRun.CreatedAt
+	unboundEvent := event
+	unboundEvent.EventID = "event-unbound"
+	unboundEvent.RunID = unboundRun.RunID
+	unboundEvent.CreatedAt = unboundRun.CreatedAt
+	if _, err := repository.CreateRun(ctx, unboundRun, unboundEvent, nil); err != nil {
+		t.Fatal(err)
+	}
 	goalRuns, err := repository.ListRuns(ctx, RunFilter{
 		OwnerUserID:    "owner-1",
 		RoomID:         "room-1",
@@ -189,6 +201,18 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	}
 	if len(goalRuns) != 1 || goalRuns[0].RunID != "run-1" || goalRuns[0].GoalID != "goal-1" {
 		t.Fatalf("goal filtered runs = %+v", goalRuns)
+	}
+	unboundRuns, err := repository.ListRuns(ctx, RunFilter{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalIDEmpty:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unboundRuns) != 1 || unboundRuns[0].RunID != "run-3" || unboundRuns[0].GoalID != "" {
+		t.Fatalf("unbound filtered runs = %+v", unboundRuns)
 	}
 }
 

@@ -20,6 +20,7 @@ export type WorkflowNodeRunStatus =
   | "skipped"
   | "cancelled";
 export type WorkflowExecutorType = "agent" | "workflow" | "human" | "tool" | "room";
+export type WorkflowRunGoalScope = "current_goal" | "goal" | "room" | "unbound";
 
 export interface WorkflowNode {
   node_id: string;
@@ -204,6 +205,8 @@ export interface ResumeWorkflowRunsInput {
   workflow_id?: string | null;
   room_id?: string | null;
   conversation_id?: string | null;
+  goal_id?: string | null;
+  goal_scope?: WorkflowRunGoalScope;
   limit?: number;
   reason?: string;
 }

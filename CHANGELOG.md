@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced related child Workflow run summaries in model-visible parent run details so Room agents can inspect child phase, progress, and recovery state from the parent Workflow context.
 - Returned full model-visible Workflow run details from `start_workflow` so agents can see phase, progress, node attempts, and recovery guidance immediately after launch.
 - Scoped model-visible Workflow run listings to the current Goal by default while allowing `goal_scope=room` for full Room run recovery.
+- Scoped Room Workflow surface recovery scans and run listings to the current Goal, falling back to unbound Room runs when no Goal is active.
 - Show latest-attempt Workflow progress in the Room Workflow surface while preserving full node-attempt history in run details.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.

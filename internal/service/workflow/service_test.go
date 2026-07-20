@@ -2488,6 +2488,149 @@ func TestResumeActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	}
 }
 
+func TestResumeActiveRunsUsesGoalScope(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 13, 30, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("scope:first", "scope:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-scope",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "goal-scoped-resume-flow",
+		Title:       "Goal scoped resume flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "discover", Title: "Discover", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createReadyRun := func(goalID string, summary string) *protocol.WorkflowRun {
+		t.Helper()
+		run, createErr := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+			OwnerUserID:    "owner-scope",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         goalID,
+		})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		if len(run.NodeRuns) != 1 {
+			t.Fatalf("initial node runs for %s = %+v", summary, run.NodeRuns)
+		}
+		finishedAt := service.nowFn()
+		if _, updateErr := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+			RunID:      run.RunID,
+			TaskID:     "task-" + summary,
+			SessionKey: run.SessionKey,
+			Status:     protocol.WorkflowNodeRunStatusSucceeded,
+			Output: map[string]any{
+				"workflow_call_key": "scope:first",
+				"patch":             map[string]any{"summary": summary},
+			},
+			StartedAt:          &finishedAt,
+			FinishedAt:         &finishedAt,
+			PreferredNodeRunID: run.NodeRuns[0].NodeRunID,
+			Event: protocol.WorkflowEvent{
+				EventID:   service.idFactory("wfe"),
+				RunID:     run.RunID,
+				NodeID:    run.NodeRuns[0].NodeID,
+				EventType: "node_task_succeeded",
+				Message:   "Workflow node task succeeded before scoped recovery.",
+				CreatedAt: finishedAt,
+			},
+		}); updateErr != nil {
+			t.Fatal(updateErr)
+		}
+		return run
+	}
+	goalRun := createReadyRun("goal-1", "goal-1 facts")
+	otherGoalRun := createReadyRun("goal-2", "goal-2 facts")
+	unboundRun := createReadyRun("", "room facts")
+	if len(room.requests) != 3 {
+		t.Fatalf("initial dispatch requests = %d, want 3", len(room.requests))
+	}
+
+	resumed, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-scope",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
+		GoalScope:      protocol.WorkflowRunGoalScopeCurrentGoal,
+		Limit:          30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 4 {
+		t.Fatalf("current-goal resume requests = %d, want 4", len(room.requests))
+	}
+	if !strings.Contains(room.requests[3].Content, "write goal-1 facts") ||
+		room.requests[3].InputOptions.Metadata["workflow_call_key"] != "scope:second" {
+		t.Fatalf("current-goal resume request = %+v\n%s", room.requests[3].InputOptions.Metadata, room.requests[3].Content)
+	}
+	if !workflowRunListContainsNodeRunCount(resumed.Items, goalRun.RunID, 2) {
+		t.Fatalf("current-goal resumed runs = %+v", resumed.Items)
+	}
+	otherAfterCurrentGoal, err := service.GetRun(ctx, "owner-scope", otherGoalRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unboundAfterCurrentGoal, err := service.GetRun(ctx, "owner-scope", unboundRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherAfterCurrentGoal.NodeRuns) != 1 || len(unboundAfterCurrentGoal.NodeRuns) != 1 {
+		t.Fatalf("non-current runs changed: other=%+v unbound=%+v", otherAfterCurrentGoal.NodeRuns, unboundAfterCurrentGoal.NodeRuns)
+	}
+
+	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-scope",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalScope:      protocol.WorkflowRunGoalScopeUnbound,
+		Limit:          30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 5 {
+		t.Fatalf("unbound resume requests = %d, want 5", len(room.requests))
+	}
+	if !strings.Contains(room.requests[4].Content, "write room facts") {
+		t.Fatalf("unbound resume request = %+v\n%s", room.requests[4].InputOptions.Metadata, room.requests[4].Content)
+	}
+	otherAfterUnbound, err := service.GetRun(ctx, "owner-scope", otherGoalRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherAfterUnbound.NodeRuns) != 1 {
+		t.Fatalf("other goal run changed after unbound resume: %+v", otherAfterUnbound.NodeRuns)
+	}
+	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
+		OwnerUserID:    "owner-scope",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalScope:      protocol.WorkflowRunGoalScopeCurrentGoal,
+		Limit:          30,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("missing current-goal id error = %v", err)
+	}
+}
+
 func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

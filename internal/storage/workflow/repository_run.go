@@ -243,6 +243,8 @@ func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol
 		where += " AND goal_id = " + r.bind(nextBind)
 		args = append(args, goalID)
 		nextBind++
+	} else if filter.GoalIDEmpty {
+		where += " AND COALESCE(goal_id, '') = ''"
 	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {

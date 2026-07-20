@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 
+import { getCurrentGoalApi } from "@/lib/api/conversation/goal-api";
 import {
   WORKFLOW_MUTATED_EVENT,
   cancelWorkflowRunApi,
@@ -64,12 +65,21 @@ import type {
   WorkflowArtifact,
   WorkflowNode,
   WorkflowNodeRun,
+  WorkflowRunGoalScope,
   WorkflowRun,
   WorkflowRunStatus,
 } from "@/types/conversation/workflow";
 import type { EventMessage } from "@/types/generated/protocol";
 
 const WORKFLOW_ACTIVE_REFRESH_INTERVAL_MS = 3000;
+const WORKFLOW_GOAL_EVENT_TYPES = new Set<string>([
+  "goal_created",
+  "goal_updated",
+  "goal_status_changed",
+  "goal_progress",
+  "goal_continuation",
+  "goal_cleared",
+]);
 
 interface RoomWorkflowSurfaceProps {
   roomId: string | null;
@@ -98,6 +108,10 @@ export function RoomWorkflowSurface({
   const [error_message, set_error_message] = useState<string | null>(null);
   const resume_scan_key_ref = useRef<string | null>(null);
   const ws_url = getAgentWsUrl();
+  const room_session_key = useMemo(
+    () => (conversationId ? buildRoomSharedSessionKey(conversationId) : null),
+    [conversationId],
+  );
 
   const selected_definition = useMemo(() => {
     if (selected_workflow_id) {
@@ -125,11 +139,21 @@ export function RoomWorkflowSurface({
     }
     let resume_error: unknown = null;
     try {
-      if (options?.resumeActive && roomId && conversationId) {
+      const goal_scope = await workflow_run_goal_scope(room_session_key);
+      const resume_scan_key = workflow_resume_scan_key(roomId, conversationId, goal_scope);
+      if (
+        options?.resumeActive &&
+        roomId &&
+        conversationId &&
+        resume_scan_key_ref.current !== resume_scan_key
+      ) {
+        resume_scan_key_ref.current = resume_scan_key;
         try {
           await resumeActiveWorkflowRunsApi({
             room_id: roomId,
             conversation_id: conversationId,
+            goal_id: goal_scope.goal_id,
+            goal_scope: goal_scope.goal_scope,
             limit: 30,
             reason: "Room workflow surface recovery scan.",
           });
@@ -139,7 +163,13 @@ export function RoomWorkflowSurface({
       }
       const [definition_list, run_list, command_list] = await Promise.all([
         listWorkflowsApi({ room_id: roomId }),
-        listWorkflowRunsApi({ room_id: roomId, conversation_id: conversationId, limit: 30 }),
+        listWorkflowRunsApi({
+          room_id: roomId,
+          conversation_id: conversationId,
+          goal_id: goal_scope.goal_id,
+          goal_scope: goal_scope.goal_scope,
+          limit: 30,
+        }),
         listWorkflowCommandsApi({ room_id: roomId }),
       ]);
       set_definitions(definition_list.items);
@@ -163,21 +193,28 @@ export function RoomWorkflowSurface({
         set_is_loading(false);
       }
     }
-  }, [conversationId, roomId, t]);
+  }, [conversationId, roomId, room_session_key, t]);
 
   const handle_realtime_message = useCallback((raw_message: unknown) => {
     const event = raw_message as EventMessage;
-    if (event.event_type !== "workflow_changed") {
+    if (event.event_type === "workflow_changed") {
+      if (!workflow_event_matches_room(event, roomId, conversationId)) {
+        return;
+      }
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      void reload({ silent: true });
       return;
     }
-    if (!workflow_event_matches_room(event, roomId, conversationId)) {
+    if (!workflow_goal_event_matches_session(event, room_session_key)) {
       return;
     }
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       return;
     }
-    void reload({ silent: true });
-  }, [conversationId, reload, roomId]);
+    void reload({ silent: true, resumeActive: true });
+  }, [conversationId, reload, roomId, room_session_key]);
 
   const { send: ws_send, state: ws_state } = useWebSocket({
     url: ws_url,
@@ -191,10 +228,7 @@ export function RoomWorkflowSurface({
   useAppEventSubscription(ws_send, ws_state);
 
   useEffect(() => {
-    const resume_scan_key = `${roomId ?? ""}:${conversationId ?? ""}`;
-    const should_resume = Boolean(roomId && conversationId && resume_scan_key_ref.current !== resume_scan_key);
-    resume_scan_key_ref.current = resume_scan_key;
-    void reload({ resumeActive: should_resume });
+    void reload({ resumeActive: Boolean(roomId && conversationId) });
   }, [conversationId, reload, roomId]);
 
   useEffect(() => {
@@ -264,7 +298,7 @@ export function RoomWorkflowSurface({
       await createWorkflowRunWithCurrentGoalApi(workflow.workflow_id, {
         room_id: roomId,
         conversation_id: conversationId,
-        session_key: conversationId ? buildRoomSharedSessionKey(conversationId) : null,
+        session_key: room_session_key,
         input: {
           trigger: "room_workflow_surface",
         },
@@ -1559,6 +1593,50 @@ function string_record_value(record: Record<string, unknown> | undefined, key: s
 
 function short_identifier(value: string): string {
   return value.length > 8 ? value.slice(0, 8) : value;
+}
+
+interface WorkflowRunGoalScopeBinding {
+  goal_id: string | null;
+  goal_scope: WorkflowRunGoalScope;
+}
+
+async function workflow_run_goal_scope(
+  session_key: string | null,
+): Promise<WorkflowRunGoalScopeBinding> {
+  if (!session_key) {
+    return { goal_id: null, goal_scope: "room" };
+  }
+  const goal = await getCurrentGoalApi(session_key);
+  if (goal?.id) {
+    return { goal_id: goal.id, goal_scope: "current_goal" };
+  }
+  return { goal_id: null, goal_scope: "unbound" };
+}
+
+function workflow_resume_scan_key(
+  room_id: string | null,
+  conversation_id: string | null,
+  goal_scope: WorkflowRunGoalScopeBinding,
+): string {
+  return [
+    room_id ?? "",
+    conversation_id ?? "",
+    goal_scope.goal_scope,
+    goal_scope.goal_id ?? "",
+  ].join(":");
+}
+
+function workflow_goal_event_matches_session(
+  event: EventMessage,
+  session_key: string | null,
+): boolean {
+  if (!session_key || !WORKFLOW_GOAL_EVENT_TYPES.has(event.event_type)) {
+    return false;
+  }
+  const event_session_key = typeof event.data?.session_key === "string"
+    ? event.data.session_key
+    : event.session_key;
+  return event_session_key === session_key;
 }
 
 function workflow_event_matches_room(

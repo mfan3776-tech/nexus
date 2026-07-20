@@ -121,16 +121,34 @@ func (h *Handlers) HandleCreateRunFromCommand(writer http.ResponseWriter, reques
 // HandleListRuns 返回 workflow run 列表。
 func (h *Handlers) HandleListRuns(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
+	goalScope := protocol.WorkflowRunGoalScope(strings.ToLower(strings.TrimSpace(query.Get("goal_scope"))))
+	goalID := strings.TrimSpace(query.Get("goal_id"))
+	filter := workflowstore.RunFilter{
+		WorkflowID:     query.Get("workflow_id"),
+		RoomID:         query.Get("room_id"),
+		ConversationID: query.Get("conversation_id"),
+		Limit:          queryInt(query.Get("limit")),
+	}
+	switch goalScope {
+	case "":
+		filter.GoalID = goalID
+	case protocol.WorkflowRunGoalScopeRoom:
+	case protocol.WorkflowRunGoalScopeCurrentGoal, protocol.WorkflowRunGoalScopeGoal:
+		if goalID == "" {
+			h.api.WriteFailure(writer, http.StatusBadRequest, "goal_scope requires goal_id")
+			return
+		}
+		filter.GoalID = goalID
+	case protocol.WorkflowRunGoalScopeUnbound:
+		filter.GoalIDEmpty = true
+	default:
+		h.api.WriteFailure(writer, http.StatusBadRequest, "unsupported workflow goal_scope")
+		return
+	}
 	items, err := h.workflows.ListRuns(
 		request.Context(),
 		authsvc.OwnerUserID(request.Context()),
-		workflowstore.RunFilter{
-			WorkflowID:     query.Get("workflow_id"),
-			RoomID:         query.Get("room_id"),
-			ConversationID: query.Get("conversation_id"),
-			GoalID:         query.Get("goal_id"),
-			Limit:          queryInt(query.Get("limit")),
-		},
+		filter,
 	)
 	if err != nil {
 		h.writeWorkflowError(writer, err)

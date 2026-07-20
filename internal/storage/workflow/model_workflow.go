@@ -13,6 +13,7 @@ type RunFilter struct {
 	RoomID         string
 	ConversationID string
 	GoalID         string
+	GoalIDEmpty    bool
 	Limit          int
 }
 

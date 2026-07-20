@@ -34,6 +34,9 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 		ConversationID: strings.TrimSpace(request.ConversationID),
 		Limit:          request.Limit,
 	}
+	if err := applyWorkflowRunGoalScope(&filter, request.GoalID, request.GoalScope); err != nil {
+		return protocol.WorkflowRunList{}, err
+	}
 	runs, err := s.repo.ListRuns(ctx, filter)
 	if err != nil {
 		return protocol.WorkflowRunList{}, err
@@ -151,4 +154,33 @@ func workflowRunStatusResumable(status protocol.WorkflowRunStatus, includePaused
 
 func workflowRunStatusAutoResumable(status protocol.WorkflowRunStatus) bool {
 	return workflowRunStatusResumable(status, false)
+}
+
+func applyWorkflowRunGoalScope(filter *workflowstore.RunFilter, goalID string, scope protocol.WorkflowRunGoalScope) error {
+	if filter == nil {
+		return nil
+	}
+	goalID = strings.TrimSpace(goalID)
+	normalizedScope := protocol.WorkflowRunGoalScope(strings.ToLower(strings.TrimSpace(string(scope))))
+	switch normalizedScope {
+	case "":
+		filter.GoalID = goalID
+		return nil
+	case protocol.WorkflowRunGoalScopeRoom:
+		filter.GoalID = ""
+		filter.GoalIDEmpty = false
+		return nil
+	case protocol.WorkflowRunGoalScopeCurrentGoal, protocol.WorkflowRunGoalScopeGoal:
+		if goalID == "" {
+			return newInvalidInputError("goal_scope requires goal_id")
+		}
+		filter.GoalID = goalID
+		return nil
+	case protocol.WorkflowRunGoalScopeUnbound:
+		filter.GoalID = ""
+		filter.GoalIDEmpty = true
+		return nil
+	default:
+		return newInvalidInputError("unsupported workflow goal_scope")
+	}
 }

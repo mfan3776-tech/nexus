@@ -26,6 +26,16 @@ const (
 	WorkflowRunStatusCancelled WorkflowRunStatus = "cancelled"
 )
 
+// WorkflowRunGoalScope 表示 workflow run 查询或恢复时的 Goal 绑定范围。
+type WorkflowRunGoalScope string
+
+const (
+	WorkflowRunGoalScopeCurrentGoal WorkflowRunGoalScope = "current_goal"
+	WorkflowRunGoalScopeGoal        WorkflowRunGoalScope = "goal"
+	WorkflowRunGoalScopeRoom        WorkflowRunGoalScope = "room"
+	WorkflowRunGoalScopeUnbound     WorkflowRunGoalScope = "unbound"
+)
+
 // WorkflowNodeRunStatus 表示 workflow 节点执行尝试的状态。
 type WorkflowNodeRunStatus string
 
@@ -270,12 +280,14 @@ type ResumeWorkflowRunRequest struct {
 
 // ResumeWorkflowRunsRequest 表示批量恢复 workflow run 的请求。
 type ResumeWorkflowRunsRequest struct {
-	OwnerUserID    string `json:"-"`
-	WorkflowID     string `json:"workflow_id,omitempty"`
-	RoomID         string `json:"room_id,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Limit          int    `json:"limit,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	OwnerUserID    string               `json:"-"`
+	WorkflowID     string               `json:"workflow_id,omitempty"`
+	RoomID         string               `json:"room_id,omitempty"`
+	ConversationID string               `json:"conversation_id,omitempty"`
+	GoalID         string               `json:"goal_id,omitempty"`
+	GoalScope      WorkflowRunGoalScope `json:"goal_scope,omitempty"`
+	Limit          int                  `json:"limit,omitempty"`
+	Reason         string               `json:"reason,omitempty"`
 }
 
 // PauseWorkflowRunRequest 表示暂停 workflow run 的请求。
