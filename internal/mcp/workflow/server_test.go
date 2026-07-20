@@ -1034,6 +1034,16 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		suggestedTools[0].(map[string]any)["args"].(map[string]any)["node_run_id"] != "node-failed" {
 		t.Fatalf("run recovery suggested tools 不正确: %+v", suggestedTools)
 	}
+	retryAction := workflowSuggestedActionByName(t, recovery["suggested_actions"].([]any), "retry_workflow_node")
+	if retryAction["tool"] != "retry_workflow_node" ||
+		retryAction["priority"] != float64(10) ||
+		retryAction["kind"] != "primary" ||
+		retryAction["node_run_id"] != "node-failed" ||
+		retryAction["node_key"] != "verify" ||
+		retryAction["status"] != "failed" ||
+		retryAction["args"].(map[string]any)["run_id"] != "run-1" {
+		t.Fatalf("run recovery suggested action 不正确: %+v", retryAction)
+	}
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"goal_scope": "room", "limit": 2})
 	if isError {
 		t.Fatalf("room-scoped list_workflow_runs 不应失败: %s", extractWorkflowText(t, result))
@@ -1066,6 +1076,20 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if !workflowSuggestedToolsHasRedispatchActive(activeSuggestedTools, "run-active") {
 		t.Fatalf("active run recovery 未建议 redispatch_active: %+v", activeSuggestedTools)
 	}
+	activeActions := activeRecovery["suggested_actions"].([]any)
+	waitAction := workflowSuggestedActionByName(t, activeActions, "wait_for_active_nodes")
+	if waitAction["tool"] != nil ||
+		waitAction["kind"] != "wait" ||
+		!workflowStringListHas(waitAction["active_node_run_ids"].([]any), "node-active") {
+		t.Fatalf("active run wait action 不正确: %+v", waitAction)
+	}
+	redispatchAction := workflowSuggestedActionByName(t, activeActions, "redispatch_active_nodes")
+	if redispatchAction["tool"] != "resume_workflow" ||
+		redispatchAction["kind"] != "fallback" ||
+		redispatchAction["args"].(map[string]any)["redispatch_active"] != true ||
+		!workflowStringListHas(redispatchAction["node_run_ids"].([]any), "node-active") {
+		t.Fatalf("active run redispatch action 不正确: %+v", redispatchAction)
+	}
 	missingTaskRecovery := workflowRunItemByID(t, items, "run-missing-task")["recovery"].(map[string]any)
 	missingTaskActiveRuns := missingTaskRecovery["active_node_runs"].([]any)
 	if missingTaskRecovery["state"] != "resumable" ||
@@ -1073,6 +1097,11 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		missingTaskRecovery["can_redispatch_active"] != false ||
 		len(missingTaskActiveRuns) != 0 {
 		t.Fatalf("missing-task run recovery 摘要不正确: %+v", missingTaskRecovery)
+	}
+	missingTaskResumeAction := workflowSuggestedActionByName(t, missingTaskRecovery["suggested_actions"].([]any), "resume_workflow")
+	if missingTaskResumeAction["tool"] != "resume_workflow" ||
+		missingTaskResumeAction["args"].(map[string]any)["run_id"] != "run-missing-task" {
+		t.Fatalf("missing-task run resume action 不正确: %+v", missingTaskResumeAction)
 	}
 	childRecovery := workflowRunItemByID(t, items, "run-child-active")["recovery"].(map[string]any)
 	childActiveRuns := childRecovery["active_node_runs"].([]any)
@@ -1106,6 +1135,12 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	if !workflowSuggestedToolsHasRedispatchActive(childStartupRecovery["suggested_tools"].([]any), "run-child-startup") {
 		t.Fatalf("child workflow startup 未建议 redispatch_active: %+v", childStartupRecovery["suggested_tools"])
 	}
+	childStartupAction := workflowSuggestedActionByName(t, childStartupRecovery["suggested_actions"].([]any), "redispatch_active_nodes")
+	if childStartupAction["tool"] != "resume_workflow" ||
+		childStartupAction["args"].(map[string]any)["redispatch_active"] != true ||
+		!workflowStringListHas(childStartupAction["node_run_ids"].([]any), "node-child-startup") {
+		t.Fatalf("child workflow startup redispatch action 不正确: %+v", childStartupAction)
+	}
 	humanRecovery := workflowRunItemByID(t, items, "run-human")["recovery"].(map[string]any)
 	waitingHuman := humanRecovery["waiting_human_checkpoint"].(map[string]any)
 	humanSuggestedTools := humanRecovery["suggested_tools"].([]any)
@@ -1116,6 +1151,14 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		waitingHuman["prompt"] != "Approve continuation" ||
 		resumeArgs["checkpoint_key"] != "human:approval" {
 		t.Fatalf("human checkpoint recovery 摘要不正确: recovery=%+v suggested=%+v", humanRecovery, humanSuggestedTools)
+	}
+	humanAction := workflowSuggestedActionByName(t, humanRecovery["suggested_actions"].([]any), "resume_human_checkpoint")
+	if humanAction["tool"] != "resume_workflow" ||
+		humanAction["checkpoint_key"] != "human:approval" ||
+		humanAction["checkpoint"] != "approval" ||
+		humanAction["phase"] != "Review" ||
+		humanAction["args"].(map[string]any)["checkpoint_key"] != "human:approval" {
+		t.Fatalf("human checkpoint action 不正确: %+v", humanAction)
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-1"})
@@ -1160,6 +1203,10 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		detailRecovery["can_resume"] != true ||
 		detailRecovery["can_cancel"] != true {
 		t.Fatalf("run detail recovery 摘要不正确: %+v", detailRecovery)
+	}
+	detailRetryAction := workflowSuggestedActionByName(t, detailRecovery["suggested_actions"].([]any), "retry_workflow_node")
+	if detailRetryAction["args"].(map[string]any)["node_run_id"] != "node-failed" {
+		t.Fatalf("run detail recovery action 不正确: %+v", detailRetryAction)
 	}
 	nodeRuns := getRun["node_runs"].([]any)
 	nodeRun := nodeRuns[0].(map[string]any)
@@ -1422,6 +1469,30 @@ func workflowSuggestedToolsHasRedispatchActive(items []any, runID string) bool {
 			continue
 		}
 		if args["run_id"] == runID && args["redispatch_active"] == true {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowSuggestedActionByName(t *testing.T, items []any, action string) map[string]any {
+	t.Helper()
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if item["action"] == action {
+			return item
+		}
+	}
+	t.Fatalf("missing workflow suggested action %q in %+v", action, items)
+	return nil
+}
+
+func workflowStringListHas(items []any, expected string) bool {
+	for _, raw := range items {
+		if raw == expected {
 			return true
 		}
 	}

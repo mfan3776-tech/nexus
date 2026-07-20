@@ -1147,6 +1147,7 @@ func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
 		"redispatch_active_node_runs": redispatchActiveNodes,
 		"retryable_node_runs":         retryableNodes,
 		"waiting_human_checkpoint":    waitingHuman,
+		"suggested_actions":           workflowRecoverySuggestedActions(run, activeNodes, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel),
 		"suggested_tools":             workflowRecoverySuggestedTools(run, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel),
 	}
 }
@@ -1247,6 +1248,156 @@ func workflowRecoverySuggestedTools(
 			"name": "cancel_workflow",
 			"args": map[string]any{"run_id": run.RunID},
 		})
+	}
+	return result
+}
+
+func workflowRecoverySuggestedActions(
+	run protocol.WorkflowRun,
+	activeNodes []map[string]any,
+	retryableNodes []map[string]any,
+	redispatchActiveNodes []map[string]any,
+	waitingHuman map[string]any,
+	canResume bool,
+	canPause bool,
+	canCancel bool,
+) []map[string]any {
+	result := []map[string]any{}
+	for _, item := range retryableNodes {
+		nodeRunID := workflowStringValue(item["node_run_id"])
+		if nodeRunID == "" {
+			continue
+		}
+		action := workflowRecoveryAction(
+			"retry_workflow_node",
+			"retry_workflow_node",
+			10,
+			"primary",
+			"Retry the latest failed, cancelled, or skipped node attempt before restarting the workflow.",
+			map[string]any{
+				"run_id":      run.RunID,
+				"node_run_id": nodeRunID,
+			},
+		)
+		workflowRecoveryActionSetString(action, "node_run_id", nodeRunID)
+		workflowRecoveryActionSetString(action, "node_key", workflowStringValue(item["node_key"]))
+		workflowRecoveryActionSetString(action, "status", workflowStringValue(item["status"]))
+		result = append(result, action)
+	}
+	if len(waitingHuman) > 0 && canResume {
+		resumeArgs := map[string]any{"run_id": run.RunID}
+		checkpointKey := workflowStringValue(waitingHuman["key"])
+		if checkpointKey != "" {
+			resumeArgs["checkpoint_key"] = checkpointKey
+		}
+		action := workflowRecoveryAction(
+			"resume_human_checkpoint",
+			"resume_workflow",
+			10,
+			"primary",
+			"Resume the workflow by answering the waiting human checkpoint.",
+			resumeArgs,
+		)
+		workflowRecoveryActionSetString(action, "checkpoint_key", checkpointKey)
+		workflowRecoveryActionSetString(action, "checkpoint", workflowStringValue(waitingHuman["checkpoint"]))
+		workflowRecoveryActionSetString(action, "phase", workflowStringValue(waitingHuman["phase"]))
+		result = append(result, action)
+	} else if canResume {
+		result = append(result, workflowRecoveryAction(
+			"resume_workflow",
+			"resume_workflow",
+			10,
+			"primary",
+			"Resume the workflow because it has no active node task but is still queued or running.",
+			map[string]any{"run_id": run.RunID},
+		))
+	}
+	if len(activeNodes) > 0 {
+		action := workflowRecoveryAction(
+			"wait_for_active_nodes",
+			"",
+			20,
+			"wait",
+			"Active node tasks or child workflows are still running; wait for their callbacks before resuming.",
+			nil,
+		)
+		action["active_node_run_ids"] = workflowNodeRunIDsFromOutputs(activeNodes)
+		result = append(result, action)
+	}
+	if len(redispatchActiveNodes) > 0 {
+		action := workflowRecoveryAction(
+			"redispatch_active_nodes",
+			"resume_workflow",
+			30,
+			"fallback",
+			"Only redispatch when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
+			map[string]any{
+				"run_id":            run.RunID,
+				"redispatch_active": true,
+			},
+		)
+		action["node_run_ids"] = workflowNodeRunIDsFromOutputs(redispatchActiveNodes)
+		result = append(result, action)
+	}
+	if canPause {
+		result = append(result, workflowRecoveryAction(
+			"pause_workflow",
+			"pause_workflow",
+			80,
+			"control",
+			"Pause automatic workflow progress while preserving the run for later resume.",
+			map[string]any{"run_id": run.RunID},
+		))
+	}
+	if canCancel {
+		result = append(result, workflowRecoveryAction(
+			"cancel_workflow",
+			"cancel_workflow",
+			90,
+			"control",
+			"Cancel this workflow run when the objective is obsolete or the run should not continue.",
+			map[string]any{"run_id": run.RunID},
+		))
+	}
+	return result
+}
+
+func workflowRecoveryAction(action string, tool string, priority int, kind string, reason string, args map[string]any) map[string]any {
+	item := map[string]any{
+		"action":   action,
+		"priority": priority,
+		"kind":     kind,
+		"reason":   reason,
+	}
+	if strings.TrimSpace(tool) != "" {
+		item["tool"] = tool
+	}
+	if len(args) > 0 {
+		item["args"] = args
+	}
+	return item
+}
+
+func workflowRecoveryActionSetString(action map[string]any, key string, value string) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		action[key] = value
+	}
+}
+
+func workflowNodeRunIDsFromOutputs(items []map[string]any) []string {
+	result := []string{}
+	seen := map[string]struct{}{}
+	for _, item := range items {
+		nodeRunID := workflowStringValue(item["node_run_id"])
+		if nodeRunID == "" {
+			continue
+		}
+		if _, exists := seen[nodeRunID]; exists {
+			continue
+		}
+		seen[nodeRunID] = struct{}{}
+		result = append(result, nodeRunID)
 	}
 	return result
 }
