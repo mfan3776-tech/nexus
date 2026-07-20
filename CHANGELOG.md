@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rejected failed, cancelled, or skipped completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
 - Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
 - Added terminal Workflow node status to completed agent results when subagent patches omit it.
+- Preserved terminal Workflow node output evidence in JS recovery values so failed child workflows keep `child_run_id`, `child_workflow_id`, summary, and error details inside parent `.catch(...)` branches.
 - Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
 - Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.

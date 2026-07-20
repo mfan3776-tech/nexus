@@ -408,7 +408,11 @@ func workflowNodeRunTerminalResultValue(nodeRun protocol.WorkflowNodeRun) map[st
 		}
 		return patch
 	}
-	result := map[string]any{"status": status}
+	result := map[string]any{}
+	if len(nodeRun.Output) > 0 {
+		result = cloneMap(nodeRun.Output)
+	}
+	result["status"] = status
 	if err := strings.TrimSpace(nodeRun.Error); err != "" {
 		result["error"] = err
 	}

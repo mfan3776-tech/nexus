@@ -1254,6 +1254,36 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 	}
 }
 
+func TestWorkflowCompletedAgentResultsPreservesFailedNodeOutputEvidence(t *testing.T) {
+	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-child",
+				NodeKey:   "child",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusFailed,
+				Input:     map[string]any{"workflow_call_key": "wf2:child"},
+				Output: map[string]any{
+					"child_run_id":      "run-child",
+					"child_workflow_id": "wf-child",
+					"summary":           "child failed summary",
+					"status":            "failed",
+				},
+				Error: "child failed",
+			},
+		},
+	})
+	value, ok := results["wf2:child"].(map[string]any)
+	if !ok ||
+		workflowString(value["status"]) != "failed" ||
+		workflowString(value["error"]) != "child failed" ||
+		workflowString(value["summary"]) != "child failed summary" ||
+		workflowString(value["child_run_id"]) != "run-child" ||
+		workflowString(value["child_workflow_id"]) != "wf-child" {
+		t.Fatalf("completed child failure results = %+v", results)
+	}
+}
+
 func TestWorkflowCompletedAgentResultsParsesStructuredContent(t *testing.T) {
 	results := workflowCompletedAgentResults(protocol.WorkflowRun{
 		NodeRuns: []protocol.WorkflowNodeRun{
@@ -3512,6 +3542,109 @@ return {
 		workflowString(childRun.Input["parent_node_run_id"]) != nodeRun.NodeRunID ||
 		workflowString(childArgs["topic"]) != "recovery" {
 		t.Fatalf("child run = %+v", childRun)
+	}
+	if _, ok := workflowRunEventByType(run.Events, "workflow_child_run_completed"); !ok {
+		t.Fatalf("workflow_child_run_completed event missing: %+v", run.Events)
+	}
+}
+
+func TestCreateRunLetsParentRecoverFailedWorkflowCall(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 12, 20, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "failing-child-flow",
+		Title:       "Failing child flow",
+		Script: `return {
+  status: "failed",
+  summary: "child failed " + args.topic,
+  error: "missing evidence",
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-recovers-child-flow",
+		Title:       "Parent recovers child flow",
+		Script: `const child = await Workflow({
+  name: "/failing-child-flow",
+  args: { topic: "evidence" },
+  label: "child-flow",
+  metadata: { node_key: "child-flow" },
+}).catch(error => error.workflowAgentValue);
+return {
+  status: "succeeded",
+  summary: "parent recovered " + child.child_run_id + " " + child.summary,
+  child_status: child.status,
+  child_run_id: child.child_run_id,
+  child_workflow_id: child.child_workflow_id,
+  child_error: child.error,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, parent.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusSucceeded ||
+		!strings.Contains(run.Summary, "parent recovered") ||
+		!strings.Contains(run.Summary, "child failed evidence") ||
+		len(room.requests) != 0 {
+		t.Fatalf("parent recovery run = %+v", run)
+	}
+	var childNode protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow {
+			childNode = candidate
+			break
+		}
+	}
+	if childNode.NodeRunID == "" ||
+		childNode.Status != protocol.WorkflowNodeRunStatusFailed ||
+		childNode.Error != "missing evidence" ||
+		workflowString(childNode.Output["child_run_id"]) == "" ||
+		workflowString(childNode.Output["child_workflow_id"]) != child.WorkflowID ||
+		workflowString(childNode.Output["summary"]) != "child failed evidence" {
+		t.Fatalf("failed child node = %+v", childNode)
+	}
+	completedEvent, ok := workflowRunEventByType(run.Events, "script_completed")
+	if !ok {
+		t.Fatalf("script_completed event missing: %+v", run.Events)
+	}
+	value, _ := workflowMap(completedEvent.Payload["value"])
+	if workflowString(value["child_status"]) != "failed" ||
+		workflowString(value["child_run_id"]) != workflowString(childNode.Output["child_run_id"]) ||
+		workflowString(value["child_workflow_id"]) != child.WorkflowID ||
+		workflowString(value["child_error"]) != "missing evidence" {
+		t.Fatalf("parent completion value missing child evidence: %+v", completedEvent.Payload["value"])
 	}
 	if _, ok := workflowRunEventByType(run.Events, "workflow_child_run_completed"); !ok {
 		t.Fatalf("workflow_child_run_completed event missing: %+v", run.Events)
