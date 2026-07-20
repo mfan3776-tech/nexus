@@ -38,6 +38,10 @@ func (s *Service) PauseRun(ctx context.Context, runID string, request protocol.P
 
 // CancelRun 取消 workflow run，并把尚未结束的节点尝试标记为 cancelled。
 func (s *Service) CancelRun(ctx context.Context, runID string, request protocol.CancelWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	return s.cancelWorkflowRun(ctx, runID, request, map[string]struct{}{})
+}
+
+func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request protocol.CancelWorkflowRunRequest, visited map[string]struct{}) (*protocol.WorkflowRun, error) {
 	run, err := s.GetRun(ctx, request.OwnerUserID, runID)
 	if err != nil {
 		return nil, err
@@ -45,18 +49,38 @@ func (s *Service) CancelRun(ctx context.Context, runID string, request protocol.
 	if workflowRunStatusTerminal(run.Status) {
 		return run, nil
 	}
+	normalizedRunID := strings.TrimSpace(run.RunID)
+	if normalizedRunID == "" {
+		return run, nil
+	}
+	if _, exists := visited[normalizedRunID]; exists {
+		return run, nil
+	}
+	visited[normalizedRunID] = struct{}{}
+
 	now := s.nowFn()
 	reason := workflowFirstNonEmpty(strings.TrimSpace(request.Reason), "Workflow run cancelled.")
 	stopResult := s.stopWorkflowRunTasks(ctx, *run)
+	childRunIDs := activeWorkflowChildRunIDs(*run)
+	var childCancelResult workflowChildCancelResult
+	if len(childRunIDs) > 0 {
+		if _, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusCancelled, reason, &now, true, protocol.WorkflowEvent{}); err != nil {
+			return nil, err
+		}
+		childCancelResult = s.cancelWorkflowChildRuns(ctx, request.OwnerUserID, childRunIDs, reason, visited)
+	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "run_cancelled",
 		Message:   "Workflow run cancelled.",
 		Payload: map[string]any{
-			"reason":           reason,
-			"stopped_task_ids": stopResult.StoppedTaskIDs,
-			"stop_errors":      stopResult.Errors,
+			"reason":                  reason,
+			"stopped_task_ids":        stopResult.StoppedTaskIDs,
+			"stop_errors":             stopResult.Errors,
+			"cancelled_child_run_ids": childCancelResult.CancelledRunIDs,
+			"child_run_ids":           childRunIDs,
+			"child_cancel_errors":     childCancelResult.Errors,
 		},
 		CreatedAt: now,
 	}
@@ -65,6 +89,65 @@ func (s *Service) CancelRun(ctx context.Context, runID string, request protocol.
 		s.notifyWorkflowRunChanged(ctx, "run_cancelled", *updatedRun)
 	}
 	return updatedRun, err
+}
+
+type workflowChildCancelResult struct {
+	CancelledRunIDs []string
+	Errors          []map[string]string
+}
+
+func (s *Service) cancelWorkflowChildRuns(ctx context.Context, ownerUserID string, childRunIDs []string, reason string, visited map[string]struct{}) workflowChildCancelResult {
+	var result workflowChildCancelResult
+	for _, childRunID := range childRunIDs {
+		childRunID = strings.TrimSpace(childRunID)
+		if childRunID == "" {
+			continue
+		}
+		childRun, err := s.cancelWorkflowRun(ctx, childRunID, protocol.CancelWorkflowRunRequest{
+			OwnerUserID: ownerUserID,
+			Reason:      reason,
+		}, visited)
+		if err != nil {
+			result.Errors = append(result.Errors, map[string]string{
+				"child_run_id": childRunID,
+				"error":        err.Error(),
+			})
+			continue
+		}
+		if childRun != nil && childRun.Status == protocol.WorkflowRunStatusCancelled {
+			result.CancelledRunIDs = append(result.CancelledRunIDs, childRunID)
+		}
+	}
+	return result
+}
+
+func activeWorkflowChildRunIDs(run protocol.WorkflowRun) []string {
+	var ids []string
+	seen := map[string]struct{}{}
+	for _, nodeRun := range run.NodeRuns {
+		if !workflowNodeRunUsesWorkflowExecutor(nodeRun) || !workflowNodeRunStatusActive(nodeRun.Status) {
+			continue
+		}
+		childRunID := workflowNodeRunChildRunID(nodeRun)
+		if childRunID == "" {
+			continue
+		}
+		if _, exists := seen[childRunID]; exists {
+			continue
+		}
+		seen[childRunID] = struct{}{}
+		ids = append(ids, childRunID)
+	}
+	return ids
+}
+
+func workflowNodeRunStatusActive(status protocol.WorkflowNodeRunStatus) bool {
+	switch status {
+	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+		return true
+	default:
+		return false
+	}
 }
 
 type workflowTaskStopResult struct {

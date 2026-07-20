@@ -3041,6 +3041,173 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 	}
 }
 
+func TestCancelRunCancelsActiveChildWorkflowRuns(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 11, 30, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	var stopped []string
+	service.SetTaskStopper(func(_ context.Context, sessionKey string, taskID string) error {
+		stopped = append(stopped, sessionKey+"\x00"+taskID)
+		return nil
+	})
+
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-child-cancel",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "child-cancel-flow",
+		Title:       "Child cancel flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "child-work", Title: "Child work", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		switch definition.WorkflowID {
+		case child.WorkflowID:
+			return workflowScriptResult{
+				Pending: true,
+				AgentCalls: []workflowScriptAgentCall{
+					{
+						Key:    "child:first",
+						Prompt: "child work",
+						Label:  "child work",
+						Metadata: map[string]string{
+							"node_key": "child-work",
+						},
+					},
+				},
+			}, nil
+		default:
+			return workflowScriptResult{
+				Pending: true,
+				WorkflowCalls: []workflowScriptWorkflowCall{
+					{
+						Key:        "child:flow",
+						WorkflowID: child.WorkflowID,
+						Label:      "child flow",
+						Metadata: map[string]string{
+							"node_key": "child-flow",
+						},
+					},
+				},
+			}, nil
+		}
+	}
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-child-cancel",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-cancels-child-flow",
+		Title:       "Parent cancels child flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "child-flow", Title: "Child flow", ExecutorType: protocol.WorkflowExecutorTypeWorkflow},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, parent.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-child-cancel",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		GoalID:         "goal-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 1 {
+		t.Fatalf("parent run = %+v roomRequests=%d", run, len(room.requests))
+	}
+	var childNode protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow {
+			childNode = candidate
+			break
+		}
+	}
+	childRunID := workflowNodeRunChildRunID(childNode)
+	if childNode.NodeRunID == "" || childNode.Status != protocol.WorkflowNodeRunStatusRunning || childRunID == "" {
+		t.Fatalf("parent child node = %+v", childNode)
+	}
+	childRun, err := service.GetRun(ctx, "owner-child-cancel", childRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childRun.Status != protocol.WorkflowRunStatusRunning ||
+		childRun.GoalID != "goal-1" ||
+		workflowString(childRun.Input["parent_run_id"]) != run.RunID ||
+		len(childRun.NodeRuns) != 1 {
+		t.Fatalf("child run before cancel = %+v", childRun)
+	}
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: childRun.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-child-active",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 11, 31, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	cancelled, err := service.CancelRun(ctx, run.RunID, protocol.CancelWorkflowRunRequest{
+		OwnerUserID: "owner-child-cancel",
+		Reason:      "stop parent and child",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != protocol.WorkflowRunStatusCancelled ||
+		len(cancelled.NodeRuns) != 1 ||
+		cancelled.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled {
+		t.Fatalf("cancelled parent run = %+v", cancelled)
+	}
+	childAfterCancel, err := service.GetRun(ctx, "owner-child-cancel", childRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childAfterCancel.Status != protocol.WorkflowRunStatusCancelled ||
+		len(childAfterCancel.NodeRuns) != 1 ||
+		childAfterCancel.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled ||
+		childAfterCancel.NodeRuns[0].TaskID != "task-child-active" {
+		t.Fatalf("child run after parent cancel = %+v", childAfterCancel)
+	}
+	if len(stopped) != 1 || stopped[0] != childRun.SessionKey+"\x00task-child-active" {
+		t.Fatalf("stopped tasks = %+v", stopped)
+	}
+	cancelEvent, ok := workflowRunEventByType(cancelled.Events, "run_cancelled")
+	if !ok {
+		t.Fatalf("parent cancel event missing: %+v", cancelled.Events)
+	}
+	childRunIDs, _ := cancelEvent.Payload["child_run_ids"].([]any)
+	cancelledChildRunIDs, _ := cancelEvent.Payload["cancelled_child_run_ids"].([]any)
+	if len(childRunIDs) != 1 || childRunIDs[0] != childRunID ||
+		len(cancelledChildRunIDs) != 1 || cancelledChildRunIDs[0] != childRunID {
+		t.Fatalf("parent cancel child payload = %+v", cancelEvent.Payload)
+	}
+	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after parent/child cancel recovery = %d, want 1", len(room.requests))
+	}
+}
+
 func TestStopWorkflowRunTasksRecordsStopErrors(t *testing.T) {
 	ctx := context.Background()
 	service := NewService(nil)
