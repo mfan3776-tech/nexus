@@ -402,6 +402,33 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 				{NodeRunID: "node-missing-task", NodeKey: "search", Attempt: 1, Status: protocol.WorkflowNodeRunStatusRunning},
 			},
 		},
+		{
+			RunID:          "run-child-active",
+			WorkflowID:     "wf-parent",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "parent-flow"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{
+					NodeRunID:    "node-child",
+					NodeKey:      "child:research",
+					Attempt:      1,
+					Status:       protocol.WorkflowNodeRunStatusRunning,
+					ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+					Input: map[string]any{
+						"checkpoint": "child:research",
+						"phase":      "Research",
+					},
+					Output: map[string]any{
+						"child_run_id":      "run-child",
+						"child_workflow_id": "wf-child",
+						"workflow_call_key": "v1:child",
+						"status":            "running",
+					},
+				},
+			},
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_runs", map[string]any{"limit": 70})
 	if isError {
@@ -453,6 +480,22 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		missingTaskRecovery["next_action"] != "resume_workflow" ||
 		len(missingTaskActiveRuns) != 0 {
 		t.Fatalf("missing-task run recovery 摘要不正确: %+v", missingTaskRecovery)
+	}
+	childRecovery := items[3].(map[string]any)["recovery"].(map[string]any)
+	childActiveRuns := childRecovery["active_node_runs"].([]any)
+	if childRecovery["state"] != "waiting_for_node" ||
+		childRecovery["next_action"] != "wait_for_active_nodes" ||
+		len(childActiveRuns) != 1 {
+		t.Fatalf("child workflow recovery 摘要不正确: %+v", childRecovery)
+	}
+	childNode := childActiveRuns[0].(map[string]any)
+	if childNode["node_run_id"] != "node-child" ||
+		childNode["child_run_id"] != "run-child" ||
+		childNode["child_workflow_id"] != "wf-child" ||
+		childNode["workflow_call_key"] != "v1:child" ||
+		childNode["workflow_checkpoint"] != "child:research" ||
+		childNode["workflow_phase"] != "Research" {
+		t.Fatalf("child workflow active node 输出不正确: %+v", childNode)
 	}
 
 	result, isError = callWorkflowTool(t, svc, workflowScope(), "get_workflow_run", map[string]any{"run_id": "run-1"})

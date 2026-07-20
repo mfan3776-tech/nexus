@@ -459,7 +459,7 @@ func workflowNodeRunOutputs(items []protocol.WorkflowNodeRun) []map[string]any {
 }
 
 func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
-	return map[string]any{
+	output := map[string]any{
 		"node_run_id":   item.NodeRunID,
 		"node_id":       item.NodeID,
 		"node_key":      item.NodeKey,
@@ -475,6 +475,25 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 		"started_at":    item.StartedAt,
 		"finished_at":   item.FinishedAt,
 	}
+	for outputKey, sourceKeys := range map[string][]string{
+		"child_run_id":      {"child_run_id"},
+		"child_workflow_id": {"child_workflow_id"},
+		"workflow_call_key": {"workflow_call_key", "call_key"},
+		"workflow_checkpoint": {
+			"workflow_checkpoint",
+			"checkpoint",
+		},
+		"workflow_phase": {"workflow_phase", "phase"},
+	} {
+		if value := firstWorkflowNodeString(item.Output, sourceKeys...); value != "" {
+			output[outputKey] = value
+			continue
+		}
+		if value := firstWorkflowNodeString(item.Input, sourceKeys...); value != "" {
+			output[outputKey] = value
+		}
+	}
+	return output
 }
 
 func workflowEventOutputs(items []protocol.WorkflowEvent) []map[string]any {
@@ -618,7 +637,7 @@ func workflowRecoverySuggestedTools(
 func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	result := []map[string]any{}
 	for _, item := range run.NodeRuns {
-		if strings.TrimSpace(item.TaskID) == "" {
+		if strings.TrimSpace(item.TaskID) == "" && !activeWorkflowChildNodeRun(item) {
 			continue
 		}
 		switch item.Status {
@@ -627,6 +646,21 @@ func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 		}
 	}
 	return result
+}
+
+func activeWorkflowChildNodeRun(item protocol.WorkflowNodeRun) bool {
+	return item.ExecutorType == protocol.WorkflowExecutorTypeWorkflow &&
+		(firstWorkflowNodeString(item.Output, "child_run_id") != "" ||
+			firstWorkflowNodeString(item.Input, "child_run_id") != "")
+}
+
+func firstWorkflowNodeString(source map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := workflowStringValue(source[key]); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func activeNodeRunIDs(run protocol.WorkflowRun) []string {

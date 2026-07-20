@@ -453,6 +453,7 @@ export function RoomWorkflowSurface({
             definition={selected_definition}
             isRunning={running_workflow_id === selected_definition.workflow_id}
             isUpdating={updating_workflow_id === selected_definition.workflow_id}
+            relatedRuns={runs}
             onRun={() => void handle_run_workflow(selected_definition)}
             onUpdate={(input) => handle_update_workflow(selected_definition, input)}
             onResumeRun={(run) => void handle_resume_run(run)}
@@ -586,6 +587,7 @@ function WorkflowDetail({
   definition,
   isRunning,
   isUpdating,
+  relatedRuns,
   runs,
   onRun,
   onUpdate,
@@ -601,6 +603,7 @@ function WorkflowDetail({
   definition: WorkflowDefinition;
   isRunning: boolean;
   isUpdating: boolean;
+  relatedRuns: WorkflowRun[];
   runs: WorkflowRun[];
   onRun: () => void;
   onUpdate: (input: UpdateWorkflowDefinitionInput) => Promise<void>;
@@ -840,6 +843,7 @@ function WorkflowDetail({
                   pausingRunId={pausingRunId}
                   resumingRunId={resumingRunId}
                   retryingNodeRunId={retryingNodeRunId}
+                  relatedRuns={relatedRuns}
                   run={run}
                 />
               ))}
@@ -1008,6 +1012,7 @@ function WorkflowRunItem({
   pausingRunId,
   cancellingRunId,
   retryingNodeRunId,
+  relatedRuns,
 }: {
   run: WorkflowRun;
   onResumeRun: (run: WorkflowRun) => void;
@@ -1018,6 +1023,7 @@ function WorkflowRunItem({
   pausingRunId: string | null;
   cancellingRunId: string | null;
   retryingNodeRunId: string | null;
+  relatedRuns: WorkflowRun[];
 }) {
   const { t } = useI18n();
   const label = workflow_run_status_label(run.status);
@@ -1029,6 +1035,7 @@ function WorkflowRunItem({
     ["succeeded", "failed", "skipped", "cancelled"].includes(node_run.status),
   ).length;
   const failed_node_count = node_runs.filter((node_run) => node_run.status === "failed").length;
+  const running_node_count = node_runs.filter((node_run) => node_run.status === "running").length;
   const retryable_node_runs = latest_retryable_node_runs(node_runs);
   const can_resume = run.status === "paused";
   const can_pause = run.status === "queued" || run.status === "running";
@@ -1060,9 +1067,10 @@ function WorkflowRunItem({
               <GitBranch className="h-3 w-3 shrink-0 text-(--icon-muted)" />
               <span className="truncate">
                 {t("room.workflow_node_attempts", {
-                  done: completed_node_count,
+                  completed: completed_node_count,
                   total: node_runs.length,
                   failed: failed_node_count,
+                  running: running_node_count,
                 })}
               </span>
             </div>
@@ -1140,7 +1148,7 @@ function WorkflowRunItem({
             <summary className="cursor-pointer select-none text-[10.5px] font-semibold uppercase text-(--text-soft)">
               {t("room.workflow_run_detail")}
             </summary>
-            <WorkflowNodeRunDetailList nodeRuns={node_runs} />
+            <WorkflowNodeRunDetailList nodeRuns={node_runs} relatedRuns={relatedRuns} />
             {artifacts.length > 0 ? <WorkflowArtifactList artifacts={artifacts} /> : null}
             {(run.events ?? []).length > 3 ? (
               <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
@@ -1157,59 +1165,109 @@ function WorkflowRunItem({
   );
 }
 
-function WorkflowNodeRunDetailList({ nodeRuns }: { nodeRuns: WorkflowNodeRun[] }) {
+function WorkflowNodeRunDetailList({
+  nodeRuns,
+  relatedRuns,
+}: {
+  nodeRuns: WorkflowNodeRun[];
+  relatedRuns: WorkflowRun[];
+}) {
   const { t } = useI18n();
   return (
     <div className="mt-2 space-y-1.5">
-      {nodeRuns.map((node_run) => (
-        <div
-          className="rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5"
-          key={node_run.node_run_id}
-        >
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[11.5px] font-semibold text-(--text-strong)">
-                {node_run.node_key}
+      {nodeRuns.map((node_run) => {
+        const childRun = workflow_child_run_for_node(node_run, relatedRuns);
+        const hasChildRun = workflow_node_run_has_child(node_run);
+        return (
+          <div
+            className="rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5"
+            key={node_run.node_run_id}
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-[11.5px] font-semibold text-(--text-strong)">
+                  {node_run.node_key}
+                </span>
+                <WorkflowStatusPill status={node_run.status} />
+              </div>
+              <span className="shrink-0 text-[10.5px] text-(--text-soft)">
+                {t("room.workflow_attempt_number", { attempt: node_run.attempt })}
               </span>
-              <WorkflowStatusPill status={node_run.status} />
             </div>
-            <span className="shrink-0 text-[10.5px] text-(--text-soft)">
-              {t("room.workflow_attempt_number", { attempt: node_run.attempt })}
-            </span>
+            <div className="mt-1 grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft)">
+              {node_run.task_id ? (
+                <WorkflowNodeRunField label={t("room.workflow_task_id")} value={node_run.task_id} />
+              ) : null}
+              {workflow_node_run_field(node_run, "workflow_checkpoint") ? (
+                <WorkflowNodeRunField
+                  label={t("room.workflow_checkpoint")}
+                  value={workflow_node_run_field(node_run, "workflow_checkpoint")}
+                />
+              ) : null}
+              {workflow_node_run_field(node_run, "workflow_call_key") ? (
+                <WorkflowNodeRunField
+                  label={t("room.workflow_call_key")}
+                  value={workflow_node_run_field(node_run, "workflow_call_key")}
+                />
+              ) : null}
+              {workflow_node_run_field(node_run, "workflow_phase") ? (
+                <WorkflowNodeRunField
+                  label={t("room.workflow_phase")}
+                  value={workflow_node_run_field(node_run, "workflow_phase")}
+                />
+              ) : null}
+            </div>
+            <WorkflowChildRunSummary childRun={childRun} nodeRun={node_run} />
+            {node_run.error ? (
+              <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-[#d97757]">{node_run.error}</p>
+            ) : null}
+            {!hasChildRun && workflow_node_run_output_text(node_run) ? (
+              <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-default)">
+                {workflow_node_run_output_text(node_run)}
+              </p>
+            ) : null}
           </div>
-          <div className="mt-1 grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft)">
-            {node_run.task_id ? (
-              <WorkflowNodeRunField label={t("room.workflow_task_id")} value={node_run.task_id} />
-            ) : null}
-            {workflow_node_run_field(node_run, "workflow_checkpoint") ? (
-              <WorkflowNodeRunField
-                label={t("room.workflow_checkpoint")}
-                value={workflow_node_run_field(node_run, "workflow_checkpoint")}
-              />
-            ) : null}
-            {workflow_node_run_field(node_run, "workflow_call_key") ? (
-              <WorkflowNodeRunField
-                label={t("room.workflow_call_key")}
-                value={workflow_node_run_field(node_run, "workflow_call_key")}
-              />
-            ) : null}
-            {workflow_node_run_field(node_run, "workflow_phase") ? (
-              <WorkflowNodeRunField
-                label={t("room.workflow_phase")}
-                value={workflow_node_run_field(node_run, "workflow_phase")}
-              />
-            ) : null}
-          </div>
-          {node_run.error ? (
-            <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-[#d97757]">{node_run.error}</p>
-          ) : null}
-          {workflow_node_run_output_text(node_run) ? (
-            <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-default)">
-              {workflow_node_run_output_text(node_run)}
-            </p>
-          ) : null}
-        </div>
-      ))}
+        );
+      })}
+    </div>
+  );
+}
+
+function WorkflowChildRunSummary({
+  childRun,
+  nodeRun,
+}: {
+  childRun: WorkflowRun | null;
+  nodeRun: WorkflowNodeRun;
+}) {
+  const { t } = useI18n();
+  const childRunId = workflow_node_run_field(nodeRun, "child_run_id");
+  const childWorkflowId = workflow_node_run_field(nodeRun, "child_workflow_id");
+  const childStatus = childRun?.status ?? workflow_node_run_field(nodeRun, "status");
+  const childSummary = childRun?.summary || workflow_node_run_output_text(nodeRun);
+  if (!childRunId && !childWorkflowId) {
+    return null;
+  }
+  return (
+    <div className="mt-1.5 border-t border-(--divider-subtle-color) pt-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-semibold text-(--text-default)">
+        <Workflow className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+        <span className="truncate">{t("room.workflow_child_run")}</span>
+        {childStatus ? <WorkflowStatusPill status={childStatus} /> : null}
+      </div>
+      <div className="mt-1 grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft)">
+        {childRunId ? (
+          <WorkflowNodeRunField label={t("room.workflow_child_run_id")} value={short_identifier(childRunId)} />
+        ) : null}
+        {childWorkflowId ? (
+          <WorkflowNodeRunField label={t("room.workflow_child_workflow")} value={short_identifier(childWorkflowId)} />
+        ) : null}
+      </div>
+      {childSummary ? (
+        <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-(--text-default)">
+          {childSummary}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -1435,6 +1493,24 @@ function latest_retryable_node_runs(node_runs: WorkflowNodeRun[]): WorkflowNodeR
   }
   return Array.from(by_node_key.values()).filter((node_run) =>
     ["failed", "cancelled", "skipped"].includes(node_run.status),
+  );
+}
+
+function workflow_child_run_for_node(
+  node_run: WorkflowNodeRun,
+  relatedRuns: WorkflowRun[],
+): WorkflowRun | null {
+  const child_run_id = workflow_node_run_field(node_run, "child_run_id");
+  if (!child_run_id) {
+    return null;
+  }
+  return relatedRuns.find((run) => run.run_id === child_run_id) ?? null;
+}
+
+function workflow_node_run_has_child(node_run: WorkflowNodeRun): boolean {
+  return Boolean(
+    workflow_node_run_field(node_run, "child_run_id") ||
+      workflow_node_run_field(node_run, "child_workflow_id"),
   );
 }
 
