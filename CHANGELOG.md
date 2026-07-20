@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added durable `state()` cursor and summary checkpoints to built-in Workflow templates so newly created Room DAG, tool preflight, and human-gated workflows expose recovery state from their first yield.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Returned structured Workflow recovery `suggested_actions` with priorities, reasons, target node/checkpoint IDs, and ready-to-call MCP args so Room agents can choose wait, retry, resume, redispatch, pause, or cancel without reconstructing parameters from raw run fields.
+- Returned shared HTTP Workflow run `latest_phase`, `progress`, and `recovery.suggested_actions` projections so the Room Workflow surface, Goal loop, and model-facing runtime can use the same resume, retry, wait, redispatch, pause, and cancel decisions.
 - Surfaced model-visible Workflow active redispatch signals so Room agents can distinguish ordinary resume from explicit recovery of stale active tasks or child workflow startups.
 - Surfaced Workflow active redispatch counts in `workflow_changed` events and the Goal workflow activity rail so Goal-bound runs can show recoverable stuck active nodes without opening the Workflow surface first.
 - Surfaced persisted Workflow script state snapshots in Room run details so durable checkpoints, cursors, and human checkpoint resume state are visible after reload or recovery.

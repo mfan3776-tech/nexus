@@ -176,26 +176,78 @@ type WorkflowNode struct {
 
 // WorkflowRun 表示一次 workflow 执行记录。
 type WorkflowRun struct {
-	RunID          string             `json:"run_id"`
-	WorkflowID     string             `json:"workflow_id"`
-	OwnerUserID    string             `json:"owner_user_id,omitempty"`
-	RoomID         string             `json:"room_id,omitempty"`
-	ConversationID string             `json:"conversation_id,omitempty"`
-	SessionKey     string             `json:"session_key,omitempty"`
-	GoalID         string             `json:"goal_id,omitempty"`
-	GoalTaskID     string             `json:"goal_task_id,omitempty"`
-	Status         WorkflowRunStatus  `json:"status"`
-	Input          map[string]any     `json:"input,omitempty"`
-	Decision       map[string]any     `json:"decision,omitempty"`
-	Summary        string             `json:"summary,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	NodeRuns       []WorkflowNodeRun  `json:"node_runs,omitempty"`
-	Events         []WorkflowEvent    `json:"events,omitempty"`
-	Artifacts      []WorkflowArtifact `json:"artifacts,omitempty"`
-	StartedAt      *time.Time         `json:"started_at,omitempty"`
-	FinishedAt     *time.Time         `json:"finished_at,omitempty"`
-	CreatedAt      time.Time          `json:"created_at"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	RunID          string               `json:"run_id"`
+	WorkflowID     string               `json:"workflow_id"`
+	OwnerUserID    string               `json:"owner_user_id,omitempty"`
+	RoomID         string               `json:"room_id,omitempty"`
+	ConversationID string               `json:"conversation_id,omitempty"`
+	SessionKey     string               `json:"session_key,omitempty"`
+	GoalID         string               `json:"goal_id,omitempty"`
+	GoalTaskID     string               `json:"goal_task_id,omitempty"`
+	Status         WorkflowRunStatus    `json:"status"`
+	Input          map[string]any       `json:"input,omitempty"`
+	Decision       map[string]any       `json:"decision,omitempty"`
+	Summary        string               `json:"summary,omitempty"`
+	Error          string               `json:"error,omitempty"`
+	LatestPhase    string               `json:"latest_phase,omitempty"`
+	Progress       *WorkflowRunProgress `json:"progress,omitempty"`
+	Recovery       *WorkflowRunRecovery `json:"recovery,omitempty"`
+	NodeRuns       []WorkflowNodeRun    `json:"node_runs,omitempty"`
+	Events         []WorkflowEvent      `json:"events,omitempty"`
+	Artifacts      []WorkflowArtifact   `json:"artifacts,omitempty"`
+	StartedAt      *time.Time           `json:"started_at,omitempty"`
+	FinishedAt     *time.Time           `json:"finished_at,omitempty"`
+	CreatedAt      time.Time            `json:"created_at"`
+	UpdatedAt      time.Time            `json:"updated_at"`
+}
+
+// WorkflowRunProgress 表示 workflow run 的 latest-attempt 进度摘要。
+type WorkflowRunProgress struct {
+	NodeCount          int `json:"node_count"`
+	NodeRunCount       int `json:"node_run_count"`
+	PendingNodeCount   int `json:"pending_node_count"`
+	RunningNodeCount   int `json:"running_node_count"`
+	ActiveNodeCount    int `json:"active_node_count"`
+	SucceededNodeCount int `json:"succeeded_node_count"`
+	CompletedNodeCount int `json:"completed_node_count"`
+	FailedNodeCount    int `json:"failed_node_count"`
+	SkippedNodeCount   int `json:"skipped_node_count"`
+	CancelledNodeCount int `json:"cancelled_node_count"`
+	RetryableNodeCount int `json:"retryable_node_count"`
+}
+
+// WorkflowRunRecovery 表示 workflow run 的恢复状态和下一步建议。
+type WorkflowRunRecovery struct {
+	State                      string                       `json:"state,omitempty"`
+	NextAction                 string                       `json:"next_action,omitempty"`
+	CanResume                  bool                         `json:"can_resume"`
+	CanRetry                   bool                         `json:"can_retry"`
+	CanRedispatchActive        bool                         `json:"can_redispatch_active"`
+	CanPause                   bool                         `json:"can_pause"`
+	CanCancel                  bool                         `json:"can_cancel"`
+	ActiveNodeRunIDs           []string                     `json:"active_node_run_ids,omitempty"`
+	RedispatchActiveNodeRunIDs []string                     `json:"redispatch_active_node_run_ids,omitempty"`
+	RetryableNodeRunIDs        []string                     `json:"retryable_node_run_ids,omitempty"`
+	WaitingHumanCheckpoint     map[string]any               `json:"waiting_human_checkpoint,omitempty"`
+	SuggestedActions           []WorkflowRunSuggestedAction `json:"suggested_actions,omitempty"`
+}
+
+// WorkflowRunSuggestedAction 表示 UI 和模型可共用的 workflow 恢复动作建议。
+type WorkflowRunSuggestedAction struct {
+	Action           string         `json:"action"`
+	Tool             string         `json:"tool,omitempty"`
+	Priority         int            `json:"priority"`
+	Kind             string         `json:"kind,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	Args             map[string]any `json:"args,omitempty"`
+	NodeRunID        string         `json:"node_run_id,omitempty"`
+	NodeKey          string         `json:"node_key,omitempty"`
+	Status           string         `json:"status,omitempty"`
+	CheckpointKey    string         `json:"checkpoint_key,omitempty"`
+	Checkpoint       string         `json:"checkpoint,omitempty"`
+	Phase            string         `json:"phase,omitempty"`
+	ActiveNodeRunIDs []string       `json:"active_node_run_ids,omitempty"`
+	NodeRunIDs       []string       `json:"node_run_ids,omitempty"`
 }
 
 // WorkflowNodeRun 表示 workflow DAG 节点的一次执行尝试。

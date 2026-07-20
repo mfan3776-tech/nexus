@@ -1523,8 +1523,8 @@ function WorkflowRunItem({
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
-  const can_pause = run.status === "queued" || run.status === "running";
-  const can_cancel = isWorkflowRunActive(run);
+  const can_pause = run.recovery?.can_pause ?? (run.status === "queued" || run.status === "running");
+  const can_cancel = run.recovery?.can_cancel ?? isWorkflowRunActive(run);
   return (
     <div className="rounded-[8px] border border-(--divider-subtle-color) px-3 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">

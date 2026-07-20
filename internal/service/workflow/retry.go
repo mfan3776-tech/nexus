@@ -71,6 +71,7 @@ func (s *Service) RetryNodeRun(ctx context.Context, runID string, nodeRunID stri
 	}
 	updatedRun, err := s.dispatchRetriedNodeRun(ctx, *definition, *createdRun, latest, retry)
 	if updatedRun != nil {
+		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "node_retry_dispatched", *updatedRun)
 	}
 	return updatedRun, err

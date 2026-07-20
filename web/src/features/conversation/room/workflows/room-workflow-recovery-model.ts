@@ -21,10 +21,16 @@ export function isWorkflowRunActive(run: WorkflowRun): boolean {
 }
 
 export function workflowRunCanResumeFromSurface(run: WorkflowRun): boolean {
+  if (run.recovery) {
+    return run.recovery.can_resume;
+  }
   return run.status === "paused" || workflowRunNeedsManualResume(run);
 }
 
 export function workflowRunCanRedispatchActiveFromSurface(run: WorkflowRun): boolean {
+  if (run.recovery) {
+    return run.recovery.can_redispatch_active;
+  }
   if (run.status !== "queued" && run.status !== "running") {
     return false;
   }
@@ -32,6 +38,9 @@ export function workflowRunCanRedispatchActiveFromSurface(run: WorkflowRun): boo
 }
 
 export function workflowRunNeedsManualResume(run: WorkflowRun): boolean {
+  if (run.recovery) {
+    return run.recovery.next_action === "resume_workflow" && run.recovery.can_resume;
+  }
   if (run.status !== "queued" && run.status !== "running") {
     return false;
   }
@@ -39,12 +48,26 @@ export function workflowRunNeedsManualResume(run: WorkflowRun): boolean {
 }
 
 export function workflowRunHasActiveNode(run: WorkflowRun): boolean {
+  if (run.recovery) {
+    return Boolean(run.recovery.active_node_run_ids?.length);
+  }
   return latestWorkflowNodeRunAttempts(run.node_runs ?? []).some(workflowNodeRunIsActive);
 }
 
 export function workflowRunProgressFromSurface(run: WorkflowRun): WorkflowRunProgress {
   const latestNodeRuns = latestWorkflowNodeRunAttempts(run.node_runs ?? []);
-  const retryableNodeRuns = latestNodeRuns.filter(workflowNodeRunIsRetryable);
+  const retryableNodeRuns = retryableWorkflowNodeRuns(run, latestNodeRuns);
+  if (run.progress) {
+    return {
+      activeNodeCount: run.progress.active_node_count,
+      completedNodeCount: run.progress.completed_node_count,
+      failedNodeCount: run.progress.failed_node_count,
+      nodeCount: run.progress.node_count,
+      nodeRunCount: run.progress.node_run_count,
+      retryableNodeRuns,
+      runningNodeCount: run.progress.running_node_count,
+    };
+  }
   return {
     activeNodeCount: latestNodeRuns.filter(workflowNodeRunIsActiveStatus).length,
     completedNodeCount: latestNodeRuns.filter(workflowNodeRunIsTerminal).length,
@@ -54,6 +77,14 @@ export function workflowRunProgressFromSurface(run: WorkflowRun): WorkflowRunPro
     retryableNodeRuns,
     runningNodeCount: latestNodeRuns.filter((nodeRun) => nodeRun.status === "running").length,
   };
+}
+
+function retryableWorkflowNodeRuns(run: WorkflowRun, latestNodeRuns: WorkflowNodeRun[]): WorkflowNodeRun[] {
+  const retryableIds = new Set(run.recovery?.retryable_node_run_ids ?? []);
+  if (retryableIds.size === 0) {
+    return latestNodeRuns.filter(workflowNodeRunIsRetryable);
+  }
+  return latestNodeRuns.filter((nodeRun) => retryableIds.has(nodeRun.node_run_id));
 }
 
 export function latestWorkflowNodeRunAttempts(nodeRuns: WorkflowNodeRun[]): WorkflowNodeRun[] {

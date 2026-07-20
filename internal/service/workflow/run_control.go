@@ -31,6 +31,7 @@ func (s *Service) PauseRun(ctx context.Context, runID string, request protocol.P
 	}
 	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusPaused, "", nil, false, event)
 	if updatedRun != nil {
+		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "run_paused", *updatedRun)
 	}
 	return updatedRun, err
@@ -86,6 +87,7 @@ func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request p
 	}
 	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusCancelled, reason, &now, true, event)
 	if updatedRun != nil {
+		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "run_cancelled", *updatedRun)
 	}
 	return updatedRun, err

@@ -322,6 +322,7 @@ func (s *Service) ListRuns(ctx context.Context, ownerUserID string, filter workf
 	if err != nil {
 		return protocol.WorkflowRunList{}, err
 	}
+	items = workflowRunsWithRecovery(items)
 	return protocol.WorkflowRunList{Items: items}, nil
 }
 
@@ -347,6 +348,7 @@ func (s *Service) GetRun(ctx context.Context, ownerUserID string, runID string) 
 	if item == nil {
 		return nil, ErrRunNotFound
 	}
+	*item = workflowRunWithRecovery(*item)
 	return item, nil
 }
 
@@ -401,6 +403,7 @@ func (s *Service) createRunWithDefinition(ctx context.Context, definition protoc
 	}
 	updatedRun, err := s.dispatchCreatedRun(ctx, definition, createdRun)
 	if updatedRun != nil {
+		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "run_created", *updatedRun)
 	}
 	return updatedRun, err

@@ -3877,6 +3877,217 @@ func TestLatestWorkflowRunPhaseUsesMostRecentScriptPhase(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T) {
+	run := protocol.WorkflowRun{
+		RunID:  "run-recovery",
+		Status: protocol.WorkflowRunStatusRunning,
+		Events: []protocol.WorkflowEvent{
+			{Payload: map[string]any{"phases": []any{"Analyze"}}},
+			{Payload: map[string]any{"phases": []any{"Verify"}}},
+		},
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID:    "node-verify-old",
+				NodeKey:      "verify",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			},
+			{
+				NodeRunID:    "node-verify-latest",
+				NodeKey:      "verify",
+				Attempt:      2,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+			},
+			{
+				NodeRunID:    "node-agent",
+				NodeKey:      "agent",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusRunning,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				TaskID:       "task-1",
+			},
+			{
+				NodeRunID:    "node-child",
+				NodeKey:      "child",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusPending,
+				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+				Output:       map[string]any{"child_workflow_id": "wf-child"},
+			},
+		},
+	}
+
+	decorated := workflowRunWithRecovery(run)
+	if decorated.LatestPhase != "Verify" {
+		t.Fatalf("latest phase = %q", decorated.LatestPhase)
+	}
+	if decorated.Progress == nil {
+		t.Fatal("expected progress")
+	}
+	if decorated.Progress.NodeCount != 3 ||
+		decorated.Progress.NodeRunCount != 4 ||
+		decorated.Progress.ActiveNodeCount != 2 ||
+		decorated.Progress.CompletedNodeCount != 1 ||
+		decorated.Progress.FailedNodeCount != 1 ||
+		decorated.Progress.RetryableNodeCount != 1 {
+		t.Fatalf("progress = %+v", decorated.Progress)
+	}
+	if decorated.Recovery == nil {
+		t.Fatal("expected recovery")
+	}
+	if decorated.Recovery.State != "retryable_node" || decorated.Recovery.NextAction != "retry_workflow_node" {
+		t.Fatalf("recovery = %+v", decorated.Recovery)
+	}
+	if !decorated.Recovery.CanRetry || !decorated.Recovery.CanRedispatchActive || !decorated.Recovery.CanPause || !decorated.Recovery.CanCancel {
+		t.Fatalf("recovery capabilities = %+v", decorated.Recovery)
+	}
+	if got := strings.Join(decorated.Recovery.RetryableNodeRunIDs, ","); got != "node-verify-latest" {
+		t.Fatalf("retryable node ids = %q", got)
+	}
+	if got := strings.Join(decorated.Recovery.ActiveNodeRunIDs, ","); got != "node-agent,node-child" {
+		t.Fatalf("active node ids = %q", got)
+	}
+	if got := strings.Join(decorated.Recovery.RedispatchActiveNodeRunIDs, ","); got != "node-agent,node-child" {
+		t.Fatalf("redispatch node ids = %q", got)
+	}
+	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "retry_workflow_node"); action == nil ||
+		action.NodeRunID != "node-verify-latest" ||
+		workflowString(action.Args["node_run_id"]) != "node-verify-latest" {
+		t.Fatalf("retry action = %+v", action)
+	}
+	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "wait_for_active_nodes"); action == nil ||
+		strings.Join(action.ActiveNodeRunIDs, ",") != "node-agent,node-child" {
+		t.Fatalf("wait action = %+v", action)
+	}
+	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "redispatch_active_nodes"); action == nil ||
+		action.Args["redispatch_active"] != true ||
+		strings.Join(action.NodeRunIDs, ",") != "node-agent,node-child" {
+		t.Fatalf("redispatch action = %+v", action)
+	}
+}
+
+func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
+	run := protocol.WorkflowRun{
+		RunID:  "run-human",
+		Status: protocol.WorkflowRunStatusPaused,
+		Events: []protocol.WorkflowEvent{
+			{
+				EventType: "script_waiting_for_human",
+				Payload: map[string]any{
+					"human_calls": []any{
+						map[string]any{
+							"key":        "approve",
+							"checkpoint": "Approval",
+							"phase":      "Review",
+						},
+					},
+					"state": map[string]any{
+						"__human_checkpoints": map[string]any{
+							"approve": map[string]any{"status": "waiting"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	decorated := workflowRunWithRecovery(run)
+	if decorated.Recovery == nil {
+		t.Fatal("expected recovery")
+	}
+	if decorated.Recovery.State != "waiting_for_human" ||
+		decorated.Recovery.NextAction != "resume_workflow" ||
+		!decorated.Recovery.CanResume {
+		t.Fatalf("recovery = %+v", decorated.Recovery)
+	}
+	if workflowString(decorated.Recovery.WaitingHumanCheckpoint["key"]) != "approve" {
+		t.Fatalf("waiting human checkpoint = %+v", decorated.Recovery.WaitingHumanCheckpoint)
+	}
+	action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "resume_human_checkpoint")
+	if action == nil ||
+		action.CheckpointKey != "approve" ||
+		action.Checkpoint != "Approval" ||
+		action.Phase != "Review" ||
+		workflowString(action.Args["checkpoint_key"]) != "approve" {
+		t.Fatalf("human action = %+v", action)
+	}
+}
+
+func TestServiceDecoratesWorkflowRunsWithRecovery(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "recovery-flow",
+		Title:       "Recovery flow",
+		Script:      "return { status: 'pending' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.repo.CreateRun(ctx,
+		protocol.WorkflowRun{
+			RunID:       "run-service-recovery",
+			WorkflowID:  definition.WorkflowID,
+			OwnerUserID: "owner-1",
+			Status:      protocol.WorkflowRunStatusRunning,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		},
+		protocol.WorkflowEvent{
+			EventID:   "event-service-recovery",
+			RunID:     "run-service-recovery",
+			EventType: "script_yielded",
+			Payload:   map[string]any{"phases": []any{"Inspect"}},
+			CreatedAt: now,
+		},
+		[]protocol.WorkflowNodeRun{
+			{
+				NodeRunID:    "node-service-failed",
+				RunID:        "run-service-recovery",
+				NodeKey:      "inspect",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item, err := service.GetRun(ctx, "owner-1", "run-service-recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.LatestPhase != "Inspect" || item.Progress == nil || item.Progress.RetryableNodeCount != 1 ||
+		item.Recovery == nil || item.Recovery.NextAction != "retry_workflow_node" {
+		t.Fatalf("decorated run = %+v", item)
+	}
+	list, err := service.ListRuns(ctx, "owner-1", workflowstore.RunFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) == 0 || list.Items[0].Recovery == nil || list.Items[0].Progress == nil {
+		t.Fatalf("decorated list = %+v", list.Items)
+	}
+}
+
+func workflowRunSuggestedActionByName(items []protocol.WorkflowRunSuggestedAction, name string) *protocol.WorkflowRunSuggestedAction {
+	for index := range items {
+		if items[index].Action == name {
+			return &items[index]
+		}
+	}
+	return nil
+}
+
 func TestExecuteWorkflowScriptWithNodeYieldsAndResumesAgentCalls(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

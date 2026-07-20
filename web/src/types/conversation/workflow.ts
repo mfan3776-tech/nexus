@@ -164,6 +164,52 @@ export interface WorkflowNodeRun {
   updated_at: string;
 }
 
+export interface WorkflowRunProgress {
+  node_count: number;
+  node_run_count: number;
+  pending_node_count: number;
+  running_node_count: number;
+  active_node_count: number;
+  succeeded_node_count: number;
+  completed_node_count: number;
+  failed_node_count: number;
+  skipped_node_count: number;
+  cancelled_node_count: number;
+  retryable_node_count: number;
+}
+
+export interface WorkflowRunSuggestedAction {
+  action: string;
+  tool?: string;
+  priority: number;
+  kind?: string;
+  reason?: string;
+  args?: Record<string, unknown>;
+  node_run_id?: string;
+  node_key?: string;
+  status?: string;
+  checkpoint_key?: string;
+  checkpoint?: string;
+  phase?: string;
+  active_node_run_ids?: string[];
+  node_run_ids?: string[];
+}
+
+export interface WorkflowRunRecovery {
+  state?: string;
+  next_action?: string;
+  can_resume: boolean;
+  can_retry: boolean;
+  can_redispatch_active: boolean;
+  can_pause: boolean;
+  can_cancel: boolean;
+  active_node_run_ids?: string[];
+  redispatch_active_node_run_ids?: string[];
+  retryable_node_run_ids?: string[];
+  waiting_human_checkpoint?: Record<string, unknown>;
+  suggested_actions?: WorkflowRunSuggestedAction[];
+}
+
 export interface WorkflowRun {
   run_id: string;
   workflow_id: string;
@@ -178,6 +224,9 @@ export interface WorkflowRun {
   decision?: Record<string, unknown>;
   summary?: string;
   error?: string;
+  latest_phase?: string;
+  progress?: WorkflowRunProgress;
+  recovery?: WorkflowRunRecovery;
   node_runs?: WorkflowNodeRun[];
   events?: WorkflowEvent[];
   artifacts?: WorkflowArtifact[];

@@ -10,7 +10,7 @@ import (
 
 // ResumeRun 恢复一个可继续推进的 Room workflow run。
 func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
-	return s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
+	run, err := s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
 		IncludePaused: true,
 		Dispatch: workflowDispatchOptions{
 			RedispatchActiveCalls:  request.RedispatchActive,
@@ -23,6 +23,10 @@ func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.
 			Response:      request.Response,
 		},
 	})
+	if run != nil {
+		*run = workflowRunWithRecovery(*run)
+	}
+	return run, err
 }
 
 // ResumeActiveRuns 恢复匹配范围内仍可推进的 workflow runs。
@@ -47,7 +51,7 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 	items := make([]protocol.WorkflowRun, 0, len(runs))
 	for _, run := range runs {
 		if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusAutoResumable(run.Status) {
-			items = append(items, run)
+			items = append(items, workflowRunWithRecovery(run))
 			continue
 		}
 		resumed, resumeErr := s.resumeWorkflowRun(ctx, request.OwnerUserID, run.RunID, workflowResumeOptions{
@@ -66,7 +70,7 @@ func (s *Service) ResumeActiveRuns(ctx context.Context, request protocol.ResumeW
 		if resumed == nil {
 			continue
 		}
-		items = append(items, *resumed)
+		items = append(items, workflowRunWithRecovery(*resumed))
 	}
 	return protocol.WorkflowRunList{Items: items}, nil
 }

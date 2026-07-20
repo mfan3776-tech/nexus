@@ -472,9 +472,9 @@ Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Ro
 | PATCH | `/workflows/{workflow_id}` | 更新 workflow 定义；文件同步 workflow 只能修改源文件 | `{ title?, description?, command_name?, command_enabled?, status?, script?, metadata? }` | `updateWorkflowApi` |
 | GET | `/workflow-commands` | 可发现 slash command 目录；query: `room_id?` | — | `listWorkflowCommandsApi` |
 | POST | `/workflow-commands/{command_name}/runs` | 通过 slash command 创建 workflow run，并自动绑定当前 Room/Goal 输入 | `CreateWorkflowRunInput` | `createWorkflowCommandRunApi` |
-| GET | `/workflow-runs` | workflow run 列表；query: `workflow_id?`, `room_id?`, `conversation_id?`, `goal_id?`, `goal_scope?`, `limit?` | — | `listWorkflowRunsApi` |
+| GET | `/workflow-runs` | workflow run 列表；query: `workflow_id?`, `room_id?`, `conversation_id?`, `goal_id?`, `goal_scope?`, `limit?`；每个 run 返回 `latest_phase`、`progress` 和 `recovery` 恢复投影 | — | `listWorkflowRunsApi` |
 | POST | `/workflows/{workflow_id}/runs` | 创建 workflow run | `CreateWorkflowRunInput` | `createWorkflowRunApi` |
-| GET | `/workflow-runs/{run_id}` | workflow run 详情，包含节点尝试、事件和 artifacts | — | — |
+| GET | `/workflow-runs/{run_id}` | workflow run 详情，包含节点尝试、事件、artifacts、`latest_phase`、latest-attempt `progress` 和 `recovery.suggested_actions` | — | — |
 | POST | `/workflow-runs/resume-active` | 批量恢复指定 Room/Goal 范围内仍可推进的 run；`redispatch_active` 仅用于已确认 active node 任务或 child workflow 启动断线/丢失的恢复 | `{ workflow_id?, room_id?, conversation_id?, goal_id?, goal_scope?, limit?, reason?, redispatch_active? }` | `resumeActiveWorkflowRunsApi` |
 | POST | `/workflow-runs/{run_id}/resume` | 恢复暂停、缺失任务或 human checkpoint 等可恢复 run；`redispatch_active` 可显式重派发已断线的 active node 任务或 child workflow 启动 | `{ reason?, checkpoint_key?, response?, redispatch_active? }` | `resumeWorkflowRunApi` |
 | POST | `/workflow-runs/{run_id}/pause` | 暂停自动推进 | `{ reason? }` | `pauseWorkflowRunApi` |
@@ -482,6 +482,8 @@ Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Ro
 | POST | `/workflow-runs/{run_id}/node-runs/{node_run_id}/retry` | 重试失败、取消或跳过的最新节点尝试 | `{ reason?, input? }` | `retryWorkflowNodeRunApi` |
 
 `CreateWorkflowRunInput` 字段：`room_id`、`conversation_id`、`session_key`、`goal_id`、`goal_task_id`、`input`、`decision`。前端 `createWorkflowRunWithCurrentGoalApi` 和 `createWorkflowCommandRunWithCurrentGoalApi` 会读取当前 Goal，并把 token budget 快照写入 `input.goal_budget`。
+
+HTTP `WorkflowRun.recovery` 是从当前 run 事件和 latest-attempt node runs 派生的恢复视图，包含 `state`、`next_action`、`can_resume`、`can_retry`、`can_redispatch_active`、`can_pause`、`can_cancel`、`active_node_run_ids`、`redispatch_active_node_run_ids`、`retryable_node_run_ids`、`waiting_human_checkpoint` 和 `suggested_actions`。该视图不持久化到数据库，由 service 层统一生成，供 Room Workflow surface、Goal loop 和后续 runtime 恢复入口共享。
 
 Room runtime 内建 `nexus_workflow` MCP server 暴露给模型的工具包括：`list_workflow_templates`、`create_workflow`、`list_workflows`、`get_workflow_definition`、`start_workflow`、`list_workflow_runs`、`get_workflow_run`、`pause_workflow`、`cancel_workflow`、`resume_workflow`、`retry_workflow_node`。`list_workflow_runs` 和 `get_workflow_run` 的 `recovery` 摘要包含 `can_resume`、`can_redispatch_active`、`active_node_runs`、`redispatch_active_node_runs`、`retryable_node_runs`、`waiting_human_checkpoint`、兼容旧输出的 `suggested_tools`，以及带优先级、原因、目标节点/检查点和 ready-to-call MCP 参数的 `suggested_actions`，供 Room agent 区分等待、普通恢复、节点重试和显式 active redispatch。
 
