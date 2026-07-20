@@ -891,6 +891,21 @@ type workflowRunProgress struct {
 }
 
 func workflowRunProgressOutput(run protocol.WorkflowRun) map[string]any {
+	if run.Progress != nil {
+		return map[string]any{
+			"node_count":           run.Progress.NodeCount,
+			"node_run_count":       run.Progress.NodeRunCount,
+			"pending_node_count":   run.Progress.PendingNodeCount,
+			"running_node_count":   run.Progress.RunningNodeCount,
+			"active_node_count":    run.Progress.ActiveNodeCount,
+			"succeeded_node_count": run.Progress.SucceededNodeCount,
+			"completed_node_count": run.Progress.CompletedNodeCount,
+			"failed_node_count":    run.Progress.FailedNodeCount,
+			"skipped_node_count":   run.Progress.SkippedNodeCount,
+			"cancelled_node_count": run.Progress.CancelledNodeCount,
+			"retryable_node_count": run.Progress.RetryableNodeCount,
+		}
+	}
 	progress := workflowRunProgressSnapshot(run)
 	return map[string]any{
 		"node_count":           progress.NodeCount,
@@ -1013,55 +1028,6 @@ func workflowRunStateOutput(run protocol.WorkflowRun) map[string]any {
 	return state
 }
 
-func workflowWaitingHumanCheckpoint(run protocol.WorkflowRun) map[string]any {
-	state := workflowRunStateOutput(run)
-	checkpoints, _ := workflowPayloadMap(state["__human_checkpoints"])
-	if len(checkpoints) == 0 {
-		return nil
-	}
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		event := run.Events[index]
-		if event.EventType != "script_waiting_for_human" {
-			continue
-		}
-		for _, call := range workflowPayloadMapList(event.Payload["human_calls"]) {
-			key := strings.TrimSpace(stringValue(call["key"]))
-			if key == "" || !workflowHumanCheckpointIsWaiting(checkpoints[key]) {
-				continue
-			}
-			result := cloneWorkflowPayloadMap(call)
-			result["key"] = key
-			return result
-		}
-	}
-	return nil
-}
-
-func workflowPayloadMapList(value any) []map[string]any {
-	switch typed := value.(type) {
-	case []map[string]any:
-		return typed
-	case []any:
-		items := make([]map[string]any, 0, len(typed))
-		for _, raw := range typed {
-			if item, ok := workflowPayloadMap(raw); ok {
-				items = append(items, item)
-			}
-		}
-		return items
-	default:
-		return nil
-	}
-}
-
-func workflowHumanCheckpointIsWaiting(value any) bool {
-	item, ok := workflowPayloadMap(value)
-	if !ok {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(stringValue(item["status"])), "waiting")
-}
-
 func workflowPayloadMap(value any) (map[string]any, bool) {
 	source, ok := value.(map[string]any)
 	if !ok {
@@ -1105,6 +1071,9 @@ func workflowArtifactOutputs(items []protocol.WorkflowArtifact) []map[string]any
 }
 
 func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
+	if run.Recovery != nil {
+		return workflowNodeRunOutputsByIDs(run.NodeRuns, run.Recovery.RetryableNodeRunIDs)
+	}
 	result := []map[string]any{}
 	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
 		if isRetryableNodeStatus(item.Status) {
@@ -1114,295 +1083,132 @@ func retryableNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 	return result
 }
 
-func redispatchActiveNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
-	result := []map[string]any{}
-	if run.Status != protocol.WorkflowRunStatusQueued && run.Status != protocol.WorkflowRunStatusRunning {
-		return result
-	}
-	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
-		if workflowNodeRunCanRedispatchActive(item) {
-			result = append(result, workflowNodeRunOutput(item))
+func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
+	if run.Recovery == nil {
+		return map[string]any{
+			"state":                       string(run.Status),
+			"next_action":                 "none",
+			"can_resume":                  false,
+			"can_retry":                   false,
+			"can_redispatch_active":       false,
+			"can_pause":                   false,
+			"can_cancel":                  !isTerminalWorkflowRunStatus(run.Status),
+			"active_node_runs":            []map[string]any{},
+			"redispatch_active_node_runs": []map[string]any{},
+			"retryable_node_runs":         []map[string]any{},
+			"waiting_human_checkpoint":    map[string]any(nil),
+			"suggested_actions":           []map[string]any{},
+			"suggested_tools":             []map[string]any{},
 		}
 	}
-	return result
-}
-
-func workflowRecoveryOutput(run protocol.WorkflowRun) map[string]any {
-	activeNodes := activeNodeRunOutputs(run)
-	retryableNodes := retryableNodeRunOutputs(run)
-	redispatchActiveNodes := redispatchActiveNodeRunOutputs(run)
-	waitingHuman := workflowWaitingHumanCheckpoint(run)
-	canResume := canResumeWorkflowRun(run, activeNodes, waitingHuman)
-	canPause := canPauseWorkflowRun(run.Status)
-	canCancel := !isTerminalWorkflowRunStatus(run.Status)
+	activeNodes := workflowNodeRunOutputsByIDs(run.NodeRuns, run.Recovery.ActiveNodeRunIDs)
+	retryableNodes := workflowNodeRunOutputsByIDs(run.NodeRuns, run.Recovery.RetryableNodeRunIDs)
+	redispatchActiveNodes := workflowNodeRunOutputsByIDs(run.NodeRuns, run.Recovery.RedispatchActiveNodeRunIDs)
+	waitingHuman := cloneWorkflowPayloadMap(run.Recovery.WaitingHumanCheckpoint)
+	suggestedActions := workflowRecoverySuggestedActionOutputs(run.Recovery.SuggestedActions)
 	return map[string]any{
-		"state":                       workflowRecoveryState(run, activeNodes, retryableNodes, waitingHuman),
-		"next_action":                 workflowRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman),
-		"can_resume":                  canResume,
-		"can_retry":                   len(retryableNodes) > 0,
-		"can_redispatch_active":       len(redispatchActiveNodes) > 0,
-		"can_pause":                   canPause,
-		"can_cancel":                  canCancel,
+		"state":                       run.Recovery.State,
+		"next_action":                 run.Recovery.NextAction,
+		"can_resume":                  run.Recovery.CanResume,
+		"can_retry":                   run.Recovery.CanRetry,
+		"can_redispatch_active":       run.Recovery.CanRedispatchActive,
+		"can_pause":                   run.Recovery.CanPause,
+		"can_cancel":                  run.Recovery.CanCancel,
 		"active_node_runs":            activeNodes,
 		"redispatch_active_node_runs": redispatchActiveNodes,
 		"retryable_node_runs":         retryableNodes,
 		"waiting_human_checkpoint":    waitingHuman,
-		"suggested_actions":           workflowRecoverySuggestedActions(run, activeNodes, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel),
-		"suggested_tools":             workflowRecoverySuggestedTools(run, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel),
+		"suggested_actions":           suggestedActions,
+		"suggested_tools":             workflowRecoverySuggestedTools(run.Recovery.SuggestedActions),
 	}
 }
 
-func workflowRecoveryState(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any, waitingHuman map[string]any) string {
-	if len(retryableNodes) > 0 {
-		return "retryable_node"
-	}
-	if len(waitingHuman) > 0 {
-		return "waiting_for_human"
-	}
-	if len(activeNodes) > 0 {
-		return "waiting_for_node"
-	}
-	switch run.Status {
-	case protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning:
-		return "resumable"
-	case protocol.WorkflowRunStatusPaused:
-		return "paused"
-	case protocol.WorkflowRunStatusSucceeded:
-		return "succeeded"
-	case protocol.WorkflowRunStatusFailed:
-		return "failed"
-	case protocol.WorkflowRunStatusCancelled:
-		return "cancelled"
-	default:
-		return string(run.Status)
-	}
-}
-
-func workflowRecoveryNextAction(run protocol.WorkflowRun, activeNodes []map[string]any, retryableNodes []map[string]any, waitingHuman map[string]any) string {
-	if len(retryableNodes) > 0 {
-		return "retry_workflow_node"
-	}
-	if len(waitingHuman) > 0 {
-		return "resume_workflow"
-	}
-	if len(activeNodes) > 0 {
-		return "wait_for_active_nodes"
-	}
-	if isWorkflowRunResumable(run.Status) {
-		return "resume_workflow"
-	}
-	return "none"
-}
-
-func workflowRecoverySuggestedTools(
-	run protocol.WorkflowRun,
-	retryableNodes []map[string]any,
-	redispatchActiveNodes []map[string]any,
-	waitingHuman map[string]any,
-	canResume bool,
-	canPause bool,
-	canCancel bool,
-) []map[string]any {
+func workflowRecoverySuggestedTools(actions []protocol.WorkflowRunSuggestedAction) []map[string]any {
 	result := []map[string]any{}
-	for _, item := range retryableNodes {
-		nodeRunID := workflowStringValue(item["node_run_id"])
-		if nodeRunID == "" {
+	for _, action := range actions {
+		toolName := strings.TrimSpace(action.Tool)
+		if toolName == "" {
 			continue
 		}
-		result = append(result, map[string]any{
-			"name": "retry_workflow_node",
-			"args": map[string]any{
-				"run_id":      run.RunID,
-				"node_run_id": nodeRunID,
-			},
-		})
-	}
-	if canResume {
-		resumeArgs := map[string]any{"run_id": run.RunID}
-		if checkpointKey := workflowStringValue(waitingHuman["key"]); checkpointKey != "" {
-			resumeArgs["checkpoint_key"] = checkpointKey
+		item := map[string]any{"name": toolName}
+		if len(action.Args) > 0 {
+			item["args"] = action.Args
 		}
-		result = append(result, map[string]any{
-			"name": "resume_workflow",
-			"args": resumeArgs,
-		})
-	}
-	if len(redispatchActiveNodes) > 0 {
-		result = append(result, map[string]any{
-			"name": "resume_workflow",
-			"args": map[string]any{
-				"run_id":            run.RunID,
-				"redispatch_active": true,
-			},
-			"when": "Only use when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
-		})
-	}
-	if canPause {
-		result = append(result, map[string]any{
-			"name": "pause_workflow",
-			"args": map[string]any{"run_id": run.RunID},
-		})
-	}
-	if canCancel {
-		result = append(result, map[string]any{
-			"name": "cancel_workflow",
-			"args": map[string]any{"run_id": run.RunID},
-		})
+		if action.Action == "redispatch_active_nodes" {
+			item["when"] = "Only use when the listed active node task or child workflow startup is known stale, disconnected, or lost."
+		}
+		result = append(result, item)
 	}
 	return result
 }
 
-func workflowRecoverySuggestedActions(
-	run protocol.WorkflowRun,
-	activeNodes []map[string]any,
-	retryableNodes []map[string]any,
-	redispatchActiveNodes []map[string]any,
-	waitingHuman map[string]any,
-	canResume bool,
-	canPause bool,
-	canCancel bool,
-) []map[string]any {
-	result := []map[string]any{}
-	for _, item := range retryableNodes {
-		nodeRunID := workflowStringValue(item["node_run_id"])
-		if nodeRunID == "" {
-			continue
+func workflowRecoverySuggestedActionOutputs(actions []protocol.WorkflowRunSuggestedAction) []map[string]any {
+	result := make([]map[string]any, 0, len(actions))
+	for _, action := range actions {
+		item := map[string]any{
+			"action":   action.Action,
+			"priority": action.Priority,
 		}
-		action := workflowRecoveryAction(
-			"retry_workflow_node",
-			"retry_workflow_node",
-			10,
-			"primary",
-			"Retry the latest failed, cancelled, or skipped node attempt before restarting the workflow.",
-			map[string]any{
-				"run_id":      run.RunID,
-				"node_run_id": nodeRunID,
-			},
-		)
-		workflowRecoveryActionSetString(action, "node_run_id", nodeRunID)
-		workflowRecoveryActionSetString(action, "node_key", workflowStringValue(item["node_key"]))
-		workflowRecoveryActionSetString(action, "status", workflowStringValue(item["status"]))
-		result = append(result, action)
-	}
-	if len(waitingHuman) > 0 && canResume {
-		resumeArgs := map[string]any{"run_id": run.RunID}
-		checkpointKey := workflowStringValue(waitingHuman["key"])
-		if checkpointKey != "" {
-			resumeArgs["checkpoint_key"] = checkpointKey
+		workflowRecoveryOutputSetString(item, "tool", action.Tool)
+		workflowRecoveryOutputSetString(item, "kind", action.Kind)
+		workflowRecoveryOutputSetString(item, "reason", action.Reason)
+		if len(action.Args) > 0 {
+			item["args"] = action.Args
 		}
-		action := workflowRecoveryAction(
-			"resume_human_checkpoint",
-			"resume_workflow",
-			10,
-			"primary",
-			"Resume the workflow by answering the waiting human checkpoint.",
-			resumeArgs,
-		)
-		workflowRecoveryActionSetString(action, "checkpoint_key", checkpointKey)
-		workflowRecoveryActionSetString(action, "checkpoint", workflowStringValue(waitingHuman["checkpoint"]))
-		workflowRecoveryActionSetString(action, "phase", workflowStringValue(waitingHuman["phase"]))
-		result = append(result, action)
-	} else if canResume {
-		result = append(result, workflowRecoveryAction(
-			"resume_workflow",
-			"resume_workflow",
-			10,
-			"primary",
-			"Resume the workflow because it has no active node task but is still queued or running.",
-			map[string]any{"run_id": run.RunID},
-		))
-	}
-	if len(activeNodes) > 0 {
-		action := workflowRecoveryAction(
-			"wait_for_active_nodes",
-			"",
-			20,
-			"wait",
-			"Active node tasks or child workflows are still running; wait for their callbacks before resuming.",
-			nil,
-		)
-		action["active_node_run_ids"] = workflowNodeRunIDsFromOutputs(activeNodes)
-		result = append(result, action)
-	}
-	if len(redispatchActiveNodes) > 0 {
-		action := workflowRecoveryAction(
-			"redispatch_active_nodes",
-			"resume_workflow",
-			30,
-			"fallback",
-			"Only redispatch when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
-			map[string]any{
-				"run_id":            run.RunID,
-				"redispatch_active": true,
-			},
-		)
-		action["node_run_ids"] = workflowNodeRunIDsFromOutputs(redispatchActiveNodes)
-		result = append(result, action)
-	}
-	if canPause {
-		result = append(result, workflowRecoveryAction(
-			"pause_workflow",
-			"pause_workflow",
-			80,
-			"control",
-			"Pause automatic workflow progress while preserving the run for later resume.",
-			map[string]any{"run_id": run.RunID},
-		))
-	}
-	if canCancel {
-		result = append(result, workflowRecoveryAction(
-			"cancel_workflow",
-			"cancel_workflow",
-			90,
-			"control",
-			"Cancel this workflow run when the objective is obsolete or the run should not continue.",
-			map[string]any{"run_id": run.RunID},
-		))
+		workflowRecoveryOutputSetString(item, "node_run_id", action.NodeRunID)
+		workflowRecoveryOutputSetString(item, "node_key", action.NodeKey)
+		workflowRecoveryOutputSetString(item, "status", action.Status)
+		workflowRecoveryOutputSetString(item, "checkpoint_key", action.CheckpointKey)
+		workflowRecoveryOutputSetString(item, "checkpoint", action.Checkpoint)
+		workflowRecoveryOutputSetString(item, "phase", action.Phase)
+		if len(action.ActiveNodeRunIDs) > 0 {
+			item["active_node_run_ids"] = action.ActiveNodeRunIDs
+		}
+		if len(action.NodeRunIDs) > 0 {
+			item["node_run_ids"] = action.NodeRunIDs
+		}
+		result = append(result, item)
 	}
 	return result
 }
 
-func workflowRecoveryAction(action string, tool string, priority int, kind string, reason string, args map[string]any) map[string]any {
-	item := map[string]any{
-		"action":   action,
-		"priority": priority,
-		"kind":     kind,
-		"reason":   reason,
-	}
-	if strings.TrimSpace(tool) != "" {
-		item["tool"] = tool
-	}
-	if len(args) > 0 {
-		item["args"] = args
-	}
-	return item
-}
-
-func workflowRecoveryActionSetString(action map[string]any, key string, value string) {
+func workflowRecoveryOutputSetString(output map[string]any, key string, value string) {
 	value = strings.TrimSpace(value)
 	if value != "" {
-		action[key] = value
+		output[key] = value
 	}
 }
 
-func workflowNodeRunIDsFromOutputs(items []map[string]any) []string {
-	result := []string{}
-	seen := map[string]struct{}{}
-	for _, item := range items {
-		nodeRunID := workflowStringValue(item["node_run_id"])
+func workflowNodeRunOutputsByIDs(nodeRuns []protocol.WorkflowNodeRun, ids []string) []map[string]any {
+	if len(ids) == 0 {
+		return []map[string]any{}
+	}
+	byID := make(map[string]protocol.WorkflowNodeRun, len(nodeRuns))
+	for _, nodeRun := range nodeRuns {
+		nodeRunID := strings.TrimSpace(nodeRun.NodeRunID)
+		if nodeRunID != "" {
+			byID[nodeRunID] = nodeRun
+		}
+	}
+	result := make([]map[string]any, 0, len(ids))
+	for _, rawID := range ids {
+		nodeRunID := strings.TrimSpace(rawID)
 		if nodeRunID == "" {
 			continue
 		}
-		if _, exists := seen[nodeRunID]; exists {
+		if nodeRun, ok := byID[nodeRunID]; ok {
+			result = append(result, workflowNodeRunOutput(nodeRun))
 			continue
 		}
-		seen[nodeRunID] = struct{}{}
-		result = append(result, nodeRunID)
+		result = append(result, map[string]any{"node_run_id": nodeRunID})
 	}
 	return result
 }
 
-func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
+func activeNodeRunIDs(run protocol.WorkflowRun) []string {
+	if run.Recovery != nil {
+		return append([]string(nil), run.Recovery.ActiveNodeRunIDs...)
+	}
 	result := []map[string]any{}
 	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
 		if strings.TrimSpace(item.TaskID) == "" && !activeWorkflowChildNodeRun(item) {
@@ -1413,7 +1219,13 @@ func activeNodeRunOutputs(run protocol.WorkflowRun) []map[string]any {
 			result = append(result, workflowNodeRunOutput(item))
 		}
 	}
-	return result
+	ids := make([]string, 0, len(result))
+	for _, item := range result {
+		if id := workflowStringValue(item["node_run_id"]); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func activeWorkflowChildNodeRun(item protocol.WorkflowNodeRun) bool {
@@ -1431,16 +1243,6 @@ func firstWorkflowNodeString(source map[string]any, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func activeNodeRunIDs(run protocol.WorkflowRun) []string {
-	result := []string{}
-	for _, item := range latestWorkflowNodeRunAttempts(run.NodeRuns) {
-		if item.Status == protocol.WorkflowNodeRunStatusRunning {
-			result = append(result, item.NodeRunID)
-		}
-	}
-	return result
 }
 
 func latestWorkflowNodeRunAttempts(items []protocol.WorkflowNodeRun) []protocol.WorkflowNodeRun {
@@ -1489,62 +1291,6 @@ func isRetryableNodeStatus(status protocol.WorkflowNodeRunStatus) bool {
 	}
 }
 
-func isWorkflowRunResumable(status protocol.WorkflowRunStatus) bool {
-	switch status {
-	case protocol.WorkflowRunStatusQueued,
-		protocol.WorkflowRunStatusRunning,
-		protocol.WorkflowRunStatusPaused:
-		return true
-	default:
-		return false
-	}
-}
-
-func canResumeWorkflowRun(run protocol.WorkflowRun, activeNodes []map[string]any, waitingHuman map[string]any) bool {
-	if run.Status == protocol.WorkflowRunStatusPaused {
-		return true
-	}
-	if len(waitingHuman) > 0 {
-		return true
-	}
-	if run.Status == protocol.WorkflowRunStatusQueued || run.Status == protocol.WorkflowRunStatusRunning {
-		return len(activeNodes) == 0
-	}
-	return false
-}
-
-func workflowNodeRunCanRedispatchActive(item protocol.WorkflowNodeRun) bool {
-	switch item.Status {
-	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
-	default:
-		return false
-	}
-	if item.Status == protocol.WorkflowNodeRunStatusRunning && strings.TrimSpace(item.TaskID) != "" {
-		return true
-	}
-	return workflowNodeRunHasRecoverableChildStartup(item)
-}
-
-func workflowNodeRunHasRecoverableChildStartup(item protocol.WorkflowNodeRun) bool {
-	if item.ExecutorType != protocol.WorkflowExecutorTypeWorkflow {
-		return false
-	}
-	return (firstWorkflowNodeString(item.Output, "child_workflow_id") != "" ||
-		firstWorkflowNodeString(item.Input, "child_workflow_id") != "") &&
-		firstWorkflowNodeString(item.Output, "child_run_id") == "" &&
-		firstWorkflowNodeString(item.Input, "child_run_id") == ""
-}
-
-func canPauseWorkflowRun(status protocol.WorkflowRunStatus) bool {
-	switch status {
-	case protocol.WorkflowRunStatusQueued,
-		protocol.WorkflowRunStatusRunning:
-		return true
-	default:
-		return false
-	}
-}
-
 func isTerminalWorkflowRunStatus(status protocol.WorkflowRunStatus) bool {
 	switch status {
 	case protocol.WorkflowRunStatusSucceeded,
@@ -1557,6 +1303,9 @@ func isTerminalWorkflowRunStatus(status protocol.WorkflowRunStatus) bool {
 }
 
 func latestRunPhaseValue(run protocol.WorkflowRun) string {
+	if value := strings.TrimSpace(run.LatestPhase); value != "" {
+		return value
+	}
 	for index := len(run.Events) - 1; index >= 0; index-- {
 		payload := run.Events[index].Payload
 		if value := workflowStringValue(payload["latest_phase"]); value != "" {
