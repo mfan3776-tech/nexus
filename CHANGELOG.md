@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 - Added first-class JS `agent()` target and subagent task options so workflow scripts can pass `targetAgentId`, `targetAgentIds`, `targetAgentName`, task metadata, and artifact hints without manually shaping metadata.
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.
+- Added Claude project workflow run JSON trace discovery from `~/.claude/projects/*/*/workflows/*.json`, preserving run status, args, progress, token/tool totals, and script-path merge identity as synced workflow metadata.
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.

@@ -466,7 +466,7 @@ Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Ro
 | 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
 |------|------|------|---------------|---------|
 | GET | `/workflow-templates` | 内建 workflow 创建模板目录，包含模板 ID、阶段、能力和建议命令前缀；生成脚本会写入 durable `state()` cursor 与摘要 checkpoint | — | `listWorkflowTemplatesApi` |
-| GET | `/workflows` | workflow 定义列表；query: `room_id?` | — | `listWorkflowsApi` |
+| GET | `/workflows` | workflow 定义列表；query: `room_id?`；文件同步定义会携带 Claude workflow JS 文件或 project run JSON trace metadata | — | `listWorkflowsApi` |
 | POST | `/workflows` | 创建 workflow 定义；空脚本时按 `template_id` 生成模板脚本 | `{ scope?, room_id?, name, title, description?, template_id?, command_name?, command_enabled?, script?, nodes?, metadata? }` | `createWorkflowApi` |
 | GET | `/workflows/{workflow_id}` | workflow 定义详情 | — | — |
 | PATCH | `/workflows/{workflow_id}` | 更新 workflow 定义；文件同步 workflow 只能修改源文件 | `{ title?, description?, command_name?, command_enabled?, status?, script?, metadata? }` | `updateWorkflowApi` |

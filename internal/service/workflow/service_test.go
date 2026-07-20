@@ -6162,6 +6162,109 @@ return await agent("research " + args, { label: "research" })
 	}
 }
 
+func TestClaudeProjectWorkflowTraceMergesWithScriptDefinition(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 6, 16, 30, 0, 0, time.UTC)
+	}
+	home := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", home)
+	projectWorkflowDir := filepath.Join(home, ".claude", "projects", "-tmp-workspace", "session-1", "workflows")
+	projectScriptDir := filepath.Join(projectWorkflowDir, "scripts")
+	if err := os.MkdirAll(projectScriptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(projectScriptDir, "deep-research-wf_123.js")
+	currentScript := `export const meta = {
+  name: 'deep-research',
+  description: 'Current script from Claude project trace',
+  whenToUse: 'Use the current JS script when a run trace points at it',
+  phases: [{ title: 'Scope', detail: 'Decompose the topic' }],
+}
+return await agent("research " + args, { label: "research" })
+`
+	if err := os.WriteFile(scriptPath, []byte(currentScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tracePath := filepath.Join(projectWorkflowDir, "wf_123.json")
+	trace := fmt.Sprintf(`{
+  "runId": "wf_123",
+  "workflowName": "deep-research",
+  "scriptPath": %q,
+  "script": "export const meta = { name: 'deep-research', description: 'stale trace copy' }\nreturn 'stale'",
+  "status": "killed",
+  "summary": "Trace summary",
+  "args": { "question": "workflow parity" },
+  "defaultModel": "claude-opus-4-8",
+  "durationMs": 2500,
+  "agentCount": 3,
+  "totalTokens": 12345,
+  "totalToolCalls": 7,
+  "workflowProgress": [{ "type": "workflow_phase", "index": 1, "title": "Scope" }],
+  "logs": ["started", "stopped"]
+}`, scriptPath)
+	if err := os.WriteFile(tracePath, []byte(trace), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs(DefaultWorkflowFileDirs(workspace, nil))
+
+	commands, err := service.ListCommands(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command protocol.WorkflowCommand
+	for _, item := range commands.Items {
+		if item.CommandName == "deep-research" {
+			command = item
+			break
+		}
+	}
+	if command.WorkflowID == "" || command.Source != "workflow" || !command.Enabled {
+		t.Fatalf("project workflow trace command = %+v", commands.Items)
+	}
+	definition, err := service.GetDefinition(ctx, "owner-1", command.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traceMetadata, ok := workflowMap(definition.Metadata["claude_run_trace"])
+	if !ok {
+		t.Fatalf("missing claude trace metadata: %+v", definition.Metadata)
+	}
+	args, ok := workflowMap(traceMetadata["args"])
+	if !ok {
+		t.Fatalf("trace args = %+v", traceMetadata["args"])
+	}
+	progress, ok := traceMetadata["workflow_progress"].([]any)
+	if !ok || len(progress) != 1 {
+		t.Fatalf("trace progress = %+v", traceMetadata["workflow_progress"])
+	}
+	phases, ok := definition.Metadata["phases"].([]any)
+	if !ok || len(phases) != 1 {
+		t.Fatalf("definition phases = %+v", definition.Metadata["phases"])
+	}
+	if definition.Name != "deep-research" ||
+		definition.Description != "Current script from Claude project trace" ||
+		!strings.Contains(definition.Script, "Current script from Claude project trace") ||
+		strings.Contains(definition.Script, "stale trace copy") ||
+		workflowString(definition.Metadata["source"]) != "file" ||
+		workflowString(definition.Metadata["file_source_type"]) != "claude_project_run_trace" ||
+		workflowString(definition.Metadata["file_path"]) != scriptPath ||
+		workflowString(definition.Metadata["trace_path"]) != tracePath ||
+		workflowString(definition.Metadata["source_script_path"]) != scriptPath ||
+		workflowString(definition.Metadata["when_to_use"]) != "Use the current JS script when a run trace points at it" ||
+		workflowString(traceMetadata["run_id"]) != "wf_123" ||
+		workflowString(traceMetadata["status"]) != "killed" ||
+		workflowString(traceMetadata["default_model"]) != "claude-opus-4-8" ||
+		workflowString(traceMetadata["total_tokens"]) != "12345" ||
+		workflowString(traceMetadata["total_tool_calls"]) != "7" ||
+		workflowString(traceMetadata["logs_count"]) != "2" ||
+		workflowString(args["question"]) != "workflow parity" {
+		t.Fatalf("project workflow trace definition = %+v", definition)
+	}
+}
+
 func TestFileWorkflowDisappearsWhenSourceFileIsRemoved(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

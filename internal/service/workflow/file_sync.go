@@ -40,6 +40,7 @@ func DefaultWorkflowFileDirs(workspacePath string, extra []string) []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, ".claude", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "projects", "*", "*", "workflows", "scripts"))
+		dirs = append(dirs, filepath.Join(home, ".claude", "projects", "*", "*", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "marketplaces", "*", "plugins", "*", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "marketplaces", "*", "external_plugins", "*", "workflows"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "plugins", "cache", "*", "*", "*", "workflows"))
@@ -70,15 +71,30 @@ func (s *Service) syncFileDefinitions(ctx context.Context, ownerUserID string) (
 			return seen, err
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || filepath.Ext(entry.Name()) != ".js" {
+			if entry.IsDir() {
 				continue
 			}
 			path := filepath.Join(dir, entry.Name())
-			seen[path] = struct{}{}
-			definition, err := s.definitionFromWorkflowFile(path, ownerUserID)
-			if err != nil {
-				return seen, err
+			var definition protocol.WorkflowDefinition
+			switch filepath.Ext(entry.Name()) {
+			case ".js":
+				definition, err = s.definitionFromWorkflowFile(path, ownerUserID)
+				if err != nil {
+					return seen, err
+				}
+			case ".json":
+				var ok bool
+				definition, ok, err = s.definitionFromClaudeWorkflowTraceFile(path, ownerUserID)
+				if err != nil {
+					return seen, err
+				}
+				if !ok {
+					continue
+				}
+			default:
+				continue
 			}
+			seenWorkflowDefinitionSourcePaths(seen, definition, path)
 			if _, err := s.repo.UpsertFileDefinition(ctx, definition); err != nil {
 				return seen, err
 			}
@@ -130,6 +146,130 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}, nil
+}
+
+func (s *Service) definitionFromClaudeWorkflowTraceFile(path string, ownerUserID string) (protocol.WorkflowDefinition, bool, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return protocol.WorkflowDefinition{}, false, err
+	}
+	var trace map[string]any
+	if err := json.Unmarshal(body, &trace); err != nil {
+		return protocol.WorkflowDefinition{}, false, nil
+	}
+	script := workflowString(trace["script"])
+	if script == "" {
+		return protocol.WorkflowDefinition{}, false, nil
+	}
+	scriptPath := workflowString(trace["scriptPath"])
+	sourcePath := path
+	if scriptPath != "" {
+		if currentScript, err := os.ReadFile(scriptPath); err == nil && strings.TrimSpace(string(currentScript)) != "" {
+			script = string(currentScript)
+			sourcePath = scriptPath
+		}
+	}
+	identityPath := workflowFirstNonEmpty(scriptPath, path)
+	meta := workflowFileMeta(script)
+	baseName := strings.TrimSuffix(filepath.Base(identityPath), filepath.Ext(identityPath))
+	name := normalizeSlug(workflowFirstNonEmpty(meta["name"], workflowString(trace["workflowName"]), baseName))
+	title := workflowFirstNonEmpty(meta["name"], workflowString(trace["workflowName"]), name)
+	description := workflowFirstNonEmpty(meta["description"], workflowString(trace["summary"]), meta["whenToUse"])
+	now := s.nowFn()
+	metadata := map[string]any{
+		"source":           "file",
+		"file_source_type": "claude_project_run_trace",
+		"file_path":        sourcePath,
+		"trace_path":       path,
+	}
+	if scriptPath != "" {
+		metadata["source_script_path"] = scriptPath
+	}
+	if whenToUse := strings.TrimSpace(meta["whenToUse"]); whenToUse != "" {
+		metadata["when_to_use"] = whenToUse
+	}
+	if phases := workflowFirstNonNil(workflowFilePhases(script), trace["phases"]); phases != nil {
+		metadata["phases"] = phases
+	}
+	if traceMetadata := claudeWorkflowTraceMetadata(trace); len(traceMetadata) > 0 {
+		metadata["claude_run_trace"] = traceMetadata
+	}
+	commandEnabled := !reservedWorkflowCommandName(name)
+	commandName := name
+	if !commandEnabled {
+		commandName = ""
+	}
+	if aliases := workflowFileCommandAliases(identityPath, commandName); len(aliases) > 0 {
+		metadata["command_aliases"] = workflowCommandAliasesMetadata(aliases)
+	}
+	return protocol.WorkflowDefinition{
+		WorkflowID:     workflowFileID(identityPath),
+		OwnerUserID:    strings.TrimSpace(ownerUserID),
+		Scope:          "user",
+		Name:           name,
+		Title:          title,
+		Description:    description,
+		CommandName:    commandName,
+		CommandEnabled: commandEnabled,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         script,
+		Metadata:       metadata,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}, true, nil
+}
+
+func claudeWorkflowTraceMetadata(trace map[string]any) map[string]any {
+	metadata := map[string]any{}
+	for _, key := range []string{
+		"runId",
+		"workflowName",
+		"scriptPath",
+		"status",
+		"summary",
+		"timestamp",
+		"defaultModel",
+		"error",
+	} {
+		if value := workflowString(trace[key]); value != "" {
+			metadata[claudeWorkflowTraceMetadataKey(key)] = value
+		}
+	}
+	for _, key := range []string{"args", "result", "workflowProgress"} {
+		if value, exists := trace[key]; exists && value != nil {
+			metadata[claudeWorkflowTraceMetadataKey(key)] = value
+		}
+	}
+	for _, key := range []string{
+		"startTime",
+		"durationMs",
+		"agentCount",
+		"totalTokens",
+		"totalToolCalls",
+	} {
+		if value, exists := trace[key]; exists && value != nil {
+			metadata[claudeWorkflowTraceMetadataKey(key)] = value
+		}
+	}
+	if logs, ok := trace["logs"].([]any); ok {
+		metadata["logs_count"] = len(logs)
+	}
+	return metadata
+}
+
+func claudeWorkflowTraceMetadataKey(key string) string {
+	var builder strings.Builder
+	for index, r := range key {
+		if r >= 'A' && r <= 'Z' {
+			if index > 0 {
+				builder.WriteByte('_')
+			}
+			builder.WriteRune(r + ('a' - 'A'))
+			continue
+		}
+		builder.WriteRune(r)
+	}
+	return builder.String()
 }
 
 func workflowFileCommandAliases(path string, primaryCommandName string) []workflowCommandAlias {
@@ -754,6 +894,32 @@ func workflowFilePhasesRaw(script string) string {
 func workflowFileID(path string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(path)))
 	return "wf_file_" + hex.EncodeToString(sum[:])[:24]
+}
+
+func workflowFirstNonNil(values ...any) any {
+	for _, value := range values {
+		if value != nil {
+			return value
+		}
+	}
+	return nil
+}
+
+func seenWorkflowDefinitionSourcePaths(seen map[string]struct{}, definition protocol.WorkflowDefinition, fallback string) {
+	if seen == nil {
+		return
+	}
+	for _, path := range []string{
+		workflowString(definition.Metadata["file_path"]),
+		workflowString(definition.Metadata["trace_path"]),
+		workflowString(definition.Metadata["source_script_path"]),
+		fallback,
+	} {
+		if path == "" {
+			continue
+		}
+		seen[path] = struct{}{}
+	}
 }
 
 func expandWorkflowDirGlobs(dirs []string) []string {
