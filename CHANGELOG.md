@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show child Workflow calls in Room Workflow event details and track child Workflow start/completion plus human-checkpoint attention in the Goal workflow rail.
 - Added explicit phase markers and agent phase metadata to the default Workflow JS template so new workflows produce Claude-style stage traces immediately.
 - Added explicit stable call keys to the default Workflow JS template so new workflows bind discovery, parallel node, and synthesis results to durable resume identities.
+- Added durable `state()` cursor and summary checkpoints to built-in Workflow templates so newly created Room DAG, tool preflight, and human-gated workflows expose recovery state from their first yield.
 - Returned model-visible Workflow recovery summaries with next actions and suggested MCP tools so Room agents can decide whether to wait, resume, retry, pause, or cancel a long-running run.
 - Surfaced model-visible Workflow active redispatch signals so Room agents can distinguish ordinary resume from explicit recovery of stale active tasks or child workflow startups.
 - Surfaced Workflow active redispatch counts in `workflow_changed` events and the Goal workflow activity rail so Goal-bound runs can show recoverable stuck active nodes without opening the Workflow surface first.

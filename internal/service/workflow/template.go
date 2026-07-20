@@ -202,6 +202,11 @@ const workflowContext = globalThis.workflow ?? {};
 const runContext = globalThis.run ?? {};
 const nodeRuns = globalThis.nodeRuns ?? globalThis.node_runs ?? [];
 const nodeRunByKey = Object.fromEntries(nodeRuns.map(node => [node.node_key ?? node.label, node]));
+state({
+  template_id: "room-dag",
+  objective,
+  cursor: { phase: "Discovery", step: 1, checkpoint: "discovery" },
+});
 
 function workflowMetadata(label, task = {}) {
   const nodeRun = nodeRunByKey[label] ?? {};
@@ -243,6 +248,7 @@ const discovery = await agent(
     retry: { maxAttempts: meta.maxRetries },
   },
 );
+state("discovery_summary", discovery?.summary ?? discovery?.content ?? discovery);
 
 const tasks = discovery.tasks ?? [
   {
@@ -252,6 +258,10 @@ const tasks = discovery.tasks ?? [
 ];
 
 phase("Parallel work");
+state({
+  cursor: { phase: "Parallel work", step: 2, checkpoint: "parallel-work" },
+  planned_task_count: tasks.length,
+});
 const work = await pipeline(tasks, task =>
   agent(task.prompt ?? String(task), {
     ...workflowTargetOptions(task),
@@ -269,7 +279,9 @@ const work = await pipeline(tasks, task =>
 );
 
 const failed = work.filter?.(item => item?.status === "failed") ?? [];
+state("work_summary", { total: work.length ?? 0, failed: failed.length });
 if (failed.length > 0) {
+  state("cursor", { phase: "Parallel work", step: 2, checkpoint: "parallel-work", status: "needs_retry" });
   return {
     status: "needs_retry",
     summary: "Some workflow nodes failed. Retry only the failed node attempts.",
@@ -280,6 +292,7 @@ if (failed.length > 0) {
 }
 
 phase("Synthesis");
+state("cursor", { phase: "Synthesis", step: 3, checkpoint: "synthesis" });
 const synthesis = await room("Synthesize node outputs into the Room goal with evidence and open questions.", {
   key: "synthesis",
   label: "synthesis",
@@ -287,6 +300,10 @@ const synthesis = await room("Synthesize node outputs into the Room goal with ev
   checkpoint: "synthesis",
   metadata: workflowMetadata("synthesis"),
   retry: { maxAttempts: meta.maxRetries },
+});
+state({
+  synthesis_summary: synthesis?.summary ?? synthesis?.content ?? synthesis,
+  cursor: { phase: "Synthesis", step: 3, checkpoint: "synthesis", status: "completed" },
 });
 
 return {
@@ -320,6 +337,11 @@ func toolPreflightWorkflowScript(name string, description string) string {
 
 const objective = (typeof args === "string" && args.trim()) || input.prompt || input.objective || meta.description;
 const previousPreflight = state("workflow_tool_preflight");
+state({
+  template_id: "tool-preflight",
+  objective,
+  cursor: { phase: "Tool preflight", step: 1, checkpoint: "workflow-catalog" },
+});
 
 phase("Tool preflight");
 const catalog = previousPreflight ?? await tool("nexus_workflow.list_workflows", {}, {
@@ -333,6 +355,7 @@ const catalog = previousPreflight ?? await tool("nexus_workflow.list_workflows",
 state("workflow_tool_preflight", catalog);
 
 phase("Execution");
+state("cursor", { phase: "Execution", step: 2, checkpoint: "tool-assisted-execution" });
 const execution = await agent(
   "Execute the workflow objective using the tool preflight context below. Preserve concrete evidence and identify whether another reusable workflow should be invoked.\n\n" +
     "Objective:\n" + objective + "\n\n" +
@@ -346,8 +369,10 @@ const execution = await agent(
     retry: { maxAttempts: meta.maxRetries },
   },
 );
+state("execution_summary", execution?.summary ?? execution?.content ?? execution);
 
 phase("Result");
+state("cursor", { phase: "Result", step: 3, checkpoint: "result", status: execution?.status === "failed" ? "needs_retry" : "completed" });
 return {
   status: execution?.status === "failed" ? "needs_retry" : "succeeded",
   summary: execution?.summary || "Tool-assisted workflow finished.",
@@ -377,6 +402,11 @@ func humanGatedWorkflowScript(name string, description string) string {
 };
 
 const objective = (typeof args === "string" && args.trim()) || input.prompt || input.objective || meta.description;
+state({
+  template_id: "human-gated",
+  objective,
+  cursor: { phase: "Draft", step: 1, checkpoint: "draft" },
+});
 
 phase("Draft");
 const draft = await agent(
@@ -390,8 +420,10 @@ const draft = await agent(
     retry: { maxAttempts: meta.maxRetries },
   },
 );
+state("draft_summary", draft?.summary ?? draft?.content ?? draft);
 
 phase("Human checkpoint");
+state("cursor", { phase: "Human checkpoint", step: 2, checkpoint: "release-approval", status: "waiting" });
 const approval = await human("Review the workflow draft and choose whether it can be released.", {
   key: "release-approval",
   label: "release-approval",
@@ -407,8 +439,10 @@ const approval = await human("Review the workflow draft and choose whether it ca
     required: ["approved"],
   },
 });
+state("approval_summary", { approved: approval?.approved === true, notes: approval?.notes || "" });
 
 if (!approval || approval.approved !== true) {
+  state("cursor", { phase: "Human checkpoint", step: 2, checkpoint: "release-approval", status: "changes_requested" });
   return {
     status: "paused",
     summary: "Workflow draft is waiting for requested changes.",
@@ -418,6 +452,7 @@ if (!approval || approval.approved !== true) {
 }
 
 phase("Release synthesis");
+state("cursor", { phase: "Release synthesis", step: 3, checkpoint: "release-synthesis" });
 const synthesis = await room(
   "Synthesize the approved workflow draft into the Room with evidence and any remaining caveats.\n\n" +
     "Approval notes:\n" + (approval.notes || "") + "\n\n" +
@@ -430,6 +465,10 @@ const synthesis = await room(
     metadata: { node_key: "release-synthesis" },
   },
 );
+state({
+  release_summary: synthesis?.summary ?? synthesis?.content ?? synthesis,
+  cursor: { phase: "Release synthesis", step: 3, checkpoint: "release-synthesis", status: "completed" },
+});
 
 return {
   status: "succeeded",

@@ -6556,19 +6556,55 @@ func TestWorkflowTemplateScriptsYieldExpectedCalls(t *testing.T) {
 			if !result.Pending {
 				t.Fatalf("template script should yield pending work: %+v", result)
 			}
+			if workflowString(result.State["template_id"]) != templateID ||
+				workflowString(result.State["objective"]) != "verify template" {
+				t.Fatalf("template state identity = %+v", result.State)
+			}
+			cursor, _ := workflowMap(result.State["cursor"])
 			switch templateID {
 			case "tool-preflight":
+				if workflowString(cursor["phase"]) != "Tool preflight" ||
+					workflowNumber(cursor["step"]) != 1 {
+					t.Fatalf("tool template cursor = %+v", cursor)
+				}
 				if len(result.ToolCalls) != 1 ||
 					result.ToolCalls[0].Server != "nexus_workflow" ||
 					result.ToolCalls[0].Name != "list_workflows" {
 					t.Fatalf("tool template calls = %+v", result.ToolCalls)
 				}
+			case "human-gated":
+				if workflowString(cursor["phase"]) != "Draft" ||
+					workflowNumber(cursor["step"]) != 1 {
+					t.Fatalf("human template cursor = %+v", cursor)
+				}
+				if len(result.AgentCalls) != 1 {
+					t.Fatalf("template agent calls = %+v", result.AgentCalls)
+				}
 			default:
+				if workflowString(cursor["phase"]) != "Discovery" ||
+					workflowNumber(cursor["step"]) != 1 {
+					t.Fatalf("room template cursor = %+v", cursor)
+				}
 				if len(result.AgentCalls) != 1 {
 					t.Fatalf("template agent calls = %+v", result.AgentCalls)
 				}
 			}
 		})
+	}
+}
+
+func workflowNumber(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case float32:
+		return int(typed)
+	default:
+		return 0
 	}
 }
 
