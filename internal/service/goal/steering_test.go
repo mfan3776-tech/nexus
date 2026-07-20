@@ -114,3 +114,108 @@ func TestServiceQueuesBudgetLimitSteering(t *testing.T) {
 		t.Fatalf("guidance item = %#v, want budget limit steering", item)
 	}
 }
+
+func TestServiceQueuesWorkflowRecoverySteering(t *testing.T) {
+	repo := newMemoryRepository()
+	service := NewService(config.Config{GoalEnabled: true}, repo)
+	service.nowFn = fixedClock()
+	service.idFactory = sequentialID()
+	dispatcher := &fakeGuidanceDispatcher{}
+	service.SetGuidanceDispatcher(dispatcher)
+	ctx := context.Background()
+
+	created, err := service.Create(ctx, protocol.CreateGoalRequest{
+		SessionKey: "room:group:workflow-steering",
+		Objective:  "Recover workflow before completion",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordWorkflowEvent(ctx, protocol.WorkflowChangeEvent{
+		Action:             "node_task_failed",
+		WorkflowID:         "wf-1",
+		RunID:              "run-1",
+		CommandName:        "deep-research",
+		NodeRunID:          "node-run-verify",
+		NodeKey:            "verify",
+		Attempt:            2,
+		GoalID:             created.ID,
+		Status:             protocol.WorkflowRunStatusRunning,
+		NodeStatus:         protocol.WorkflowNodeRunStatusFailed,
+		LatestPhase:        "Verify",
+		RecoveryState:      "retryable_node",
+		RecoveryNextAction: "retry_workflow_node",
+		RecoveryCanRetry:   true,
+		RecoveryCanPause:   true,
+		RecoveryCanCancel:  true,
+		NodeCount:          4,
+		ActiveNodeCount:    1,
+		CompletedNodeCount: 3,
+		FailedNodeCount:    1,
+		RetryableNodeCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(dispatcher.items) != 1 {
+		t.Fatalf("guidance = %#v, want one workflow recovery steering item", dispatcher.items)
+	}
+	item := dispatcher.items[0]
+	if item.sessionKey != created.SessionKey ||
+		item.contextName != "goal" ||
+		item.objectiveRevision != created.ObjectiveRevision() ||
+		!strings.HasPrefix(item.roundID, "goal_event_") ||
+		!strings.Contains(item.content, "Workflow recovery context:") ||
+		!strings.Contains(item.content, "not as a new user request") ||
+		!strings.Contains(item.content, "Workflow /deep-research run-1 (wf-1)") ||
+		!strings.Contains(item.content, "phase Verify") ||
+		!strings.Contains(item.content, "recovery retryable_node") ||
+		!strings.Contains(item.content, "next retry_workflow_node") ||
+		!strings.Contains(item.content, "node verify attempt 2") ||
+		!strings.Contains(item.content, "capabilities retry,pause,cancel") ||
+		!strings.Contains(item.content, "mcp__nexus_workflow__get_workflow_run") ||
+		!strings.Contains(item.content, "mcp__nexus_workflow__retry_workflow_node") {
+		t.Fatalf("guidance item = %#v, want workflow recovery steering", item)
+	}
+}
+
+func TestServiceSkipsNonActionableWorkflowRecoverySteering(t *testing.T) {
+	repo := newMemoryRepository()
+	service := NewService(config.Config{GoalEnabled: true}, repo)
+	service.nowFn = fixedClock()
+	service.idFactory = sequentialID()
+	dispatcher := &fakeGuidanceDispatcher{}
+	service.SetGuidanceDispatcher(dispatcher)
+	ctx := context.Background()
+
+	created, err := service.Create(ctx, protocol.CreateGoalRequest{
+		SessionKey: "room:group:workflow-waiting",
+		Objective:  "Wait for workflow node",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordWorkflowEvent(ctx, protocol.WorkflowChangeEvent{
+		Action:             "node_task_running",
+		WorkflowID:         "wf-1",
+		RunID:              "run-1",
+		CommandName:        "deep-research",
+		NodeRunID:          "node-run-discover",
+		NodeKey:            "discover",
+		GoalID:             created.ID,
+		Status:             protocol.WorkflowRunStatusRunning,
+		NodeStatus:         protocol.WorkflowNodeRunStatusRunning,
+		LatestPhase:        "Discover",
+		RecoveryState:      "waiting_for_node",
+		RecoveryNextAction: "wait_for_active_nodes",
+		NodeCount:          2,
+		ActiveNodeCount:    1,
+		CompletedNodeCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(dispatcher.items) != 0 {
+		t.Fatalf("guidance = %#v, want no steering for ordinary waiting workflow event", dispatcher.items)
+	}
+}

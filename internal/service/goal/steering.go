@@ -1,4 +1,4 @@
-// INPUT: Goal objective 更新或系统预算限制事件。
+// INPUT: Goal objective、系统限制或 Workflow recovery 事件。
 // OUTPUT: DM 当前 round 或 Room 各非 caller slot 可消费的内部 Goal 上下文。
 // POS: Goal 状态事件到 runtime guidance 的唯一投影入口。
 package goal
@@ -62,6 +62,9 @@ func (s *Service) queueGoalSteering(ctx context.Context, item protocol.Goal, eve
 			return
 		}
 		prompt = buildBudgetLimitPrompt(item)
+	case event.EventType == "workflow_changed" &&
+		protocol.NormalizeGoalStatus(item.Status) == protocol.GoalStatusActive:
+		prompt = workflowRecoverySteeringPrompt(event)
 	}
 	if strings.TrimSpace(prompt) == "" {
 		return

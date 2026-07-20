@@ -34,8 +34,49 @@ func (s *Service) continuationWorkflowRecoveryNote(ctx context.Context, goalID s
 		builder.WriteString(summary)
 		builder.WriteString("\n")
 	}
-	builder.WriteString("- Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, or explicit active-node redispatch.")
+	builder.WriteString("- ")
+	builder.WriteString(workflowRecoveryToolGuidanceLine())
 	return strings.TrimSpace(builder.String()), nil
+}
+
+func workflowRecoverySteeringPrompt(event protocol.GoalEvent) string {
+	if !workflowRecoverySteeringActionable(event.Payload) {
+		return ""
+	}
+	summary, _ := workflowContinuationSummary(event)
+	if summary == "" {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString("Workflow recovery context:\n")
+	builder.WriteString("- A Goal-bound Workflow run changed while this Goal is active. Treat this as runtime state, not as a new user request.\n")
+	builder.WriteString("- ")
+	builder.WriteString(summary)
+	builder.WriteString("\n")
+	builder.WriteString("- ")
+	builder.WriteString(workflowRecoveryToolGuidanceLine())
+	return strings.TrimSpace(builder.String())
+}
+
+func workflowRecoverySteeringActionable(payload map[string]any) bool {
+	if workflowContinuationBool(payload, "recovery_can_retry") ||
+		workflowContinuationBool(payload, "recovery_can_resume") ||
+		workflowContinuationBool(payload, "recovery_can_redispatch_active") {
+		return true
+	}
+	switch workflowContinuationString(payload, "recovery_state") {
+	case "retryable_node", "waiting_for_human", "resumable":
+		return true
+	}
+	switch workflowContinuationString(payload, "recovery_next_action") {
+	case "retry_workflow_node", "resume_workflow":
+		return true
+	}
+	return workflowContinuationString(payload, "status") == string(protocol.WorkflowRunStatusFailed)
+}
+
+func workflowRecoveryToolGuidanceLine() string {
+	return "Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, or explicit active-node redispatch."
 }
 
 func workflowContinuationSummaries(events []protocol.GoalEvent, limit int) []string {
