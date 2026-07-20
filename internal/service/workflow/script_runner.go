@@ -27,12 +27,13 @@ var workflowNodeBootstrap string
 type workflowScriptExecutor func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error)
 
 type workflowScriptResult struct {
-	Value       any                        `json:"value,omitempty"`
-	Pending     bool                       `json:"pending,omitempty"`
-	AgentCalls  []workflowScriptAgentCall  `json:"agent_calls,omitempty"`
-	Checkpoints []workflowScriptCheckpoint `json:"checkpoints,omitempty"`
-	Artifacts   []workflowScriptArtifact   `json:"artifacts,omitempty"`
-	Logs        []workflowScriptLog        `json:"logs,omitempty"`
+	Value         any                          `json:"value,omitempty"`
+	Pending       bool                         `json:"pending,omitempty"`
+	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
+	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
+	Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints,omitempty"`
+	Artifacts     []workflowScriptArtifact     `json:"artifacts,omitempty"`
+	Logs          []workflowScriptLog          `json:"logs,omitempty"`
 }
 
 type workflowScriptAgentCall struct {
@@ -45,6 +46,17 @@ type workflowScriptAgentCall struct {
 	Schema     map[string]any    `json:"schema,omitempty"`
 	Metadata   map[string]string `json:"metadata,omitempty"`
 	Retry      map[string]any    `json:"retry,omitempty"`
+}
+
+type workflowScriptWorkflowCall struct {
+	Key        string            `json:"key,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	WorkflowID string            `json:"workflow_id,omitempty"`
+	Label      string            `json:"label,omitempty"`
+	Checkpoint string            `json:"checkpoint,omitempty"`
+	Phase      string            `json:"phase,omitempty"`
+	Args       any               `json:"args,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
 type workflowScriptCheckpoint struct {
@@ -103,14 +115,15 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 
 	responseBody := strings.TrimSpace(stdout.String())
 	var response struct {
-		OK          bool                       `json:"ok"`
-		Error       string                     `json:"error"`
-		Value       any                        `json:"value"`
-		Pending     bool                       `json:"pending"`
-		AgentCalls  []workflowScriptAgentCall  `json:"agent_calls"`
-		Checkpoints []workflowScriptCheckpoint `json:"checkpoints"`
-		Artifacts   []workflowScriptArtifact   `json:"artifacts"`
-		Logs        []workflowScriptLog        `json:"logs"`
+		OK            bool                         `json:"ok"`
+		Error         string                       `json:"error"`
+		Value         any                          `json:"value"`
+		Pending       bool                         `json:"pending"`
+		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
+		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
+		Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints"`
+		Artifacts     []workflowScriptArtifact     `json:"artifacts"`
+		Logs          []workflowScriptLog          `json:"logs"`
 	}
 	if responseBody != "" {
 		if err := json.Unmarshal([]byte(responseBody), &response); err != nil {
@@ -130,12 +143,13 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		return workflowScriptResult{}, errors.New("workflow JS runtime did not complete")
 	}
 	return workflowScriptResult{
-		Value:       response.Value,
-		Pending:     response.Pending,
-		AgentCalls:  normalizeWorkflowScriptAgentCalls(response.AgentCalls),
-		Checkpoints: response.Checkpoints,
-		Artifacts:   normalizeWorkflowScriptArtifacts(response.Artifacts),
-		Logs:        response.Logs,
+		Value:         response.Value,
+		Pending:       response.Pending,
+		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
+		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
+		Checkpoints:   response.Checkpoints,
+		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
+		Logs:          response.Logs,
 	}, nil
 }
 
@@ -212,6 +226,35 @@ func normalizeWorkflowScriptAgentCalls(calls []workflowScriptAgentCall) []workfl
 			call.Metadata = metadata
 		}
 		if call.Prompt == "" {
+			continue
+		}
+		result = append(result, call)
+	}
+	return result
+}
+
+func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []workflowScriptWorkflowCall {
+	result := make([]workflowScriptWorkflowCall, 0, len(calls))
+	for _, call := range calls {
+		call.Key = strings.TrimSpace(call.Key)
+		call.Name = strings.TrimLeft(strings.TrimSpace(call.Name), "/")
+		call.WorkflowID = strings.TrimSpace(call.WorkflowID)
+		call.Label = strings.TrimSpace(call.Label)
+		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
+		call.Phase = strings.TrimSpace(call.Phase)
+		if call.Metadata != nil {
+			metadata := make(map[string]string, len(call.Metadata))
+			for key, value := range call.Metadata {
+				key = strings.TrimSpace(key)
+				value = strings.TrimSpace(value)
+				if key == "" || value == "" {
+					continue
+				}
+				metadata[key] = value
+			}
+			call.Metadata = metadata
+		}
+		if call.Name == "" && call.WorkflowID == "" {
 			continue
 		}
 		result = append(result, call)

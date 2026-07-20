@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
+- Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added Claude plugin command aliases for synced Workflow files so `commands/*.md` entries such as `/modernize-harden` can launch their referenced JS workflow with rendered `$1`-style args.
 - Added Claude command markdown context to alias-launched Workflow runs and node prompts so Room agents retain the command's original constraints and follow-up instructions.
 - Added a command-orchestration path for Claude command aliases whose Workflow args require prerequisite Room work before the referenced JS workflow can be started.

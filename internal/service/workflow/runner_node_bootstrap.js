@@ -105,6 +105,23 @@ function workflow_agent_call_key(call, occurrence = 0) {
   return "v2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
+function workflow_child_call_key(call, occurrence = 0) {
+  const payload = {
+    name: call.name,
+    workflow_id: call.workflow_id,
+    args: call.args,
+    label: call.label,
+    checkpoint: call.checkpoint,
+    phase: call.phase,
+    metadata: metadata_for_call_key(call.metadata),
+  };
+  if (occurrence > 0) {
+    payload.occurrence = occurrence;
+    return "wf3:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+  }
+  return "wf2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+}
+
 function format_log_arg(value) {
   if (typeof value === "string") {
     return value;
@@ -118,7 +135,7 @@ function format_log_arg(value) {
 
 class WorkflowPending extends Error {
   constructor() {
-    super("workflow pending agent calls");
+    super("workflow pending calls");
     this.workflowPending = true;
   }
 }
@@ -185,6 +202,9 @@ async function main() {
   const agent_calls = [];
   const agent_call_keys = new Set();
   const agent_call_occurrences = new Map();
+  const workflow_calls = [];
+  const workflow_call_keys = new Set();
+  const workflow_call_occurrences = new Map();
   const checkpoints = [];
   const artifacts = [];
   const logs = [];
@@ -232,6 +252,41 @@ async function main() {
     if (!agent_call_keys.has(call.key)) {
       agent_calls.push(call);
       agent_call_keys.add(call.key);
+    }
+    return pending_agent_result();
+  }
+
+  function Workflow(spec = {}, options = {}) {
+    const value = spec && typeof spec === "object" && !Array.isArray(spec)
+      ? spec
+      : { name: spec };
+    const metadata = normalize_metadata(value.metadata || options.metadata);
+    const name = String(value.name || value.command_name || value.workflow || options.name || "");
+    const workflow_id = String(value.workflow_id || value.workflowId || options.workflow_id || options.workflowId || "");
+    const label = String(value.label || options.label || name || workflow_id || "workflow");
+    const checkpoint = value.checkpoint === undefined && options.checkpoint === undefined
+      ? ""
+      : String(value.checkpoint === undefined ? options.checkpoint : value.checkpoint);
+    const phase = String(value.phase || options.phase || "");
+    const call = {
+      name: name.replace(/^\/+/, ""),
+      workflow_id,
+      args: safe_json(value.args === undefined ? options.args : value.args),
+      label,
+      checkpoint,
+      phase,
+      metadata,
+    };
+    if (!call.name && !call.workflow_id) {
+      throw new Error("Workflow(...) requires name or workflow_id");
+    }
+    const base_key = workflow_child_call_key(call);
+    const occurrence = workflow_call_occurrences.get(base_key) || 0;
+    workflow_call_occurrences.set(base_key, occurrence + 1);
+    call.key = occurrence === 0 ? base_key : workflow_child_call_key(call, occurrence);
+    if (!workflow_call_keys.has(call.key)) {
+      workflow_calls.push(call);
+      workflow_call_keys.add(call.key);
     }
     return pending_agent_result();
   }
@@ -360,6 +415,7 @@ async function main() {
     nodeRuns: request.node_runs || [],
     node_runs: request.node_runs || [],
     agent,
+    Workflow,
     parallel,
     pipeline,
     checkpoint,
@@ -405,6 +461,7 @@ async function main() {
       pending,
       value: safe_json(value),
       agent_calls: safe_json(agent_calls),
+      workflow_calls: safe_json(workflow_calls),
       checkpoints: safe_json(checkpoints),
       artifacts: safe_json(artifacts),
       logs: safe_json(logs),

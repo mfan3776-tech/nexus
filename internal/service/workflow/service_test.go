@@ -3116,6 +3116,115 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeCapturesWorkflowCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-parent",
+		Name:       "parent-flow",
+		Title:      "Parent flow",
+		Script: `phase("Research");
+return await Workflow({
+  name: "/deep-research",
+  args: { question: "workflow parity" },
+  label: "research-child",
+  checkpoint: "child:research",
+  phase: "Research",
+  metadata: { node_key: "research-child" },
+});`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.WorkflowCalls) != 1 || len(result.AgentCalls) != 0 {
+		t.Fatalf("workflow call result = %+v", result)
+	}
+	call := result.WorkflowCalls[0]
+	args, _ := workflowMap(call.Args)
+	if call.Key == "" ||
+		call.Name != "deep-research" ||
+		call.WorkflowID != "" ||
+		call.Label != "research-child" ||
+		call.Checkpoint != "child:research" ||
+		call.Phase != "Research" ||
+		workflowString(args["question"]) != "workflow parity" ||
+		call.Metadata["node_key"] != "research-child" {
+		t.Fatalf("workflow call = %+v", call)
+	}
+	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Research" {
+		t.Fatalf("workflow call checkpoints = %+v", result.Checkpoints)
+	}
+}
+
+func TestCreateRunRecordsWorkflowCallYield(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 12, 0, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-flow",
+		Title:       "Parent flow",
+		Script: `return await Workflow({
+  workflow_id: "wf-child",
+  args: { topic: "recovery" },
+  label: "child-flow",
+  phase: "Delegate",
+});`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 0 {
+		t.Fatalf("workflow-call yield run = %+v", run)
+	}
+	event, ok := workflowRunEventByType(run.Events, "script_yielded")
+	if !ok {
+		t.Fatalf("script_yielded event missing: %+v", run.Events)
+	}
+	calls, _ := event.Payload["workflow_calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("workflow_calls payload = %+v", event.Payload["workflow_calls"])
+	}
+	call, _ := calls[0].(map[string]any)
+	args, _ := workflowMap(call["args"])
+	if workflowString(call["key"]) == "" ||
+		workflowString(call["workflow_id"]) != "wf-child" ||
+		workflowString(call["name"]) != "" ||
+		workflowString(call["label"]) != "child-flow" ||
+		workflowString(call["phase"]) != "Delegate" ||
+		workflowString(args["topic"]) != "recovery" {
+		t.Fatalf("workflow call event payload = %+v", call)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeDoesNotLetUserCatchSwallowPending(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

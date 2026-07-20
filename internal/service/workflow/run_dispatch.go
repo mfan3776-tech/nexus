@@ -554,11 +554,12 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "script_yielded",
-		Message:   "Workflow JS script yielded pending agent calls.",
+		Message:   "Workflow JS script yielded pending calls.",
 		Payload: map[string]any{
 			"workflow_id":      definition.WorkflowID,
 			"pending":          result.Pending,
 			"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
+			"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
 			"checkpoint_count": len(result.Checkpoints),
 			"checkpoints":      result.Checkpoints,
 			"phase_count":      len(phases),
@@ -1238,6 +1239,26 @@ func workflowAgentCallSummaries(calls []workflowScriptAgentCall) []map[string]an
 			"phase":      call.Phase,
 			"agent_type": call.AgentType,
 			"node_key":   workflowScriptMetadata(call, "node_key"),
+		})
+	}
+	return result
+}
+
+func workflowChildCallSummaries(calls []workflowScriptWorkflowCall) []map[string]any {
+	if len(calls) == 0 {
+		return nil
+	}
+	result := make([]map[string]any, 0, len(calls))
+	for index, call := range calls {
+		result = append(result, map[string]any{
+			"index":       index,
+			"key":         call.Key,
+			"name":        call.Name,
+			"workflow_id": call.WorkflowID,
+			"label":       call.Label,
+			"checkpoint":  call.Checkpoint,
+			"phase":       call.Phase,
+			"args":        call.Args,
 		})
 	}
 	return result
