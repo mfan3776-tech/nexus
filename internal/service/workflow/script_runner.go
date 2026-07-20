@@ -32,6 +32,7 @@ type workflowScriptResult struct {
 	State         map[string]any               `json:"state,omitempty"`
 	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
 	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
+	RoomCalls     []workflowScriptRoomCall     `json:"room_calls,omitempty"`
 	HumanCalls    []workflowScriptHumanCall    `json:"human_calls,omitempty"`
 	Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints,omitempty"`
 	Artifacts     []workflowScriptArtifact     `json:"artifacts,omitempty"`
@@ -49,6 +50,16 @@ type workflowScriptAgentCall struct {
 	Metadata           map[string]string `json:"metadata_strings,omitempty"`
 	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
 	Retry              map[string]any    `json:"retry,omitempty"`
+}
+
+type workflowScriptRoomCall struct {
+	Key                string            `json:"key,omitempty"`
+	Prompt             string            `json:"prompt"`
+	Label              string            `json:"label,omitempty"`
+	Checkpoint         string            `json:"checkpoint,omitempty"`
+	Phase              string            `json:"phase,omitempty"`
+	Metadata           map[string]string `json:"metadata_strings,omitempty"`
+	StructuredMetadata map[string]any    `json:"metadata,omitempty"`
 }
 
 type workflowScriptWorkflowCall struct {
@@ -139,6 +150,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		State         map[string]any               `json:"state"`
 		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
 		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
+		RoomCalls     []workflowScriptRoomCall     `json:"room_calls"`
 		HumanCalls    []workflowScriptHumanCall    `json:"human_calls"`
 		Checkpoints   []workflowScriptCheckpoint   `json:"checkpoints"`
 		Artifacts     []workflowScriptArtifact     `json:"artifacts"`
@@ -167,6 +179,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		State:         normalizeWorkflowScriptState(response.State),
 		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
+		RoomCalls:     normalizeWorkflowScriptRoomCalls(response.RoomCalls),
 		HumanCalls:    normalizeWorkflowScriptHumanCalls(response.HumanCalls),
 		Checkpoints:   response.Checkpoints,
 		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
@@ -311,6 +324,30 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 			call.Retry = cloneMap(call.Retry)
 		}
 		if call.Name == "" && call.WorkflowID == "" {
+			continue
+		}
+		result = append(result, call)
+	}
+	return result
+}
+
+func normalizeWorkflowScriptRoomCalls(calls []workflowScriptRoomCall) []workflowScriptRoomCall {
+	result := make([]workflowScriptRoomCall, 0, len(calls))
+	for _, call := range calls {
+		call.Key = strings.TrimSpace(call.Key)
+		call.Prompt = strings.TrimSpace(call.Prompt)
+		call.Label = strings.TrimSpace(call.Label)
+		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
+		call.Phase = strings.TrimSpace(call.Phase)
+		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
+		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
+		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
+			call.Metadata = workflowScriptStringMetadata(call.StructuredMetadata)
+		}
+		if len(call.StructuredMetadata) == 0 && len(call.Metadata) > 0 {
+			call.StructuredMetadata = workflowScriptStructuredMetadataFromStrings(call.Metadata)
+		}
+		if call.Prompt == "" {
 			continue
 		}
 		result = append(result, call)

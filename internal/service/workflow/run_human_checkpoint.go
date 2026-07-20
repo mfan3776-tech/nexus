@@ -19,6 +19,7 @@ func (s *Service) recordRunScriptWaitingForHuman(ctx context.Context, definition
 		"pending":          true,
 		"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
 		"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
+		"room_calls":       workflowRoomCallSummaries(result.RoomCalls),
 		"human_calls":      workflowHumanCallSummaries(result.HumanCalls),
 		"checkpoint_count": len(result.Checkpoints),
 		"checkpoints":      result.Checkpoints,

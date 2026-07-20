@@ -1419,6 +1419,14 @@ function workflow_event_details(event: WorkflowEvent): string[] {
       agent_calls.length,
     ));
   }
+  const room_calls = workflow_event_records(payload.room_calls);
+  if (room_calls.length > 0) {
+    details.push(workflow_event_list_detail(
+      "Room",
+      room_calls.map(workflow_event_agent_call_label).filter(Boolean),
+      room_calls.length,
+    ));
+  }
   const human_calls = workflow_event_records(payload.human_calls);
   if (human_calls.length > 0) {
     details.push(workflow_event_list_detail(
@@ -1692,6 +1700,7 @@ function workflow_event_label(event_type: string): string {
       return "Done";
     case "node_dispatch_started":
     case "node_retry_dispatched":
+    case "node_room_dispatch_started":
       return "Dispatch";
     case "node_task_running":
       return "Node";

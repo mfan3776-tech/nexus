@@ -61,6 +61,7 @@ export function GoalWorkflowEventRail({
 
 const EVENT_LABELS: Readonly<Record<string, string>> = {
   node_dispatch_started: "节点已派发",
+  node_room_dispatch_started: "Room 节点已派发",
   node_retry_dispatch_failed: "节点重试失败",
   node_retry_dispatched: "节点重试已派发",
   node_retry_queued: "节点重试已排队",

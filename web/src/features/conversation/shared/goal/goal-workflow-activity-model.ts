@@ -176,6 +176,7 @@ function nodeStatusFromAction(action: string): WorkflowNodeRunStatus | "" {
       return "failed";
     case "node_task_running":
     case "node_dispatch_started":
+    case "node_room_dispatch_started":
     case "node_retry_dispatched":
     case "node_retry_queued":
       return "running";

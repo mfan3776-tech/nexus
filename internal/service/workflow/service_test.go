@@ -2432,6 +2432,71 @@ func TestResumeRunResolvesHumanCheckpointResponse(t *testing.T) {
 	}
 }
 
+func TestRoomExecutorDispatchesRoomNode(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 3, 19, 45, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-reviewer"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = roomDispatchScript("room:synthesis")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "room-dispatch-flow",
+		Title:       "Room dispatch flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "synthesis", Title: "Synthesis", ExecutorType: protocol.WorkflowExecutorTypeRoom},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	request := room.requests[0]
+	if request.InputOptions.Purpose != "workflow_room_node" ||
+		request.InputOptions.Metadata["workflow_executor_type"] != "room" ||
+		request.InputOptions.Metadata["workflow_room_call_key"] != "room:synthesis" ||
+		len(request.TargetAgentIDs) != 0 ||
+		!strings.Contains(request.Content, "Executor: room") ||
+		!strings.Contains(request.Content, "Synthesize Room evidence") {
+		t.Fatalf("room dispatch request metadata=%+v targets=%+v content=%s", request.InputOptions.Metadata, request.TargetAgentIDs, request.Content)
+	}
+	if len(run.NodeRuns) != 1 ||
+		run.NodeRuns[0].ExecutorType != protocol.WorkflowExecutorTypeRoom ||
+		run.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning ||
+		workflowString(run.NodeRuns[0].Input["room_call_key"]) != "room:synthesis" {
+		t.Fatalf("room node run = %+v", run.NodeRuns)
+	}
+	event, ok := workflowRunEventByType(run.Events, "node_room_dispatch_started")
+	if !ok ||
+		event.Payload["node_key"] != "synthesis" ||
+		event.Payload["call_key"] != "room:synthesis" {
+		t.Fatalf("room dispatch event = %+v", event)
+	}
+}
+
 func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -3621,6 +3686,35 @@ func humanCheckpointResumeScript(checkpointKey string) workflowScriptExecutor {
 	}
 }
 
+func roomDispatchScript(callKey string) workflowScriptExecutor {
+	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		if result, ok := workflowCompletedAgentResults(run)[callKey]; ok {
+			value, _ := result.(map[string]any)
+			return workflowScriptResult{
+				Value: map[string]any{
+					"status":  "succeeded",
+					"summary": workflowString(value["summary"]),
+				},
+			}, nil
+		}
+		return workflowScriptResult{
+			Pending: true,
+			RoomCalls: []workflowScriptRoomCall{
+				{
+					Key:        callKey,
+					Prompt:     "Synthesize Room evidence",
+					Label:      "synthesis",
+					Checkpoint: "synthesis",
+					Phase:      "Synthesis",
+					Metadata: map[string]string{
+						"node_key": "synthesis",
+					},
+				},
+			},
+		}, nil
+	}
+}
+
 func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID string, count int) bool {
 	for _, run := range runs {
 		if run.RunID == runID && len(run.NodeRuns) == count {
@@ -4156,6 +4250,66 @@ return { status: "succeeded", summary: state("approval_note") };`,
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeCapturesRoomCalls(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-room-call",
+		Name:       "room-call-flow",
+		Title:      "Room call flow",
+		Script: `const synthesis = await room("Synthesize " + input.topic, {
+  key: "synthesis",
+  label: "synthesis",
+  checkpoint: "synthesis",
+  phase: "Synthesis",
+  metadata: { node_key: "synthesis" },
+});
+return { status: "succeeded", summary: synthesis.summary };`,
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-room-call",
+		Input: map[string]any{
+			"topic": "workflow evidence",
+		},
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending ||
+		len(result.RoomCalls) != 1 ||
+		len(result.AgentCalls) != 0 ||
+		result.RoomCalls[0].Key != "room:synthesis" ||
+		result.RoomCalls[0].Prompt != "Synthesize workflow evidence" ||
+		result.RoomCalls[0].Metadata["node_key"] != "synthesis" {
+		t.Fatalf("room call result = %+v", result)
+	}
+
+	run.NodeRuns = []protocol.WorkflowNodeRun{
+		{
+			NodeRunID:    "nr-synthesis",
+			NodeKey:      "synthesis",
+			Status:       protocol.WorkflowNodeRunStatusSucceeded,
+			ExecutorType: protocol.WorkflowExecutorTypeRoom,
+			Input:        map[string]any{"call_key": "room:synthesis"},
+			Output:       map[string]any{"patch": map[string]any{"summary": "merged"}},
+		},
+	}
+	result, err = executeWorkflowScriptWithNode(ctx, definition, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, ok := result.Value.(map[string]any)
+	if result.Pending ||
+		len(result.RoomCalls) != 0 ||
+		!ok ||
+		value["summary"] != "merged" {
+		t.Fatalf("resumed room call result = %+v", result)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeExposesGoalBudget(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
@@ -4243,6 +4397,7 @@ func TestDefaultScriptBindsDiscoveryCallToDefaultNodeRun(t *testing.T) {
 		`phase("Discovery");`,
 		`phase("Parallel work");`,
 		`phase("Synthesis");`,
+		`const synthesis = await room`,
 		`key: "discovery"`,
 		`key: "node:" + (task.label ?? "workflow-node")`,
 		`key: "synthesis"`,

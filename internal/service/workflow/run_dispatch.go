@@ -70,7 +70,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 	}
 	if len(scriptResult.HumanCalls) > 0 {
 		current := *run
-		if len(scriptResult.AgentCalls) > 0 || len(scriptResult.WorkflowCalls) > 0 {
+		if len(scriptResult.AgentCalls) > 0 || len(scriptResult.WorkflowCalls) > 0 || len(scriptResult.RoomCalls) > 0 {
 			updatedRun, err := s.dispatchWorkflowPendingCalls(ctx, definition, current, scriptResult, dispatchOptions)
 			if err != nil {
 				return updatedRun, err
@@ -91,7 +91,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 		}
 		return s.recordRunScriptWaitingForHuman(ctx, definition, current, scriptResult)
 	}
-	if len(scriptResult.AgentCalls) == 0 && len(scriptResult.WorkflowCalls) == 0 {
+	if len(scriptResult.AgentCalls) == 0 && len(scriptResult.WorkflowCalls) == 0 && len(scriptResult.RoomCalls) == 0 {
 		current, err := s.recordRunResumed(ctx, *run, dispatchOptions.ResumeEvent)
 		if err != nil {
 			return nil, err
@@ -118,7 +118,8 @@ func (s *Service) dispatchWorkflowPendingCalls(
 	}
 	mayDispatchAgents := workflowAgentCallsMayDispatch(current, scriptResult.AgentCalls, options)
 	mayDispatchWorkflows := workflowChildCallsMayDispatch(current, scriptResult.WorkflowCalls, options)
-	mayDispatch := mayDispatchAgents || mayDispatchWorkflows
+	mayDispatchRooms := workflowRoomCallsMayDispatch(current, scriptResult.RoomCalls, options)
+	mayDispatch := mayDispatchAgents || mayDispatchWorkflows || mayDispatchRooms
 	if options.ResumeEvent != nil && (mayDispatch || current.Status == protocol.WorkflowRunStatusPaused) {
 		updatedRun, err := s.recordRunResumed(ctx, current, options.ResumeEvent)
 		if err != nil {
@@ -140,6 +141,15 @@ func (s *Service) dispatchWorkflowPendingCalls(
 	}
 	if len(scriptResult.WorkflowCalls) > 0 {
 		updatedRun, err := s.dispatchWorkflowChildCalls(ctx, definition, current, scriptResult.WorkflowCalls, options, resumeSource)
+		if err != nil {
+			return updatedRun, err
+		}
+		if updatedRun != nil {
+			current = *updatedRun
+		}
+	}
+	if len(scriptResult.RoomCalls) > 0 {
+		updatedRun, err := s.dispatchWorkflowRoomCalls(ctx, definition, current, scriptResult.RoomCalls, options, resumeSource)
 		if err != nil {
 			return updatedRun, err
 		}
@@ -757,6 +767,7 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		"pending":          result.Pending,
 		"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
 		"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
+		"room_calls":       workflowRoomCallSummaries(result.RoomCalls),
 		"human_calls":      workflowHumanCallSummaries(result.HumanCalls),
 		"checkpoint_count": len(result.Checkpoints),
 		"checkpoints":      result.Checkpoints,
@@ -2261,7 +2272,7 @@ func workflowNodeRunHasRedispatch(events []protocol.WorkflowEvent, nodeRunID str
 		return false
 	}
 	for _, event := range events {
-		if event.EventType != "node_dispatch_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+		if !workflowNodeDispatchStartedEvent(event, nodeRunID) {
 			continue
 		}
 		if workflowString(event.Payload["redispatch_source"]) != "" {
@@ -2294,12 +2305,21 @@ func workflowNodeDispatchStartedCount(events []protocol.WorkflowEvent, nodeRunID
 	}
 	count := 0
 	for _, event := range events {
-		if event.EventType != "node_dispatch_started" || workflowString(event.Payload["node_run_id"]) != nodeRunID {
+		if !workflowNodeDispatchStartedEvent(event, nodeRunID) {
 			continue
 		}
 		count++
 	}
 	return count
+}
+
+func workflowNodeDispatchStartedEvent(event protocol.WorkflowEvent, nodeRunID string) bool {
+	switch event.EventType {
+	case "node_dispatch_started", "node_room_dispatch_started":
+	default:
+		return false
+	}
+	return workflowString(event.Payload["node_run_id"]) == strings.TrimSpace(nodeRunID)
 }
 
 func workflowChildNodeRunStartedCount(events []protocol.WorkflowEvent, nodeRunID string) int {

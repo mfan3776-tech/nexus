@@ -192,6 +192,21 @@ function workflow_child_call_key(call, occurrence = 0) {
   return "wf2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
 }
 
+function workflow_room_call_key(call, occurrence = 0) {
+  const payload = {
+    prompt: call.prompt,
+    label: call.label,
+    checkpoint: call.checkpoint,
+    phase: call.phase,
+    metadata: metadata_for_call_key(call.metadata),
+  };
+  if (occurrence > 0) {
+    payload.occurrence = occurrence;
+    return "room3:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+  }
+  return "room2:" + crypto.createHash("sha256").update(stable_json(payload)).digest("hex");
+}
+
 function workflow_human_call_key(call, occurrence = 0) {
   const payload = {
     prompt: call.prompt,
@@ -306,6 +321,9 @@ async function main() {
   const workflow_calls = [];
   const workflow_call_keys = new Set();
   const workflow_call_occurrences = new Map();
+  const room_calls = [];
+  const room_call_keys = new Set();
+  const room_call_occurrences = new Map();
   const human_calls = [];
   const human_call_keys = new Set();
   const human_call_occurrences = new Map();
@@ -361,6 +379,42 @@ async function main() {
     if (!agent_call_keys.has(call.key)) {
       agent_calls.push(call);
       agent_call_keys.add(call.key);
+    }
+    return pending_agent_result();
+  }
+
+  function room(prompt, options = {}) {
+    const metadata = apply_agent_option_metadata(normalize_metadata(options.metadata), options);
+    const label = String(options.label || metadata.node_key || options.checkpoint || "room");
+    const checkpoint = options.checkpoint === undefined ? "" : String(options.checkpoint);
+    const call = {
+      prompt: String(prompt ?? ""),
+      label,
+      checkpoint,
+      phase: String(options.phase || ""),
+      metadata,
+      metadata_strings: stringify_metadata(metadata),
+    };
+    const explicit_key = explicit_call_key(first_defined(options.key, options.callKey, options.call_key), "room");
+    const base_key = explicit_key || workflow_room_call_key(call);
+    const occurrence = room_call_occurrences.get(base_key) || 0;
+    room_call_occurrences.set(base_key, occurrence + 1);
+    call.key = explicit_key
+      ? call_key_with_occurrence(base_key, occurrence)
+      : (occurrence === 0 ? base_key : workflow_room_call_key(call, occurrence));
+    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
+      const completed = completed_agent_results[call.key];
+      if (completed_agent_result(completed)) {
+        if (completed_agent_rejected(completed)) {
+          return Promise.reject(completed_agent_error(completed));
+        }
+        return Promise.resolve(completed.value ?? null);
+      }
+      return Promise.resolve(completed);
+    }
+    if (!room_call_keys.has(call.key)) {
+      room_calls.push(call);
+      room_call_keys.add(call.key);
     }
     return pending_agent_result();
   }
@@ -624,6 +678,7 @@ async function main() {
     nodeRuns: request.node_runs || [],
     node_runs: request.node_runs || [],
     agent,
+    room,
     Workflow,
     parallel,
     pipeline,
@@ -676,6 +731,7 @@ async function main() {
       value: safe_json(value),
       agent_calls: safe_json(agent_calls),
       workflow_calls: safe_json(workflow_calls),
+      room_calls: safe_json(room_calls),
       human_calls: safe_json(human_calls),
       checkpoints: safe_json(checkpoints),
       artifacts: safe_json(artifacts),

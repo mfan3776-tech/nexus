@@ -109,7 +109,7 @@ if (failed.length > 0) {
 }
 
 phase("Synthesis");
-const synthesis = await agent("Synthesize node outputs into the Room goal with evidence and open questions.", {
+const synthesis = await room("Synthesize node outputs into the Room goal with evidence and open questions.", {
   key: "synthesis",
   label: "synthesis",
   phase: "Synthesis",
