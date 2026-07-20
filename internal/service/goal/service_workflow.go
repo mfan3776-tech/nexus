@@ -67,6 +67,7 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if latestPhase := strings.TrimSpace(event.LatestPhase); latestPhase != "" {
 		payload["latest_phase"] = latestPhase
 	}
+	workflowGoalEventPayloadRecovery(payload, event)
 	if event.NodeCount > 0 {
 		payload["node_count"] = event.NodeCount
 		payload["active_node_count"] = event.ActiveNodeCount
@@ -76,4 +77,29 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 		payload["redispatch_active_node_count"] = event.RedispatchActiveNodeCount
 	}
 	return payload
+}
+
+func workflowGoalEventPayloadRecovery(payload map[string]any, event protocol.WorkflowChangeEvent) {
+	recoveryState := strings.TrimSpace(event.RecoveryState)
+	recoveryNextAction := strings.TrimSpace(event.RecoveryNextAction)
+	if recoveryState == "" &&
+		recoveryNextAction == "" &&
+		!event.RecoveryCanResume &&
+		!event.RecoveryCanRetry &&
+		!event.RecoveryCanRedispatchActive &&
+		!event.RecoveryCanPause &&
+		!event.RecoveryCanCancel {
+		return
+	}
+	if recoveryState != "" {
+		payload["recovery_state"] = recoveryState
+	}
+	if recoveryNextAction != "" {
+		payload["recovery_next_action"] = recoveryNextAction
+	}
+	payload["recovery_can_resume"] = event.RecoveryCanResume
+	payload["recovery_can_retry"] = event.RecoveryCanRetry
+	payload["recovery_can_redispatch_active"] = event.RecoveryCanRedispatchActive
+	payload["recovery_can_pause"] = event.RecoveryCanPause
+	payload["recovery_can_cancel"] = event.RecoveryCanCancel
 }

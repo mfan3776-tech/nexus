@@ -82,27 +82,26 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 	if event == nil {
 		return
 	}
-	latestNodeRuns := workflowLatestNodeRunAttempts(run.NodeRuns)
-	event.NodeCount = len(latestNodeRuns)
-	for _, nodeRun := range latestNodeRuns {
-		switch nodeRun.Status {
-		case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
-			event.ActiveNodeCount++
-		case protocol.WorkflowNodeRunStatusSucceeded,
-			protocol.WorkflowNodeRunStatusFailed,
-			protocol.WorkflowNodeRunStatusSkipped,
-			protocol.WorkflowNodeRunStatusCancelled:
-			event.CompletedNodeCount++
-		}
-		if nodeRun.Status == protocol.WorkflowNodeRunStatusFailed {
-			event.FailedNodeCount++
-		}
-		if workflowNodeRunStatusRetryable(nodeRun.Status) {
-			event.RetryableNodeCount++
-		}
-		if workflowNodeRunRedispatchActiveSnapshot(run.Status, nodeRun) {
-			event.RedispatchActiveNodeCount++
-		}
+	projected := workflowRunWithRecovery(run)
+	if phase := strings.TrimSpace(projected.LatestPhase); phase != "" {
+		event.LatestPhase = phase
+	}
+	if projected.Progress != nil {
+		event.NodeCount = projected.Progress.NodeCount
+		event.ActiveNodeCount = projected.Progress.ActiveNodeCount
+		event.CompletedNodeCount = projected.Progress.CompletedNodeCount
+		event.FailedNodeCount = projected.Progress.FailedNodeCount
+		event.RetryableNodeCount = projected.Progress.RetryableNodeCount
+	}
+	if projected.Recovery != nil {
+		event.RecoveryState = strings.TrimSpace(projected.Recovery.State)
+		event.RecoveryNextAction = strings.TrimSpace(projected.Recovery.NextAction)
+		event.RecoveryCanResume = projected.Recovery.CanResume
+		event.RecoveryCanRetry = projected.Recovery.CanRetry
+		event.RecoveryCanRedispatchActive = projected.Recovery.CanRedispatchActive
+		event.RecoveryCanPause = projected.Recovery.CanPause
+		event.RecoveryCanCancel = projected.Recovery.CanCancel
+		event.RedispatchActiveNodeCount = len(projected.Recovery.RedispatchActiveNodeRunIDs)
 	}
 }
 

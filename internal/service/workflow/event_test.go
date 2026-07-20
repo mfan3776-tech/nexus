@@ -67,7 +67,14 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		event.CompletedNodeCount != 3 ||
 		event.FailedNodeCount != 1 ||
 		event.RetryableNodeCount != 2 ||
-		event.RedispatchActiveNodeCount != 2 {
+		event.RedispatchActiveNodeCount != 2 ||
+		event.RecoveryState != "retryable_node" ||
+		event.RecoveryNextAction != "retry_workflow_node" ||
+		event.RecoveryCanResume ||
+		!event.RecoveryCanRetry ||
+		!event.RecoveryCanRedispatchActive ||
+		!event.RecoveryCanPause ||
+		!event.RecoveryCanCancel {
 		t.Fatalf("workflow event snapshot = %+v", event)
 	}
 }

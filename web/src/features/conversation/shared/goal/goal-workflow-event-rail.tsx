@@ -80,11 +80,17 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
 
 function activityLabel(activity: GoalWorkflowActivity): string {
   if (activity.needsAttention) {
-    if (activity.retryableNodeCount > 0 || activity.failedNodeCount > 0) {
+    if (activity.recoveryCanRetry || activity.retryableNodeCount > 0 || activity.failedNodeCount > 0) {
       return "Workflow 需要重试";
     }
-    if (activity.redispatchActiveNodeCount > 0) {
+    if (activity.recoveryCanRedispatchActive || activity.redispatchActiveNodeCount > 0) {
       return "Workflow 可恢复";
+    }
+    if (activity.recoveryState === "waiting_for_human") {
+      return "Workflow 等待确认";
+    }
+    if (activity.recoveryCanResume || activity.recoveryState === "resumable") {
+      return "Workflow 可继续";
     }
     return "Workflow 需要处理";
   }
@@ -92,6 +98,13 @@ function activityLabel(activity: GoalWorkflowActivity): string {
 }
 
 function activityContext(activity: GoalWorkflowActivity): string {
+  const recoveryLabel = recoveryActionLabel(activity.recoveryNextAction);
+  if (activity.latestPhase && recoveryLabel) {
+    return `${activity.latestPhase} · ${recoveryLabel}`;
+  }
+  if (recoveryLabel) {
+    return recoveryLabel;
+  }
   if (activity.latestPhase) {
     return `phase ${activity.latestPhase}`;
   }
@@ -124,7 +137,24 @@ function activityTitle(activity: GoalWorkflowActivity): string {
     activity.runId ? `Workflow run ${activity.runId}` : "",
     activity.latestPhase ? `phase ${activity.latestPhase}` : "",
     activity.latestNodeKey ? `node ${activity.latestNodeKey}` : "",
+    activity.recoveryState ? `recovery ${activity.recoveryState}` : "",
+    activity.recoveryNextAction ? `next ${activity.recoveryNextAction}` : "",
     activity.redispatchActiveNodeCount > 0 ? `recoverable active nodes ${activity.redispatchActiveNodeCount}` : "",
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : "Workflow";
+}
+
+function recoveryActionLabel(action: string): string {
+  switch (action) {
+    case "retry_workflow_node":
+      return "重试节点";
+    case "resume_workflow":
+      return "继续 workflow";
+    case "wait_for_active_nodes":
+      return "等待节点";
+    case "none":
+      return "";
+    default:
+      return action;
+  }
 }

@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stopped running Room subagent tasks when a Workflow run is cancelled, while still recording stop failures in the Workflow event log.
 - Re-dispatched tracked active Workflow nodes during server startup recovery when their old Room task id is still pending, preventing recovered runs from staying active without a live task.
 - Re-dispatched Workflow nodes with missing task evidence during manual resume and Room surface recovery scans, and exposed recoverable checkpoints in the Room Workflow controls.
+- Propagated Workflow recovery state, next action, and capability flags through workflow change events so Goal activity and realtime subscribers consume the same recovery projection as HTTP and MCP surfaces.
 
 ### Changed
 

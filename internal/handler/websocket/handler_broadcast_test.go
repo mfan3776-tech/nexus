@@ -17,27 +17,32 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 	handler.appEventSubs.Subscribe(sender)
 
 	handler.BroadcastWorkflowChanged(context.Background(), protocol.WorkflowChangeEvent{
-		Action:                    "script_yielded",
-		WorkflowID:                "wf-1",
-		RunID:                     "run-1",
-		Trigger:                   "slash_command",
-		CommandName:               "deep-research",
-		NodeRunID:                 "node-run-1",
-		NodeKey:                   "verify",
-		Attempt:                   2,
-		RoomID:                    "room-1",
-		ConversationID:            "conversation-1",
-		GoalID:                    "goal-1",
-		GoalTaskID:                "goal-task-1",
-		Status:                    protocol.WorkflowRunStatusRunning,
-		NodeStatus:                protocol.WorkflowNodeRunStatusRunning,
-		LatestPhase:               "Verify",
-		NodeCount:                 4,
-		ActiveNodeCount:           1,
-		CompletedNodeCount:        3,
-		FailedNodeCount:           1,
-		RetryableNodeCount:        1,
-		RedispatchActiveNodeCount: 1,
+		Action:                      "script_yielded",
+		WorkflowID:                  "wf-1",
+		RunID:                       "run-1",
+		Trigger:                     "slash_command",
+		CommandName:                 "deep-research",
+		NodeRunID:                   "node-run-1",
+		NodeKey:                     "verify",
+		Attempt:                     2,
+		RoomID:                      "room-1",
+		ConversationID:              "conversation-1",
+		GoalID:                      "goal-1",
+		GoalTaskID:                  "goal-task-1",
+		Status:                      protocol.WorkflowRunStatusRunning,
+		NodeStatus:                  protocol.WorkflowNodeRunStatusRunning,
+		LatestPhase:                 "Verify",
+		RecoveryState:               "waiting_for_node",
+		RecoveryNextAction:          "wait_for_active_nodes",
+		RecoveryCanRedispatchActive: true,
+		RecoveryCanPause:            true,
+		RecoveryCanCancel:           true,
+		NodeCount:                   4,
+		ActiveNodeCount:             1,
+		CompletedNodeCount:          3,
+		FailedNodeCount:             1,
+		RetryableNodeCount:          1,
+		RedispatchActiveNodeCount:   1,
 	})
 
 	select {
@@ -54,6 +59,13 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["goal_id"] != "goal-1" ||
 			event.Data["goal_task_id"] != "goal-task-1" ||
 			event.Data["latest_phase"] != "Verify" ||
+			event.Data["recovery_state"] != "waiting_for_node" ||
+			event.Data["recovery_next_action"] != "wait_for_active_nodes" ||
+			event.Data["recovery_can_resume"] != false ||
+			event.Data["recovery_can_retry"] != false ||
+			event.Data["recovery_can_redispatch_active"] != true ||
+			event.Data["recovery_can_pause"] != true ||
+			event.Data["recovery_can_cancel"] != true ||
 			event.Data["node_count"] != 4 ||
 			event.Data["active_node_count"] != 1 ||
 			event.Data["completed_node_count"] != 3 ||
