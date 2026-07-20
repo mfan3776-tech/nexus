@@ -867,7 +867,7 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		output,
 		&now,
 		&now,
-		protocol.WorkflowRunStatusRunning,
+		workflowRunStatusAfterChildNodeUpdate(parentRun.Status),
 		nil,
 		event,
 	)
@@ -1063,7 +1063,7 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		output,
 		&now,
 		finishedAt,
-		protocol.WorkflowRunStatusRunning,
+		workflowRunStatusAfterChildNodeUpdate(run.Status),
 		nil,
 		event,
 	)
@@ -1238,6 +1238,13 @@ func workflowChildRunNodeError(childRun protocol.WorkflowRun) string {
 		return ""
 	}
 	return workflowFirstNonEmpty(childRun.Error, childRun.Summary)
+}
+
+func workflowRunStatusAfterChildNodeUpdate(current protocol.WorkflowRunStatus) protocol.WorkflowRunStatus {
+	if current == protocol.WorkflowRunStatusPaused {
+		return protocol.WorkflowRunStatusPaused
+	}
+	return protocol.WorkflowRunStatusRunning
 }
 
 func workflowNodeRunStatusFromChildRunStatus(status protocol.WorkflowRunStatus) (protocol.WorkflowNodeRunStatus, bool) {

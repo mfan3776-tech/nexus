@@ -2944,6 +2944,175 @@ func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
 	}
 }
 
+func TestPauseRunKeepsParentPausedWhenChildWorkflowCompletes(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 30, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-child-pause",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "pause-child-flow",
+		Title:       "Pause child flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "child-work", Title: "Child work", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		results := workflowCompletedAgentResults(run)
+		switch definition.WorkflowID {
+		case child.WorkflowID:
+			if _, done := results["child:first"]; !done {
+				return workflowScriptResult{
+					Pending: true,
+					AgentCalls: []workflowScriptAgentCall{
+						{
+							Key:    "child:first",
+							Prompt: "child work",
+							Label:  "child work",
+							Metadata: map[string]string{
+								"node_key": "child-work",
+							},
+						},
+					},
+				}, nil
+			}
+			return workflowScriptResult{Value: map[string]any{
+				"status":  "succeeded",
+				"summary": "child done",
+			}}, nil
+		default:
+			if _, done := results["child:flow"]; done {
+				return workflowScriptResult{Value: map[string]any{
+					"status":  "succeeded",
+					"summary": "parent done",
+				}}, nil
+			}
+			return workflowScriptResult{
+				Pending: true,
+				WorkflowCalls: []workflowScriptWorkflowCall{
+					{
+						Key:        "child:flow",
+						WorkflowID: child.WorkflowID,
+						Label:      "child flow",
+						Metadata: map[string]string{
+							"node_key": "child-flow",
+						},
+					},
+				},
+			}, nil
+		}
+	}
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-child-pause",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-pauses-child-flow",
+		Title:       "Parent pauses child flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "child-flow", Title: "Child flow", ExecutorType: protocol.WorkflowExecutorTypeWorkflow},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, parent.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-child-pause",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 1 {
+		t.Fatalf("parent run = %+v roomRequests=%d", run, len(room.requests))
+	}
+	var childNode protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow {
+			childNode = candidate
+			break
+		}
+	}
+	childRunID := workflowNodeRunChildRunID(childNode)
+	if childNode.NodeRunID == "" || childRunID == "" {
+		t.Fatalf("child workflow node = %+v", childNode)
+	}
+	childRun, err := service.GetRun(ctx, "owner-child-pause", childRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := service.PauseRun(ctx, run.RunID, protocol.PauseWorkflowRunRequest{
+		OwnerUserID: "owner-child-pause",
+		Reason:      "review child output",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != protocol.WorkflowRunStatusPaused {
+		t.Fatalf("paused parent = %+v", paused)
+	}
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: childRun.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"status":  "succeeded",
+				"task_id": "task-child-paused",
+				"patch": map[string]any{
+					"summary": "child result while parent paused",
+				},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 10, 31, 0, 0, time.UTC).UnixMilli(),
+	})
+	parentAfterChild, err := service.GetRun(ctx, "owner-child-pause", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parentAfterChild.Status != protocol.WorkflowRunStatusPaused ||
+		len(parentAfterChild.NodeRuns) != 1 ||
+		parentAfterChild.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		workflowString(parentAfterChild.NodeRuns[0].Output["summary"]) != "child done" {
+		t.Fatalf("parent after child completion = %+v", parentAfterChild)
+	}
+	if workflowRunEventCount(parentAfterChild.Events, "script_completed") != 0 ||
+		workflowRunEventCount(parentAfterChild.Events, "run_resumed") != 0 {
+		t.Fatalf("paused parent unexpectedly resumed/completed: %+v", parentAfterChild.Events)
+	}
+	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after automatic scan = %d, want 1", len(room.requests))
+	}
+	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-child-pause",
+		Reason:      "finish parent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Status != protocol.WorkflowRunStatusSucceeded || resumed.Summary != "parent done" {
+		t.Fatalf("manual resumed parent = %+v", resumed)
+	}
+}
+
 func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
