@@ -30,12 +30,105 @@ import type {
 
 const AGENT_API_BASE_URL = getAgentApiBaseUrl();
 export const WORKFLOW_MUTATED_EVENT = "nexus:workflow:mutated";
+export const WORKFLOW_FOCUS_RUN_EVENT = "nexus:workflow:focus-run";
+const WORKFLOW_FOCUS_RUN_PENDING_KEY = "nexus:workflow:focus-run:pending";
+const WORKFLOW_FOCUS_RUN_PENDING_TTL_MS = 60_000;
+
+export interface WorkflowRunFocusRequest {
+  run_id: string;
+  workflow_id?: string | null;
+  room_id?: string | null;
+  conversation_id?: string | null;
+  goal_id?: string | null;
+  source?: string | null;
+}
+
+interface PendingWorkflowRunFocusRequest extends WorkflowRunFocusRequest {
+  created_at: number;
+}
 
 function notifyWorkflowMutated(detail?: Record<string, unknown>): void {
   if (typeof window === "undefined") {
     return;
   }
   window.dispatchEvent(new CustomEvent(WORKFLOW_MUTATED_EVENT, { detail }));
+}
+
+export function requestWorkflowRunFocus(detail: WorkflowRunFocusRequest): void {
+  if (typeof window === "undefined" || !detail.run_id.trim()) {
+    return;
+  }
+  const pending: PendingWorkflowRunFocusRequest = {
+    ...detail,
+    created_at: Date.now(),
+  };
+  try {
+    window.sessionStorage.setItem(WORKFLOW_FOCUS_RUN_PENDING_KEY, JSON.stringify(pending));
+  } catch {
+    // Session storage is best-effort; the live event still carries the request.
+  }
+  window.dispatchEvent(new CustomEvent(WORKFLOW_FOCUS_RUN_EVENT, { detail: pending }));
+}
+
+export function consumePendingWorkflowRunFocus(context?: {
+  room_id?: string | null;
+  conversation_id?: string | null;
+}): WorkflowRunFocusRequest | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  let parsed: PendingWorkflowRunFocusRequest | null = null;
+  try {
+    const raw = window.sessionStorage.getItem(WORKFLOW_FOCUS_RUN_PENDING_KEY);
+    if (!raw) {
+      return null;
+    }
+    parsed = JSON.parse(raw) as PendingWorkflowRunFocusRequest;
+  } catch {
+    try {
+      window.sessionStorage.removeItem(WORKFLOW_FOCUS_RUN_PENDING_KEY);
+    } catch {
+      // Ignore cleanup errors from locked-down storage.
+    }
+    return null;
+  }
+  if (!parsed?.run_id?.trim() || Date.now() - parsed.created_at > WORKFLOW_FOCUS_RUN_PENDING_TTL_MS) {
+    try {
+      window.sessionStorage.removeItem(WORKFLOW_FOCUS_RUN_PENDING_KEY);
+    } catch {
+      // Ignore cleanup errors from locked-down storage.
+    }
+    return null;
+  }
+  if (!workflowFocusRequestMatchesContext(parsed, context)) {
+    return null;
+  }
+  try {
+    window.sessionStorage.removeItem(WORKFLOW_FOCUS_RUN_PENDING_KEY);
+  } catch {
+    // Ignore cleanup errors from locked-down storage.
+  }
+  return parsed;
+}
+
+function workflowFocusRequestMatchesContext(
+  detail: WorkflowRunFocusRequest,
+  context?: { room_id?: string | null; conversation_id?: string | null },
+): boolean {
+  if (!context) {
+    return true;
+  }
+  return workflowFocusFieldMatches(detail.room_id, context.room_id) &&
+    workflowFocusFieldMatches(detail.conversation_id, context.conversation_id);
+}
+
+function workflowFocusFieldMatches(detailValue?: string | null, contextValue?: string | null): boolean {
+  const detailText = detailValue?.trim();
+  if (!detailText) {
+    return true;
+  }
+  const contextText = contextValue?.trim();
+  return Boolean(contextText && detailText === contextText);
 }
 
 export async function listWorkflowsApi(input: {

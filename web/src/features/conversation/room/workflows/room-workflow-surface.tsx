@@ -35,8 +35,10 @@ import type { LucideIcon } from "lucide-react";
 
 import { getCurrentGoalApi } from "@/lib/api/conversation/goal-api";
 import {
+  WORKFLOW_FOCUS_RUN_EVENT,
   WORKFLOW_MUTATED_EVENT,
   cancelWorkflowRunApi,
+  consumePendingWorkflowRunFocus,
   createWorkflowApi,
   createWorkflowRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
@@ -48,6 +50,7 @@ import {
   resumeWorkflowRunApi,
   retryWorkflowNodeRunApi,
   updateWorkflowApi,
+  type WorkflowRunFocusRequest,
 } from "@/lib/api/conversation/workflow-api";
 import { buildRoomSharedSessionKey } from "@/lib/conversation/session-key";
 import { formatTokens } from "@/lib/format/token-count";
@@ -69,6 +72,10 @@ import {
   workflowRunRecoveryRequestFromSurface,
 } from "./room-workflow-recovery-model";
 import { workflowEventDetails } from "./room-workflow-event-model";
+import {
+  workflowRunFocusMatchesContext,
+  workflowRunsWithFocusedFirst,
+} from "./room-workflow-focus-model";
 import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
 import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
@@ -115,6 +122,7 @@ export function RoomWorkflowSurface({
   const [templates, set_templates] = useState<WorkflowTemplate[]>([]);
   const [selected_template_id, set_selected_template_id] = useState<string>("room-dag");
   const [selected_workflow_id, set_selected_workflow_id] = useState<string | null>(null);
+  const [focused_run_id, set_focused_run_id] = useState<string | null>(null);
   const [is_loading, set_is_loading] = useState(false);
   const [is_creating, set_is_creating] = useState(false);
   const [running_workflow_id, set_running_workflow_id] = useState<string | null>(null);
@@ -225,6 +233,28 @@ export function RoomWorkflowSurface({
     }
   }, [conversationId, roomId, room_session_key, t]);
 
+  const apply_workflow_run_focus = useCallback((detail: WorkflowRunFocusRequest | null) => {
+    if (!detail) {
+      return;
+    }
+    if (!workflowRunFocusMatchesContext(detail, {
+      conversation_id: conversationId,
+      room_id: roomId,
+    })) {
+      return;
+    }
+    const run_id = detail.run_id.trim();
+    if (!run_id) {
+      return;
+    }
+    set_focused_run_id(run_id);
+    const workflow_id = detail.workflow_id?.trim();
+    if (workflow_id) {
+      set_selected_workflow_id(workflow_id);
+    }
+    void reload({ silent: true });
+  }, [conversationId, reload, roomId]);
+
   const handle_realtime_message = useCallback((raw_message: unknown) => {
     const event = raw_message as EventMessage;
     if (event.event_type === "workflow_changed") {
@@ -262,6 +292,24 @@ export function RoomWorkflowSurface({
   }, [conversationId, reload, roomId]);
 
   useEffect(() => {
+    apply_workflow_run_focus(consumePendingWorkflowRunFocus({
+      conversation_id: conversationId,
+      room_id: roomId,
+    }));
+  }, [apply_workflow_run_focus, conversationId, roomId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handle_workflow_focus_run = (event: Event) => {
+      apply_workflow_run_focus((event as CustomEvent<WorkflowRunFocusRequest>).detail ?? null);
+    };
+    window.addEventListener(WORKFLOW_FOCUS_RUN_EVENT, handle_workflow_focus_run);
+    return () => window.removeEventListener(WORKFLOW_FOCUS_RUN_EVENT, handle_workflow_focus_run);
+  }, [apply_workflow_run_focus]);
+
+  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -280,6 +328,17 @@ export function RoomWorkflowSurface({
     window.addEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
     return () => window.removeEventListener(WORKFLOW_MUTATED_EVENT, handle_workflow_mutated);
   }, [conversationId, reload, roomId]);
+
+  useEffect(() => {
+    if (!focused_run_id) {
+      return;
+    }
+    const focused_run = runs.find((run) => run.run_id === focused_run_id);
+    if (!focused_run || focused_run.workflow_id === selected_workflow_id) {
+      return;
+    }
+    set_selected_workflow_id(focused_run.workflow_id);
+  }, [focused_run_id, runs, selected_workflow_id]);
 
   useEffect(() => {
     if (!has_active_runs || typeof window === "undefined" || ws_state === "connected") {
@@ -596,6 +655,7 @@ export function RoomWorkflowSurface({
             pausingRunId={pausing_run_id}
             cancellingRunId={cancelling_run_id}
             retryingNodeRunId={retrying_node_run_id}
+            focusedRunId={focused_run_id}
             runs={selected_runs}
           />
         ) : (
@@ -815,6 +875,7 @@ function WorkflowDetail({
   pausingRunId,
   cancellingRunId,
   retryingNodeRunId,
+  focusedRunId,
 }: {
   definition: WorkflowDefinition;
   isRunning: boolean;
@@ -833,6 +894,7 @@ function WorkflowDetail({
   pausingRunId: string | null;
   cancellingRunId: string | null;
   retryingNodeRunId: string | null;
+  focusedRunId: string | null;
 }) {
   const { t } = useI18n();
   const nodes = definition.nodes ?? [];
@@ -851,6 +913,10 @@ function WorkflowDetail({
   const can_run = definition.status === "active";
   const [is_editing, set_is_editing] = useState(false);
   const [draft, set_draft] = useState(() => workflow_definition_draft(definition));
+  const visible_runs = useMemo(
+    () => workflowRunsWithFocusedFirst(runs, focusedRunId).slice(0, 6),
+    [focusedRunId, runs],
+  );
   useEffect(() => {
     set_is_editing(false);
     set_draft(workflow_definition_draft(definition));
@@ -1076,10 +1142,11 @@ function WorkflowDetail({
           </div>
           {runs.length > 0 ? (
             <div className="space-y-2">
-              {runs.slice(0, 6).map((run) => (
+              {visible_runs.map((run) => (
                 <WorkflowRunItem
                   key={run.run_id}
                   cancellingRunId={cancellingRunId}
+                  isFocused={run.run_id === focusedRunId}
                   onCancelRun={onCancelRun}
                   onPauseRun={onPauseRun}
                   onRedispatchActiveRun={onRedispatchActiveRun}
@@ -1519,6 +1586,7 @@ function WorkflowCapabilityStrip({ capabilities }: { capabilities: string[] }) {
 
 function WorkflowRunItem({
   run,
+  isFocused,
   onResumeRun,
   onPauseRun,
   onCancelRun,
@@ -1532,6 +1600,7 @@ function WorkflowRunItem({
   relatedRuns,
 }: {
   run: WorkflowRun;
+  isFocused: boolean;
   onResumeRun: (run: WorkflowRun) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
@@ -1545,6 +1614,7 @@ function WorkflowRunItem({
   relatedRuns: WorkflowRun[];
 }) {
   const { t } = useI18n();
+  const item_ref = useRef<HTMLDivElement | null>(null);
   const label = workflow_run_status_label(run.status);
   const timestamp = Date.parse(run.created_at);
   const node_runs = run.node_runs ?? [];
@@ -1557,8 +1627,23 @@ function WorkflowRunItem({
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = workflowRunCanPauseFromSurface(run);
   const can_cancel = workflowRunCanCancelFromSurface(run);
+  useEffect(() => {
+    if (!isFocused) {
+      return;
+    }
+    item_ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [isFocused]);
   return (
-    <div className="rounded-[8px] border border-(--divider-subtle-color) px-3 py-2.5">
+    <div
+      className={cn(
+        "rounded-[8px] border px-3 py-2.5 transition-colors",
+        isFocused
+          ? "border-[color:color-mix(in_srgb,var(--accent)_62%,var(--divider-subtle-color)_38%)] bg-[color:color-mix(in_srgb,var(--accent)_7%,var(--surface-panel-background)_93%)]"
+          : "border-(--divider-subtle-color)",
+      )}
+      data-workflow-focused-run={isFocused ? "true" : undefined}
+      ref={item_ref}
+    >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <WorkflowRunStatusIcon status={run.status} />

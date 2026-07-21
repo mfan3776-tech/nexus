@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Embedded current Goal workflow run summaries into `recommend_workflows` results so agents can inspect recovery state and existing run details before starting another matching workflow.
 - Added shared HTTP Workflow recommendations so UI and model runtimes can consume the same candidate ranking, current-Goal run preflight, and recovery-aware next-step projection.
 - Routed Room Workflow slash-command launches through the shared recommendation preflight so current-Goal duplicate runs open the Workflow surface for recovery instead of starting another run, while new runs persist the recommendation decision snapshot.
+- Focused existing Workflow runs from Room slash-command preflight so duplicate current-Goal launches land directly on the recoverable run in the Workflow surface.
 - Stopped running Room subagent tasks when a Workflow run is cancelled, while still recording stop failures in the Workflow event log.
 - Re-dispatched tracked active Workflow nodes during server startup recovery when their old Room task id is still pending, preventing recovered runs from staying active without a live task.
 - Re-dispatched Workflow nodes with missing task evidence during manual resume and Room surface recovery scans, and exposed recoverable checkpoints in the Room Workflow controls.

@@ -14,6 +14,7 @@ import {
   createWorkflowCommandRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
   recommendWorkflowsWithCurrentGoalApi,
+  requestWorkflowRunFocus,
 } from "@/lib/api/conversation/workflow-api";
 import { ApiRequestError } from "@/lib/api/core/http-error";
 import { useI18n } from "@/shared/i18n/i18n-context";
@@ -111,8 +112,17 @@ export function useRoomWorkflowComposer({
         recommendation,
         command.commandName,
       );
-      if (workflowRecommendationAttentionRun(selectedRecommendation)) {
+      const attentionRun = workflowRecommendationAttentionRun(selectedRecommendation);
+      if (attentionRun) {
         onOpenWorkflows?.();
+        requestWorkflowRunFocus({
+          conversation_id: conversationId,
+          goal_id: attentionRun.goal_id,
+          room_id: roomId,
+          run_id: attentionRun.run_id,
+          source: "slash_command_preflight",
+          workflow_id: attentionRun.workflow_id || selectedRecommendation?.workflow_id,
+        });
         return;
       }
       await createWorkflowCommandRunWithCurrentGoalApi(command.commandName, {

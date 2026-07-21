@@ -233,6 +233,45 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
   assert.equal(snapshot.trigger, "slash_command_preflight");
 });
 
+test("Workflow surface focus requests match context and lift the target run", async () => {
+  const {
+    workflowRunFocusMatchesContext,
+    workflowRunsWithFocusedFirst,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-focus-model.ts",
+  );
+
+  const detail = {
+    conversation_id: "conversation-1",
+    room_id: "room-1",
+    run_id: "run-target",
+    workflow_id: "wf-target",
+  };
+  assert.equal(workflowRunFocusMatchesContext(detail, {
+    conversation_id: "conversation-1",
+    room_id: "room-1",
+  }), true);
+  assert.equal(workflowRunFocusMatchesContext(detail, {
+    conversation_id: "conversation-2",
+    room_id: "room-1",
+  }), false);
+  assert.equal(workflowRunFocusMatchesContext({ ...detail, run_id: "" }, {
+    conversation_id: "conversation-1",
+    room_id: "room-1",
+  }), false);
+
+  const runs = [
+    { run_id: "run-a", workflow_id: "wf-1" },
+    { run_id: "run-b", workflow_id: "wf-1" },
+    { run_id: "run-target", workflow_id: "wf-target" },
+  ];
+  assert.deepEqual(
+    workflowRunsWithFocusedFirst(runs, "run-target").map((run) => run.run_id),
+    ["run-target", "run-a", "run-b"],
+  );
+  assert.equal(workflowRunsWithFocusedFirst(runs, "missing"), runs);
+});
+
 test("Room Workflow recovery controls separate checkpoint resume from active redispatch", async () => {
   const {
     workflowRunCanCancelFromSurface: canCancel,
