@@ -21,7 +21,16 @@ func TestWorkflowRecoveryOutputUsesProtocolProjection(t *testing.T) {
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{NodeRunID: "node-raw-failed", NodeKey: "raw", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
 			{NodeRunID: "node-projected-retry", NodeKey: "projected-retry", Attempt: 1, Status: protocol.WorkflowNodeRunStatusSucceeded},
-			{NodeRunID: "node-projected-active", NodeKey: "projected-active", Attempt: 1, Status: protocol.WorkflowNodeRunStatusCancelled},
+			{
+				NodeRunID: "node-projected-active",
+				NodeKey:   "projected-active",
+				Attempt:   1,
+				Status:    protocol.WorkflowNodeRunStatusCancelled,
+				Input: map[string]any{
+					"agent_type": "code-modernization:legacy-analyst",
+					"phase":      "Verification",
+				},
+			},
 		},
 		Recovery: &protocol.WorkflowRunRecovery{
 			State:                      "service_projection",
@@ -70,6 +79,12 @@ func TestWorkflowRecoveryOutputUsesProtocolProjection(t *testing.T) {
 	retryableNodes := recovery["retryable_node_runs"].([]map[string]any)
 	if len(retryableNodes) != 1 || retryableNodes[0]["node_run_id"] != "node-projected-retry" {
 		t.Fatalf("recovery retryable nodes should follow projected ids: %+v", retryableNodes)
+	}
+	activeNodes := recovery["active_node_runs"].([]map[string]any)
+	if len(activeNodes) != 1 ||
+		activeNodes[0]["workflow_phase"] != "Verification" ||
+		activeNodes[0]["workflow_agent_type"] != "code-modernization:legacy-analyst" {
+		t.Fatalf("recovery active nodes should expose workflow routing context: %+v", activeNodes)
 	}
 	suggestedTools := recovery["suggested_tools"].([]map[string]any)
 	if len(suggestedTools) != 1 ||

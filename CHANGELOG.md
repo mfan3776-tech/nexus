@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced the latest Workflow script phase in Goal progress events and the Goal workflow activity rail.
 - Surfaced Workflow node dispatch phase and agent type in Goal progress events, websocket events, and the Goal workflow activity rail.
 - Included Workflow dispatch phase and agent type in hidden Goal continuation recovery prompts so Goal-bound recovery can preserve subagent routing context.
+- Exposed Workflow node agent type as structured `workflow_agent_type` data in model-visible Workflow run details and recovery node lists.
 - Surfaced Claude Workflow `whenToUse` as structured `when_to_use` data in workflow command catalogs and model-visible Workflow MCP listings.
 - Surfaced Workflow command argument hints and command-orchestration requirements in slash-command catalogs and model-visible Workflow MCP listings.
 - Surfaced Workflow command selection metadata, including synced source, file paths, phase cards, and alias args templates, in command catalogs and model-visible Workflow MCP listings.

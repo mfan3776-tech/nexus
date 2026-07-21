@@ -147,6 +147,8 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 				Attempt:   1,
 				Status:    protocol.WorkflowNodeRunStatusFailed,
 				Input: map[string]any{
+					"agent_type":          "code-modernization:legacy-analyst",
+					"phase":               "Verification",
 					"prompt":              "verify claim",
 					"schema":              map[string]any{"type": "object"},
 					"workflow_call_key":   "call-verify",
@@ -1222,7 +1224,17 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			NodeRuns: []protocol.WorkflowNodeRun{
 				{NodeRunID: "node-stale-failed", NodeKey: "prepare", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "stale failure"},
 				{NodeRunID: "node-succeeded", NodeKey: "prepare", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
-				{NodeRunID: "node-failed", NodeKey: "verify", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed, Error: "boom"},
+				{
+					NodeRunID: "node-failed",
+					NodeKey:   "verify",
+					Attempt:   1,
+					Status:    protocol.WorkflowNodeRunStatusFailed,
+					Input: map[string]any{
+						"agent_type": "code-modernization:legacy-analyst",
+						"phase":      "Verification",
+					},
+					Error: "boom",
+				},
 			},
 		},
 		{
@@ -1367,7 +1379,10 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("run progress 未按最新 attempt 输出: %+v", progress)
 	}
 	retryable := items[0].(map[string]any)["retryable_node_runs"].([]any)
-	if len(retryable) != 1 || retryable[0].(map[string]any)["node_run_id"] != "node-failed" {
+	if len(retryable) != 1 ||
+		retryable[0].(map[string]any)["node_run_id"] != "node-failed" ||
+		retryable[0].(map[string]any)["workflow_phase"] != "Verification" ||
+		retryable[0].(map[string]any)["workflow_agent_type"] != "code-modernization:legacy-analyst" {
 		t.Fatalf("retryable nodes 未输出: %+v", listPayload)
 	}
 	recovery := items[0].(map[string]any)["recovery"].(map[string]any)
@@ -1563,6 +1578,10 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	nodeInput := nodeRun["input"].(map[string]any)
 	if nodeInput["workflow_call_key"] != "call-verify" || nodeInput["prompt"] != "verify claim" {
 		t.Fatalf("node run input 未输出: %+v", nodeInput)
+	}
+	if nodeRun["workflow_phase"] != "Verification" ||
+		nodeRun["workflow_agent_type"] != "code-modernization:legacy-analyst" {
+		t.Fatalf("node run routing context 未输出: %+v", nodeRun)
 	}
 	nodeOutput := nodeRun["output"].(map[string]any)
 	patch := nodeOutput["patch"].(map[string]any)

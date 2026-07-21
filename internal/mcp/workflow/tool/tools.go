@@ -989,6 +989,10 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 			"checkpoint",
 		},
 		"workflow_phase": {"workflow_phase", "phase"},
+		"workflow_agent_type": {
+			"workflow_agent_type",
+			"agent_type",
+		},
 	} {
 		if value := firstWorkflowNodeString(item.Output, sourceKeys...); value != "" {
 			output[outputKey] = value
