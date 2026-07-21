@@ -46,6 +46,61 @@ test("Room mention Markdown keeps the internal URL for the avatar chip", async (
   );
 });
 
+test("Workflow slash-command mention metadata stays searchable and sizes the popover", async () => {
+  const {
+    filterMentionTargets,
+    getMentionPopoverLayout,
+  } = await server.ssrLoadModule(
+    "/src/shared/ui/mention/mention-target-model.ts",
+  );
+
+  const items = [
+    {
+      badges: ["编排", "plugin"],
+      detail: "<parent-dir> <sub1> <sub2>",
+      id: "modernize-harden",
+      label: "/modernize-harden",
+      marker: "/",
+      subtitle: "Modernize and harden services before launching the workflow",
+    },
+    {
+      id: "lead",
+      label: "@Lead",
+      marker: "@",
+      subtitle: null,
+    },
+  ];
+
+  assert.deepEqual(
+    filterMentionTargets(items, "编排").map((item) => item.id),
+    ["modernize-harden"],
+  );
+  assert.deepEqual(
+    filterMentionTargets(items, "parent-dir").map((item) => item.id),
+    ["modernize-harden"],
+  );
+
+  const aboveLayout = getMentionPopoverLayout(
+    { bottom: 324, left: 20, top: 300, width: 280 },
+    items,
+    "above",
+  );
+  assert.equal(aboveLayout.left, 20);
+  assert.equal(aboveLayout.minWidth, 280);
+  assert.ok(
+    aboveLayout.top < 200,
+    "带 detail/subtitle 的 Workflow 命令不能按旧的两行高度定位",
+  );
+
+  const belowLayout = getMentionPopoverLayout(
+    { bottom: 54, left: 20, top: 30, width: 180 },
+    items,
+    "auto",
+  );
+  assert.equal(belowLayout.top, 60);
+  assert.equal(belowLayout.minWidth, 200);
+});
+
 test("Room Workflow recovery controls separate checkpoint resume from active redispatch", async () => {
   const {
     workflowRunProgressFromSurface,

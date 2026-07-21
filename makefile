@@ -114,7 +114,7 @@ typecheck-web: ## Run frontend type check
 	cd web && $(PNPM) run typecheck
 
 check-go: ## Run Go build and test checks
-	go test ./...
+	env -u NEXUS_AGENT_RUNTIME_KIND -u NEXUS_AGENT_RUNTIME go test ./...
 
 check-backend: check-go ## Alias of Go backend checks
 

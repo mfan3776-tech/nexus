@@ -1,6 +1,8 @@
 export type MentionTrigger = "@" | "#";
 
 export interface MentionTargetItem {
+  badges?: string[];
+  detail?: string | null;
   id: string;
   label: string;
   marker: string;
@@ -44,7 +46,10 @@ const KEYBOARD_ACTION_BY_KEY: Readonly<Record<string, MentionKeyboardAction>> = 
 
 const MENTION_MATCH_PATTERN = /(?:^|\s)([@#])([^\s@#]*)$/;
 const POPOVER_GAP = 6;
-const POPOVER_MAX_HEIGHT = 192;
+const POPOVER_MAX_HEIGHT = 224;
+const POPOVER_CHROME_HEIGHT = 8;
+const POPOVER_ITEM_BASE_HEIGHT = 40;
+const POPOVER_ITEM_DETAIL_HEIGHT = 16;
 
 export function findMentionTextMatch(
   value: string,
@@ -88,7 +93,9 @@ export function filterMentionTargets(
   }
   return items.filter((item) =>
     item.label.toLowerCase().includes(normalizedFilter)
-    || item.subtitle?.toLowerCase().includes(normalizedFilter));
+    || item.subtitle?.toLowerCase().includes(normalizedFilter)
+    || item.detail?.toLowerCase().includes(normalizedFilter)
+    || item.badges?.some((badge) => badge.toLowerCase().includes(normalizedFilter)));
 }
 
 export function getMentionKeyboardAction(key: string): MentionKeyboardAction | null {
@@ -101,10 +108,13 @@ export function isMentionNavigationKey(key: string): boolean {
 
 export function getMentionPopoverLayout(
   anchor: MentionPopoverAnchor,
-  itemCount: number,
+  items: readonly MentionTargetItem[],
   placement: MentionPlacement,
 ): MentionPopoverLayout {
-  const estimatedHeight = Math.min(itemCount * 52 + 8, POPOVER_MAX_HEIGHT);
+  const estimatedHeight = Math.min(
+    items.reduce((height, item) => height + estimateMentionTargetItemHeight(item), POPOVER_CHROME_HEIGHT),
+    POPOVER_MAX_HEIGHT,
+  );
   const canPlaceAbove = anchor.top - POPOVER_GAP - estimatedHeight >= 12;
   const placeBelow = placement === "below" || (placement === "auto" && !canPlaceAbove);
   return {
@@ -114,4 +124,10 @@ export function getMentionPopoverLayout(
       ? anchor.bottom + POPOVER_GAP
       : anchor.top - POPOVER_GAP - estimatedHeight,
   };
+}
+
+function estimateMentionTargetItemHeight(item: MentionTargetItem): number {
+  return POPOVER_ITEM_BASE_HEIGHT
+    + (item.detail ? POPOVER_ITEM_DETAIL_HEIGHT : 0)
+    + (item.subtitle ? POPOVER_ITEM_DETAIL_HEIGHT : 0);
 }

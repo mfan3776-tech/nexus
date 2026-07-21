@@ -50,8 +50,10 @@ export interface ComposerPanelProps {
 }
 
 export interface ComposerSlashCommandItem {
+  badges?: string[];
   commandName: string;
   description?: string | null;
+  detail?: string | null;
   source?: string | null;
   title: string;
 }

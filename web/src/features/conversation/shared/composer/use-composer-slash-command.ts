@@ -34,6 +34,8 @@ export function useComposerSlashCommand({
   const match = slashCommandMatch(input, isGoalMode);
   const targetItems = useMemo(
     () => items.map<MentionTargetItem>((item) => ({
+      badges: item.badges,
+      detail: item.detail ?? null,
       id: item.commandName,
       label: `/${item.commandName}`,
       marker: "/",

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Claude workflow file discovery from `.claude/workflows`, `~/.claude/workflows`, and Claude plugin workflow directories, including metadata preservation, synced commands, `args` support, and workflow file removal cleanup.
 - Added resumable JS workflow execution with stable agent call keys, cached node results, pending/yield semantics, dynamic fan-out node runs, retry policy metadata, automatic resume after Room task completion, and run definition snapshots.
 - Added `/workflows` and reusable Workflow slash-command handling in Room chat, including composer command suggestions, active-only command publication, current Goal binding, live workflow refresh events, and Room Goal run-card visibility.
+- Added Workflow slash-command composer metadata badges so Claude command aliases expose orchestration mode, command source, and argument hints before users launch them.
 - Added Workflow active run recovery scans on Room surfaces and server startup so persisted, resumable runs can continue after reconnects or restarts without reopening each run manually.
 - Added persisted Workflow script artifacts so JS workflows can record reusable run outputs that remain visible in Room Workflow run details after resume or reload.
 - Added structured Workflow script metadata persistence so node run input and model-visible run details retain JSON object/array metadata while Room runtime dispatch keeps a string-compatible metadata view.
@@ -103,6 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kept `make check` Go tests isolated from worktree `.env` runtime-kind defaults so development ports and nxs runtime settings do not make Claude client-option tests inherit nxs behavior.
+- Removed nested frontend `pnpm` invocation from `web` test scripts so `make check` uses the pinned package manager consistently.
 - Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.
 - Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Persisted Workflow resume source and reason events so manual resumes, Room recovery scans, startup recovery, and task-driven continuation remain auditable in run details.

@@ -15,6 +15,7 @@ import {
   listWorkflowCommandsApi,
 } from "@/lib/api/conversation/workflow-api";
 import { ApiRequestError } from "@/lib/api/core/http-error";
+import { useI18n } from "@/shared/i18n/i18n-context";
 import type { AgentConversationSendOptions } from "@/types/agent/agent-conversation";
 
 const WORKFLOW_SLASH_COMMAND_PATTERN =
@@ -40,6 +41,7 @@ export function useRoomWorkflowComposer({
   sendMessage,
   sessionKey,
 }: UseRoomWorkflowComposerOptions) {
+  const { t } = useI18n();
   const [slashCommandItems, setSlashCommandItems] = useState<ComposerSlashCommandItem[]>([]);
 
   const refresh = useCallback(async () => {
@@ -48,13 +50,17 @@ export function useRoomWorkflowComposer({
       setSlashCommandItems(commandList.items
         .filter((item) => item.enabled)
         .map((item) => {
-          const description = item.when_to_use || item.description;
+          const description = item.when_to_use?.trim() || item.description?.trim() || item.title;
           const argumentHint = item.argument_hint?.trim();
           return {
+            badges: workflowCommandBadges({
+              orchestrationLabel: t("room.workflow_command_orchestrated"),
+              requiresOrchestration: item.requires_command_orchestration === true,
+              source: item.source,
+            }),
             commandName: item.command_name,
-            description: argumentHint
-              ? (description ? `${description} (${argumentHint})` : argumentHint)
-              : description,
+            description,
+            detail: argumentHint,
             source: item.source,
             title: item.title,
           };
@@ -63,7 +69,7 @@ export function useRoomWorkflowComposer({
       console.error("Failed to load workflow slash commands:", error);
       setSlashCommandItems([]);
     }
-  }, [roomId]);
+  }, [roomId, t]);
 
   useEffect(() => {
     void refresh();
@@ -115,6 +121,26 @@ export function useRoomWorkflowComposer({
     sendMessage: sendMessageOrWorkflow,
     slashCommandItems,
   };
+}
+
+function workflowCommandBadges({
+  orchestrationLabel,
+  requiresOrchestration,
+  source,
+}: {
+  orchestrationLabel: string;
+  requiresOrchestration: boolean;
+  source?: string;
+}): string[] {
+  const badges: string[] = [];
+  if (requiresOrchestration) {
+    badges.push(orchestrationLabel);
+  }
+  const sourceLabel = source?.trim();
+  if (sourceLabel) {
+    badges.push(sourceLabel);
+  }
+  return badges;
 }
 
 function parseWorkflowSlashCommand(content: string): {
