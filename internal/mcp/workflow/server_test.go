@@ -692,8 +692,8 @@ func workflowTestNodeRunField(nodeRun protocol.WorkflowNodeRun, keys ...string) 
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 11 {
-		t.Fatalf("tools count = %d, want 11", len(tools))
+	if len(tools) != 12 {
+		t.Fatalf("tools count = %d, want 12", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -710,6 +710,152 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 		if _, ok := tool["inputSchema"].(map[string]any); !ok {
 			t.Fatalf("%s missing inputSchema", name)
 		}
+	}
+}
+
+func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
+	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+		{CommandName: "workflows", Title: "Workflows", Source: "system", Enabled: true},
+		{CommandName: "draft-flow", Title: "Draft", Source: "workflow", WorkflowID: "wf-draft", Enabled: false},
+		{
+			CommandName:                  "release-orchestrator",
+			Title:                        "Release Orchestrator",
+			Description:                  "Coordinate release verification across Room agents.",
+			WhenToUse:                    "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			ArgumentHint:                 "{ \"release\": \"<version>\", \"risk\": \"<focus>\" }",
+			RequiresCommandOrchestration: true,
+			Capabilities:                 []string{"agent", "parallel", "checkpoint", "retry", "human", "room"},
+			ArgsTemplate:                 map[string]any{"release": "<version>", "risk": "<focus>"},
+			Phases: []protocol.WorkflowCommandPhase{
+				{Title: "Plan", Detail: "Shape release verification"},
+				{Title: "Approval", Detail: "Human release gate"},
+			},
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				Subagents: &protocol.WorkflowClaudeSubagentSummary{AgentCount: 3},
+			},
+			Source:     "workflow",
+			WorkflowID: "wf-release",
+			Enabled:    true,
+		},
+		{
+			CommandName:  "daily-note",
+			Title:        "Daily Note",
+			Description:  "Write a short daily note.",
+			WhenToUse:    "Use for a simple note.",
+			Capabilities: []string{"tool"},
+			Source:       "workflow",
+			WorkflowID:   "wf-note",
+			Enabled:      true,
+		},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "recommend_workflows", map[string]any{
+		"task":         "Plan a long-running release verification with subagent fan-out, checkpoint resume, retry, and human approval.",
+		"capabilities": []any{"agent", "retry"},
+		"limit":        2,
+	})
+	if isError {
+		t.Fatalf("recommend_workflows 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.listOwnerUserID != "user-1" || svc.listRoomID != "room-1" || svc.listAuthUserID != "user-1" {
+		t.Fatalf("scope 未注入: owner=%s room=%s auth=%s", svc.listOwnerUserID, svc.listRoomID, svc.listAuthUserID)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	if payload["action"] != "recommend_workflows" || payload["task"] == "" {
+		t.Fatalf("recommend payload 基础字段不正确: %+v", payload)
+	}
+	scope := payload["scope"].(map[string]any)
+	if scope["room_id"] != "room-1" || scope["conversation_id"] != "conversation-1" || scope["goal_id"] != "goal-1" {
+		t.Fatalf("recommend scope 未输出当前 Room/Goal: %+v", scope)
+	}
+	inferred := payload["inferred_capabilities"].([]any)
+	if !workflowTestAnySliceContains(inferred, "agent") ||
+		!workflowTestAnySliceContains(inferred, "checkpoint") ||
+		!workflowTestAnySliceContains(inferred, "retry") ||
+		!workflowTestAnySliceContains(inferred, "human") {
+		t.Fatalf("recommend inferred capabilities 不完整: %+v", inferred)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("recommend items = %+v", payload["items"])
+	}
+	first := items[0].(map[string]any)
+	if first["name"] != "release-orchestrator" || first["workflow_id"] != "wf-release" {
+		t.Fatalf("recommend 排序/过滤不正确: %+v", payload["items"])
+	}
+	match := first["match"].(map[string]any)
+	if match["confidence"] != "high" {
+		t.Fatalf("recommend confidence = %+v", match)
+	}
+	matchedCapabilities := match["matched_capabilities"].([]any)
+	if !workflowTestAnySliceContains(matchedCapabilities, "agent") ||
+		!workflowTestAnySliceContains(matchedCapabilities, "retry") ||
+		!workflowTestAnySliceContains(matchedCapabilities, "checkpoint") {
+		t.Fatalf("recommend matched capabilities 不完整: %+v", match)
+	}
+	reasons := match["reasons"].([]any)
+	if len(reasons) == 0 {
+		t.Fatalf("recommend reasons 应输出给模型判断: %+v", match)
+	}
+	nextTools := first["suggested_next_tools"].([]any)
+	if len(nextTools) != 2 {
+		t.Fatalf("recommend next tools = %+v", nextTools)
+	}
+	inspect := nextTools[0].(map[string]any)
+	start := nextTools[1].(map[string]any)
+	inspectArgs := inspect["args"].(map[string]any)
+	startArgs := start["args"].(map[string]any)
+	if inspect["name"] != "get_workflow_definition" ||
+		inspectArgs["workflow_id"] != "wf-release" ||
+		inspectArgs["include_script"] != false ||
+		start["name"] != "start_workflow" ||
+		startArgs["workflow_id"] != "wf-release" ||
+		startArgs["name"] != "release-orchestrator" ||
+		start["argument_hint"] == "" ||
+		start["requires_command_orchestration"] != true {
+		t.Fatalf("recommend suggested tools 不正确: inspect=%+v start=%+v", inspect, start)
+	}
+	guidance := payload["decision_guidance"].(map[string]any)
+	if len(guidance["use_workflow_when"].([]any)) == 0 || len(guidance["avoid_workflow_when"].([]any)) == 0 {
+		t.Fatalf("recommend decision guidance 缺失: %+v", guidance)
+	}
+}
+
+func TestRecommendWorkflowsReturnsCreationFallbackWhenNoCommandMatches(t *testing.T) {
+	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+		{
+			CommandName:  "daily-note",
+			Title:        "Daily Note",
+			Description:  "Write a short daily note.",
+			WhenToUse:    "Use for a simple note.",
+			Capabilities: []string{"tool"},
+			Source:       "workflow",
+			WorkflowID:   "wf-note",
+			Enabled:      true,
+		},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "recommend_workflows", map[string]any{
+		"task": "Coordinate a regulated release approval workflow with multiple specialists.",
+	})
+	if isError {
+		t.Fatalf("recommend_workflows 不应失败: %s", extractWorkflowText(t, result))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 0 {
+		t.Fatalf("no-match recommend 不应返回低相关 workflow: %+v", items)
+	}
+	fallback := payload["fallback"].(map[string]any)
+	nextTools := fallback["suggested_next_tools"].([]any)
+	if len(nextTools) != 2 ||
+		nextTools[0].(map[string]any)["name"] != "list_workflow_templates" ||
+		nextTools[1].(map[string]any)["name"] != "create_workflow" {
+		t.Fatalf("recommend fallback 不正确: %+v", fallback)
 	}
 }
 
@@ -1970,6 +2116,15 @@ func stringValueForTest(value any) string {
 		return text
 	}
 	return ""
+}
+
+func workflowTestAnySliceContains(values []any, target string) bool {
+	for _, value := range values {
+		if stringValueForTest(value) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func callWorkflowTool(

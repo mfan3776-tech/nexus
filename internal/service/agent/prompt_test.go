@@ -272,8 +272,10 @@ func TestServiceBuildRuntimePromptDirectsWorkflowTools(t *testing.T) {
 	}
 
 	assertPromptContains(t, prompt, "Workflow Tool 使用要求")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__recommend_workflows")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__list_workflows")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__start_workflow")
+	assertPromptContains(t, prompt, "mcp__nexus_workflow__get_workflow_definition")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__get_workflow_run")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__pause_workflow")
 	assertPromptContains(t, prompt, "mcp__nexus_workflow__cancel_workflow")

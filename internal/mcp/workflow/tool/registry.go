@@ -12,6 +12,7 @@ func BuildAll(svc contract.Service, sctx contract.ServerContext) []sdktool.Tool 
 	return []sdktool.Tool{
 		listWorkflowTemplates(svc, sctx),
 		listWorkflows(svc, sctx),
+		recommendWorkflows(svc, sctx),
 		getWorkflowDefinition(svc, sctx),
 		createWorkflow(svc, sctx),
 		startWorkflow(svc, sctx),
