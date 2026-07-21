@@ -10,6 +10,7 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
 	"github.com/nexus-research-lab/nexus/internal/mcp/workflow/contract"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 )
 
 type stubWorkflowMCPService struct {
@@ -65,6 +66,22 @@ func (s *stubWorkflowMCPService) ListCommands(ctx context.Context, ownerUserID s
 	s.listRoomID = roomID
 	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
 	return s.commands, nil
+}
+
+func (s *stubWorkflowMCPService) RecommendWorkflows(ctx context.Context, request protocol.RecommendWorkflowRequest) (protocol.WorkflowRecommendationList, error) {
+	s.listOwnerUserID = request.OwnerUserID
+	s.listRoomID = request.RoomID
+	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
+	currentGoalRuns := []protocol.WorkflowRun(nil)
+	if request.GoalID != "" {
+		s.getOwnerUserID = request.OwnerUserID
+		s.listRunRoomID = request.RoomID
+		s.listRunConvID = request.ConversationID
+		s.listRunGoalID = request.GoalID
+		s.listRunLimit = 10
+		currentGoalRuns = workflowTestProjectedRunList(s.runs).Items
+	}
+	return workflowsvc.RecommendWorkflowCommands(s.commands.Items, currentGoalRuns, request), nil
 }
 
 func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error) {

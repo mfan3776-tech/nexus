@@ -28,6 +28,7 @@ type ServerContext struct {
 type Service interface {
 	ListTemplates() protocol.WorkflowTemplateList
 	ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error)
+	RecommendWorkflows(ctx context.Context, request protocol.RecommendWorkflowRequest) (protocol.WorkflowRecommendationList, error)
 	GetDefinition(ctx context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error)
 	CreateDefinition(ctx context.Context, request protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error)
 	ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error)

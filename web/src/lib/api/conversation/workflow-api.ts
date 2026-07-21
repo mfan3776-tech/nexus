@@ -11,6 +11,7 @@ import type { Goal, GoalUsage } from "@/types/conversation/goal";
 import type {
   CreateWorkflowDefinitionInput,
   CreateWorkflowRunInput,
+  RecommendWorkflowInput,
   CancelWorkflowRunInput,
   PauseWorkflowRunInput,
   ResumeWorkflowRunInput,
@@ -20,6 +21,7 @@ import type {
   WorkflowCommandList,
   WorkflowDefinition,
   WorkflowDefinitionList,
+  WorkflowRecommendationList,
   WorkflowRunGoalScope,
   WorkflowRun,
   WorkflowRunList,
@@ -54,6 +56,29 @@ export async function listWorkflowTemplatesApi(): Promise<WorkflowTemplateList> 
   return requestApi<WorkflowTemplateList>(`${AGENT_API_BASE_URL}/workflow-templates`, {
     method: "GET",
   });
+}
+
+export async function recommendWorkflowsApi(
+  input: RecommendWorkflowInput,
+): Promise<WorkflowRecommendationList> {
+  return requestApi<WorkflowRecommendationList>(`${AGENT_API_BASE_URL}/workflow-recommendations`, {
+    method: "POST",
+    body: {
+      room_id: input.room_id ?? null,
+      conversation_id: input.conversation_id ?? null,
+      session_key: input.session_key ?? null,
+      goal_id: input.goal_id ?? null,
+      task: input.task,
+      capabilities: input.capabilities,
+      limit: input.limit,
+    },
+  });
+}
+
+export async function recommendWorkflowsWithCurrentGoalApi(
+  input: RecommendWorkflowInput,
+): Promise<WorkflowRecommendationList> {
+  return recommendWorkflowsApi(await withCurrentGoalRecommendation(input));
 }
 
 export async function createWorkflowApi(
@@ -208,6 +233,14 @@ export async function createWorkflowCommandRunWithCurrentGoalApi(
   input: CreateWorkflowRunInput = {},
 ): Promise<WorkflowRun> {
   return createWorkflowCommandRunApi(command_name, await withCurrentGoalBinding(input));
+}
+
+async function withCurrentGoalRecommendation(input: RecommendWorkflowInput): Promise<RecommendWorkflowInput> {
+  const goal = await currentGoalForSession(input.session_key);
+  return {
+    ...input,
+    goal_id: input.goal_id ?? goal?.id ?? null,
+  };
 }
 
 async function withCurrentGoalBinding(input: CreateWorkflowRunInput): Promise<CreateWorkflowRunInput> {

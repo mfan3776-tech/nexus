@@ -333,6 +333,121 @@ type WorkflowCommandPhase struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// RecommendWorkflowRequest 表示为一项 Room/Goal 任务推荐可复用 workflow 的请求。
+type RecommendWorkflowRequest struct {
+	OwnerUserID    string   `json:"-"`
+	RoomID         string   `json:"room_id,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	SessionKey     string   `json:"session_key,omitempty"`
+	GoalID         string   `json:"goal_id,omitempty"`
+	Task           string   `json:"task"`
+	Capabilities   []string `json:"capabilities,omitempty"`
+	Limit          int      `json:"limit,omitempty"`
+}
+
+// WorkflowRecommendationList 表示 workflow 推荐结果和启动前检查。
+type WorkflowRecommendationList struct {
+	Domain                  string                                 `json:"domain"`
+	Action                  string                                 `json:"action"`
+	Task                    string                                 `json:"task"`
+	Scope                   WorkflowRecommendationScope            `json:"scope"`
+	DecisionGuidance        WorkflowRecommendationDecisionGuidance `json:"decision_guidance"`
+	RequestedCapabilities   []string                               `json:"requested_capabilities"`
+	InferredCapabilities    []string                               `json:"inferred_capabilities"`
+	Items                   []WorkflowRecommendation               `json:"items"`
+	CurrentGoalRunPreflight *WorkflowRecommendationRunPreflight    `json:"current_goal_run_preflight,omitempty"`
+	Fallback                *WorkflowRecommendationFallback        `json:"fallback,omitempty"`
+}
+
+// WorkflowRecommendationScope 表示推荐计算所处的 Room/Goal 范围。
+type WorkflowRecommendationScope struct {
+	RoomID         string `json:"room_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	SessionKey     string `json:"session_key,omitempty"`
+	GoalID         string `json:"goal_id,omitempty"`
+}
+
+// WorkflowRecommendationDecisionGuidance 表示模型和 UI 共用的 workflow 选择规则。
+type WorkflowRecommendationDecisionGuidance struct {
+	UseWorkflowWhen   []string `json:"use_workflow_when"`
+	AvoidWorkflowWhen []string `json:"avoid_workflow_when"`
+	SelectionFlow     []string `json:"selection_flow"`
+}
+
+// WorkflowRecommendation 表示一个可复用 workflow 候选及其启动前建议。
+type WorkflowRecommendation struct {
+	Name                         string                             `json:"name"`
+	Title                        string                             `json:"title"`
+	Description                  string                             `json:"description,omitempty"`
+	WorkflowID                   string                             `json:"workflow_id"`
+	WhenToUse                    string                             `json:"when_to_use,omitempty"`
+	ArgumentHint                 string                             `json:"argument_hint,omitempty"`
+	RequiresCommandOrchestration bool                               `json:"requires_command_orchestration,omitempty"`
+	DefinitionSource             string                             `json:"definition_source,omitempty"`
+	TemplateID                   string                             `json:"template_id,omitempty"`
+	TemplateTitle                string                             `json:"template_title,omitempty"`
+	Capabilities                 []string                           `json:"capabilities,omitempty"`
+	FilePath                     string                             `json:"file_path,omitempty"`
+	CommandFilePath              string                             `json:"command_file_path,omitempty"`
+	ArgsTemplate                 map[string]any                     `json:"args_template,omitempty"`
+	Phases                       []WorkflowCommandPhase             `json:"phases,omitempty"`
+	ClaudeTrace                  *WorkflowClaudeTrace               `json:"claude_trace,omitempty"`
+	Match                        WorkflowRecommendationMatch        `json:"match"`
+	SuggestedNextTools           []WorkflowRecommendationNextTool   `json:"suggested_next_tools"`
+	CurrentGoalRuns              []WorkflowRecommendationRunSummary `json:"current_goal_runs,omitempty"`
+	ExistingRunGuidance          string                             `json:"existing_run_guidance,omitempty"`
+}
+
+// WorkflowRecommendationMatch 表示任务与 workflow 候选的匹配信号。
+type WorkflowRecommendationMatch struct {
+	Score               int      `json:"score"`
+	Confidence          string   `json:"confidence"`
+	Reasons             []string `json:"reasons"`
+	MatchedCapabilities []string `json:"matched_capabilities"`
+	MatchedTerms        []string `json:"matched_terms"`
+}
+
+// WorkflowRecommendationNextTool 表示推荐后建议调用的模型工具或 UI 动作。
+type WorkflowRecommendationNextTool struct {
+	Name                         string         `json:"name"`
+	Args                         map[string]any `json:"args,omitempty"`
+	Reason                       string         `json:"reason,omitempty"`
+	ArgumentHint                 string         `json:"argument_hint,omitempty"`
+	ArgsTemplate                 map[string]any `json:"args_template,omitempty"`
+	RequiresCommandOrchestration bool           `json:"requires_command_orchestration,omitempty"`
+}
+
+// WorkflowRecommendationRunPreflight 表示 current Goal 绑定 run 的启动前检查。
+type WorkflowRecommendationRunPreflight struct {
+	GoalScope string                             `json:"goal_scope"`
+	Count     int                                `json:"count"`
+	Items     []WorkflowRecommendationRunSummary `json:"items"`
+	Guidance  string                             `json:"guidance"`
+}
+
+// WorkflowRecommendationRunSummary 表示 workflow run 恢复判断所需的轻量摘要。
+type WorkflowRecommendationRunSummary struct {
+	RunID             string               `json:"run_id"`
+	WorkflowID        string               `json:"workflow_id"`
+	Status            WorkflowRunStatus    `json:"status"`
+	Trigger           string               `json:"trigger,omitempty"`
+	CommandName       string               `json:"command_name,omitempty"`
+	GoalID            string               `json:"goal_id,omitempty"`
+	LatestPhase       string               `json:"latest_phase,omitempty"`
+	Progress          *WorkflowRunProgress `json:"progress,omitempty"`
+	RetryableNodeRuns []WorkflowNodeRun    `json:"retryable_node_runs,omitempty"`
+	ActiveNodeRunIDs  []string             `json:"active_node_run_ids,omitempty"`
+	Recovery          *WorkflowRunRecovery `json:"recovery,omitempty"`
+	CreatedAt         time.Time            `json:"created_at"`
+	UpdatedAt         time.Time            `json:"updated_at"`
+}
+
+// WorkflowRecommendationFallback 表示没有命中候选时的创建建议。
+type WorkflowRecommendationFallback struct {
+	Reason             string                           `json:"reason"`
+	SuggestedNextTools []WorkflowRecommendationNextTool `json:"suggested_next_tools"`
+}
+
 // WorkflowTemplate 表示可保存 Workflow 的脚本模板目录项。
 type WorkflowTemplate struct {
 	TemplateID   string                 `json:"template_id"`

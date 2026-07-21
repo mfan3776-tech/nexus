@@ -230,6 +230,7 @@ func (s *Server) mountWorkflowRoutes() {
 	s.router.Get(s.prefixPath("/workflows"), s.handlers.workflow.HandleListDefinitions)
 	s.router.Post(s.prefixPath("/workflows"), s.handlers.workflow.HandleCreateDefinition)
 	s.router.Get(s.prefixPath("/workflow-templates"), s.handlers.workflow.HandleListTemplates)
+	s.router.Post(s.prefixPath("/workflow-recommendations"), s.handlers.workflow.HandleRecommendWorkflows)
 	s.router.Get(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleGetDefinition)
 	s.router.Patch(s.prefixPath("/workflows/{workflow_id}"), s.handlers.workflow.HandleUpdateDefinition)
 	s.router.Post(s.prefixPath("/workflows/{workflow_id}/runs"), s.handlers.workflow.HandleCreateRun)

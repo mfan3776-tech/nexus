@@ -272,6 +272,110 @@ export interface WorkflowCommand {
   enabled: boolean;
 }
 
+export interface RecommendWorkflowInput {
+  room_id?: string | null;
+  conversation_id?: string | null;
+  session_key?: string | null;
+  goal_id?: string | null;
+  task: string;
+  capabilities?: string[];
+  limit?: number;
+}
+
+export interface WorkflowRecommendationList {
+  domain: string;
+  action: string;
+  task: string;
+  scope: WorkflowRecommendationScope;
+  decision_guidance: WorkflowRecommendationDecisionGuidance;
+  requested_capabilities: string[];
+  inferred_capabilities: string[];
+  items: WorkflowRecommendation[];
+  current_goal_run_preflight?: WorkflowRecommendationRunPreflight;
+  fallback?: WorkflowRecommendationFallback;
+}
+
+export interface WorkflowRecommendationScope {
+  room_id?: string;
+  conversation_id?: string;
+  session_key?: string;
+  goal_id?: string;
+}
+
+export interface WorkflowRecommendationDecisionGuidance {
+  use_workflow_when: string[];
+  avoid_workflow_when: string[];
+  selection_flow: string[];
+}
+
+export interface WorkflowRecommendation {
+  name: string;
+  title: string;
+  description?: string;
+  workflow_id: string;
+  when_to_use?: string;
+  argument_hint?: string;
+  requires_command_orchestration?: boolean;
+  definition_source?: string;
+  template_id?: string;
+  template_title?: string;
+  capabilities?: string[];
+  file_path?: string;
+  command_file_path?: string;
+  args_template?: Record<string, unknown>;
+  phases?: WorkflowCommandPhase[];
+  claude_trace?: WorkflowClaudeTrace;
+  match: WorkflowRecommendationMatch;
+  suggested_next_tools: WorkflowRecommendationNextTool[];
+  current_goal_runs?: WorkflowRecommendationRunSummary[];
+  existing_run_guidance?: string;
+}
+
+export interface WorkflowRecommendationMatch {
+  score: number;
+  confidence: string;
+  reasons: string[];
+  matched_capabilities: string[];
+  matched_terms: string[];
+}
+
+export interface WorkflowRecommendationNextTool {
+  name: string;
+  args?: Record<string, unknown>;
+  reason?: string;
+  argument_hint?: string;
+  args_template?: Record<string, unknown>;
+  requires_command_orchestration?: boolean;
+}
+
+export interface WorkflowRecommendationRunPreflight {
+  goal_scope: WorkflowRunGoalScope;
+  count: number;
+  items: WorkflowRecommendationRunSummary[];
+  guidance: string;
+}
+
+export interface WorkflowRecommendationRunSummary {
+  run_id: string;
+  workflow_id: string;
+  status: WorkflowRunStatus;
+  trigger?: string;
+  command_name?: string;
+  goal_id?: string;
+  latest_phase?: string;
+  progress?: WorkflowRunProgress;
+  retryable_node_runs?: WorkflowNodeRun[];
+  active_node_run_ids?: string[];
+  recovery?: WorkflowRunRecovery;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowRecommendationFallback {
+  reason: string;
+  suggested_next_tools: WorkflowRecommendationNextTool[];
+}
+
 export interface WorkflowTemplate {
   template_id: string;
   title: string;

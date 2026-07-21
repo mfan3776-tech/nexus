@@ -270,6 +270,21 @@ func (h *Handlers) HandleListCommands(writer http.ResponseWriter, request *http.
 	h.api.WriteSuccess(writer, items)
 }
 
+// HandleRecommendWorkflows 返回 workflow 推荐、current Goal run preflight 和下一步建议。
+func (h *Handlers) HandleRecommendWorkflows(writer http.ResponseWriter, request *http.Request) {
+	var input protocol.RecommendWorkflowRequest
+	if !h.api.BindJSON(writer, request, &input) {
+		return
+	}
+	input.OwnerUserID = authsvc.OwnerUserID(request.Context())
+	items, err := h.workflows.RecommendWorkflows(request.Context(), input)
+	if err != nil {
+		h.writeWorkflowError(writer, err)
+		return
+	}
+	h.api.WriteSuccess(writer, items)
+}
+
 func (h *Handlers) writeWorkflowError(writer http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workflowsvc.ErrDefinitionNotFound), errors.Is(err, workflowsvc.ErrRunNotFound):

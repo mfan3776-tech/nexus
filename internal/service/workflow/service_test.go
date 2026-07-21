@@ -7021,6 +7021,247 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	}
 }
 
+func TestRecommendWorkflowsSharesCommandAndCurrentGoalRunProjection(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 21, 9, 0, 0, 0, time.UTC)
+
+	releaseDefinition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "release-orchestrator",
+		Title:       "Release Orchestrator",
+		Description: "Coordinate release verification across Room agents.",
+		Script:      "return await agent('verify release')",
+		Metadata: map[string]any{
+			"when_to_use": "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			"capabilities": []string{
+				"agent",
+				"parallel",
+				"checkpoint",
+				"retry",
+				"human",
+				"room",
+			},
+			"phases": []map[string]any{
+				{"title": "Plan", "detail": "Shape release verification"},
+				{"title": "Approval", "detail": "Human release gate"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.UpdateDefinition(ctx, releaseDefinition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Metadata: map[string]any{
+			"when_to_use": "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			"capabilities": []string{
+				"agent",
+				"parallel",
+				"checkpoint",
+				"retry",
+				"human",
+				"room",
+			},
+			"phases": []map[string]any{
+				{"title": "Plan", "detail": "Shape release verification"},
+				{"title": "Approval", "detail": "Human release gate"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteDefinition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "daily-note",
+		Title:       "Daily Note",
+		Description: "Write a short daily note.",
+		Script:      "return { status: 'succeeded' }",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for a simple note.",
+			"capabilities": []string{"tool"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.UpdateDefinition(ctx, noteDefinition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for a simple note.",
+			"capabilities": []string{"tool"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.repo.CreateRun(ctx,
+		protocol.WorkflowRun{
+			RunID:          "run-release-existing",
+			WorkflowID:     releaseDefinition.WorkflowID,
+			OwnerUserID:    "owner-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input: map[string]any{
+				"command_name": "release-orchestrator",
+				"trigger":      "slash_command",
+			},
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		protocol.WorkflowEvent{
+			EventID:   "event-release-existing",
+			RunID:     "run-release-existing",
+			EventType: "script_yielded",
+			Payload:   map[string]any{"phases": []any{"Plan", "Verify"}},
+			CreatedAt: now,
+		},
+		[]protocol.WorkflowNodeRun{
+			{
+				NodeRunID:    "node-release-failed",
+				RunID:        "run-release-existing",
+				NodeKey:      "verify",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				Input:        map[string]any{"phase": "Verify", "agent_type": "release-verifier"},
+				Error:        "missing evidence",
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := service.RecommendWorkflows(ctx, protocol.RecommendWorkflowRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		GoalID:         "goal-1",
+		Task:           "Plan a long-running release verification with subagent fan-out, checkpoint resume, retry, and human approval.",
+		Capabilities:   []string{"agent", "retry"},
+		Limit:          2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Domain != "workflow" || result.Action != "recommend_workflows" {
+		t.Fatalf("recommend identity = %+v", result)
+	}
+	if result.Scope.RoomID != "room-1" ||
+		result.Scope.ConversationID != "conversation-1" ||
+		result.Scope.SessionKey != protocol.BuildRoomSharedSessionKey("conversation-1") ||
+		result.Scope.GoalID != "goal-1" {
+		t.Fatalf("recommend scope = %+v", result.Scope)
+	}
+	if !workflowStringSliceContains(result.InferredCapabilities, "agent") ||
+		!workflowStringSliceContains(result.InferredCapabilities, "checkpoint") ||
+		!workflowStringSliceContains(result.InferredCapabilities, "retry") ||
+		!workflowStringSliceContains(result.InferredCapabilities, "human") {
+		t.Fatalf("recommend inferred capabilities = %+v", result.InferredCapabilities)
+	}
+	if len(result.Items) != 1 {
+		t.Fatalf("recommend items = %+v", result.Items)
+	}
+	first := result.Items[0]
+	if first.Name != "release-orchestrator" ||
+		first.WorkflowID != releaseDefinition.WorkflowID ||
+		first.Match.Confidence != "high" ||
+		!workflowStringSliceContains(first.Match.MatchedCapabilities, "agent") ||
+		!workflowStringSliceContains(first.Match.MatchedCapabilities, "retry") ||
+		!workflowStringSliceContains(first.Match.MatchedCapabilities, "checkpoint") {
+		t.Fatalf("recommend first item = %+v", first)
+	}
+	if len(first.CurrentGoalRuns) != 1 ||
+		first.CurrentGoalRuns[0].RunID != "run-release-existing" ||
+		first.CurrentGoalRuns[0].LatestPhase != "Verify" ||
+		first.CurrentGoalRuns[0].Recovery == nil ||
+		first.CurrentGoalRuns[0].Recovery.State != "retryable_node" ||
+		first.CurrentGoalRuns[0].Recovery.NextAction != "retry_workflow_node" {
+		t.Fatalf("recommend current Goal runs = %+v", first.CurrentGoalRuns)
+	}
+	if first.ExistingRunGuidance == "" {
+		t.Fatalf("recommend existing run guidance missing: %+v", first)
+	}
+	if len(first.SuggestedNextTools) != 4 ||
+		first.SuggestedNextTools[0].Name != "get_workflow_definition" ||
+		first.SuggestedNextTools[1].Name != "list_workflow_runs" ||
+		first.SuggestedNextTools[2].Name != "get_workflow_run" ||
+		first.SuggestedNextTools[3].Name != "start_workflow" ||
+		workflowString(first.SuggestedNextTools[2].Args["run_id"]) != "run-release-existing" ||
+		workflowString(first.SuggestedNextTools[3].Args["name"]) != "release-orchestrator" {
+		t.Fatalf("recommend next tools = %+v", first.SuggestedNextTools)
+	}
+	if result.CurrentGoalRunPreflight == nil ||
+		result.CurrentGoalRunPreflight.GoalScope != "current_goal" ||
+		result.CurrentGoalRunPreflight.Count != 1 ||
+		len(result.CurrentGoalRunPreflight.Items) != 1 {
+		t.Fatalf("recommend preflight = %+v", result.CurrentGoalRunPreflight)
+	}
+	if result.Fallback != nil {
+		t.Fatalf("recommend should not include fallback: %+v", result.Fallback)
+	}
+}
+
+func TestRecommendWorkflowsReturnsCreationFallbackWhenNoCommandMatches(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "daily-note",
+		Title:       "Daily Note",
+		Description: "Write a short daily note.",
+		Script:      "return { status: 'succeeded' }",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for a simple note.",
+			"capabilities": []string{"tool"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.UpdateDefinition(ctx, definition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for a simple note.",
+			"capabilities": []string{"tool"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.RecommendWorkflows(ctx, protocol.RecommendWorkflowRequest{
+		OwnerUserID: "owner-1",
+		RoomID:      "room-1",
+		Task:        "Coordinate a regulated release approval workflow with multiple specialists.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 0 {
+		t.Fatalf("fallback recommend items = %+v", result.Items)
+	}
+	if result.Fallback == nil ||
+		len(result.Fallback.SuggestedNextTools) != 2 ||
+		result.Fallback.SuggestedNextTools[0].Name != "list_workflow_templates" ||
+		result.Fallback.SuggestedNextTools[1].Name != "create_workflow" {
+		t.Fatalf("fallback recommend = %+v", result.Fallback)
+	}
+}
+
 func TestCreateDefinitionRejectsUnknownWorkflowTemplate(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
