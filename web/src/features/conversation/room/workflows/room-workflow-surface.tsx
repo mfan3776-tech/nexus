@@ -61,9 +61,12 @@ import { WorkspaceSurfaceToolbarAction } from "@/shared/ui/workspace/surface/wor
 import { WorkspaceSurfaceView } from "@/shared/ui/workspace/surface/workspace-surface-view";
 import {
   isWorkflowRunActive,
+  workflowRunCanCancelFromSurface,
+  workflowRunCanPauseFromSurface,
   workflowRunCanRedispatchActiveFromSurface,
   workflowRunCanResumeFromSurface,
   workflowRunProgressFromSurface,
+  workflowRunRecoveryRequestFromSurface,
 } from "./room-workflow-recovery-model";
 import { workflowEventDetails } from "./room-workflow-event-model";
 import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
@@ -363,11 +366,17 @@ export function RoomWorkflowSurface({
   };
 
   const handle_retry_node_run = async (run: WorkflowRun, node_run: WorkflowNodeRun) => {
-    set_retrying_node_run_id(node_run.node_run_id);
+    const recovery_request = workflowRunRecoveryRequestFromSurface(run, "retry", node_run);
+    if (!recovery_request) {
+      set_error_message(t("common.request_failed"));
+      return;
+    }
+    set_retrying_node_run_id(recovery_request.nodeRunId);
     set_error_message(null);
     try {
-      await retryWorkflowNodeRunApi(run.run_id, node_run.node_run_id, {
-        reason: "Retry requested from Room workflow surface.",
+      await retryWorkflowNodeRunApi(recovery_request.runId, recovery_request.nodeRunId, {
+        input: recovery_request.input,
+        reason: recovery_request.reason,
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -380,11 +389,18 @@ export function RoomWorkflowSurface({
   };
 
   const handle_resume_run = async (run: WorkflowRun) => {
-    set_resuming_run_id(run.run_id);
+    const recovery_request = workflowRunRecoveryRequestFromSurface(run, "resume");
+    if (!recovery_request) {
+      set_error_message(t("common.request_failed"));
+      return;
+    }
+    set_resuming_run_id(recovery_request.runId);
     set_error_message(null);
     try {
-      await resumeWorkflowRunApi(run.run_id, {
-        reason: "Resume requested from Room workflow surface.",
+      await resumeWorkflowRunApi(recovery_request.runId, {
+        checkpoint_key: recovery_request.checkpointKey,
+        reason: recovery_request.reason,
+        response: recovery_request.response,
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -397,12 +413,17 @@ export function RoomWorkflowSurface({
   };
 
   const handle_redispatch_active_run = async (run: WorkflowRun) => {
-    set_redispatching_active_run_id(run.run_id);
+    const recovery_request = workflowRunRecoveryRequestFromSurface(run, "redispatch_active");
+    if (!recovery_request) {
+      set_error_message(t("common.request_failed"));
+      return;
+    }
+    set_redispatching_active_run_id(recovery_request.runId);
     set_error_message(null);
     try {
-      await resumeWorkflowRunApi(run.run_id, {
-        reason: "Stale active workflow node recovery requested from Room workflow surface.",
-        redispatch_active: true,
+      await resumeWorkflowRunApi(recovery_request.runId, {
+        reason: recovery_request.reason,
+        redispatch_active: recovery_request.redispatchActive,
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -415,11 +436,16 @@ export function RoomWorkflowSurface({
   };
 
   const handle_pause_run = async (run: WorkflowRun) => {
-    set_pausing_run_id(run.run_id);
+    const recovery_request = workflowRunRecoveryRequestFromSurface(run, "pause");
+    if (!recovery_request) {
+      set_error_message(t("common.request_failed"));
+      return;
+    }
+    set_pausing_run_id(recovery_request.runId);
     set_error_message(null);
     try {
-      await pauseWorkflowRunApi(run.run_id, {
-        reason: "Pause requested from Room workflow surface.",
+      await pauseWorkflowRunApi(recovery_request.runId, {
+        reason: recovery_request.reason,
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -432,11 +458,16 @@ export function RoomWorkflowSurface({
   };
 
   const handle_cancel_run = async (run: WorkflowRun) => {
-    set_cancelling_run_id(run.run_id);
+    const recovery_request = workflowRunRecoveryRequestFromSurface(run, "cancel");
+    if (!recovery_request) {
+      set_error_message(t("common.request_failed"));
+      return;
+    }
+    set_cancelling_run_id(recovery_request.runId);
     set_error_message(null);
     try {
-      await cancelWorkflowRunApi(run.run_id, {
-        reason: "Cancel requested from Room workflow surface.",
+      await cancelWorkflowRunApi(recovery_request.runId, {
+        reason: recovery_request.reason,
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -1524,8 +1555,8 @@ function WorkflowRunItem({
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
-  const can_pause = run.recovery?.can_pause ?? (run.status === "queued" || run.status === "running");
-  const can_cancel = run.recovery?.can_cancel ?? isWorkflowRunActive(run);
+  const can_pause = workflowRunCanPauseFromSurface(run);
+  const can_cancel = workflowRunCanCancelFromSurface(run);
   return (
     <div className="rounded-[8px] border border-(--divider-subtle-color) px-3 py-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">

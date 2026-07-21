@@ -4,7 +4,7 @@
  * POS: Pure UI model for Workflow run recovery controls.
  */
 
-import type { WorkflowNodeRun, WorkflowRun } from "@/types/conversation/workflow";
+import type { WorkflowNodeRun, WorkflowRun, WorkflowRunSuggestedAction } from "@/types/conversation/workflow";
 
 export interface WorkflowRunProgress {
   activeNodeCount: number;
@@ -16,11 +16,48 @@ export interface WorkflowRunProgress {
   runningNodeCount: number;
 }
 
+export type WorkflowRunSurfaceRecoveryAction = "cancel" | "pause" | "redispatch_active" | "resume" | "retry";
+
+export type WorkflowRunSurfaceRecoveryRequest =
+  | {
+      action: "retry";
+      input?: Record<string, unknown>;
+      nodeRunId: string;
+      reason: string;
+      runId: string;
+    }
+  | {
+      action: "redispatch_active";
+      reason: string;
+      redispatchActive: boolean;
+      runId: string;
+    }
+  | {
+      action: "resume";
+      checkpointKey?: string;
+      reason: string;
+      response?: unknown;
+      runId: string;
+    }
+  | {
+      action: "pause";
+      reason: string;
+      runId: string;
+    }
+  | {
+      action: "cancel";
+      reason: string;
+      runId: string;
+    };
+
 export function isWorkflowRunActive(run: WorkflowRun): boolean {
   return run.status === "queued" || run.status === "running" || run.status === "paused";
 }
 
 export function workflowRunCanResumeFromSurface(run: WorkflowRun): boolean {
+  if (workflowRunSuggestedAction(run, "resume")) {
+    return true;
+  }
   if (run.recovery) {
     return run.recovery.can_resume;
   }
@@ -28,6 +65,9 @@ export function workflowRunCanResumeFromSurface(run: WorkflowRun): boolean {
 }
 
 export function workflowRunCanRedispatchActiveFromSurface(run: WorkflowRun): boolean {
+  if (workflowRunSuggestedAction(run, "redispatch_active")) {
+    return true;
+  }
   if (run.recovery) {
     return run.recovery.can_redispatch_active;
   }
@@ -35,6 +75,20 @@ export function workflowRunCanRedispatchActiveFromSurface(run: WorkflowRun): boo
     return false;
   }
   return latestWorkflowNodeRunAttempts(run.node_runs ?? []).some(workflowNodeRunCanRedispatchActive);
+}
+
+export function workflowRunCanPauseFromSurface(run: WorkflowRun): boolean {
+  if (workflowRunSuggestedAction(run, "pause")) {
+    return true;
+  }
+  return run.recovery?.can_pause ?? (run.status === "queued" || run.status === "running");
+}
+
+export function workflowRunCanCancelFromSurface(run: WorkflowRun): boolean {
+  if (workflowRunSuggestedAction(run, "cancel")) {
+    return true;
+  }
+  return run.recovery?.can_cancel ?? isWorkflowRunActive(run);
 }
 
 export function workflowRunNeedsManualResume(run: WorkflowRun): boolean {
@@ -79,8 +133,89 @@ export function workflowRunProgressFromSurface(run: WorkflowRun): WorkflowRunPro
   };
 }
 
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: "retry",
+  nodeRun?: WorkflowNodeRun,
+): Extract<WorkflowRunSurfaceRecoveryRequest, { action: "retry" }> | null;
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: "redispatch_active",
+): Extract<WorkflowRunSurfaceRecoveryRequest, { action: "redispatch_active" }> | null;
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: "resume",
+): Extract<WorkflowRunSurfaceRecoveryRequest, { action: "resume" }> | null;
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: "pause",
+): Extract<WorkflowRunSurfaceRecoveryRequest, { action: "pause" }> | null;
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: "cancel",
+): Extract<WorkflowRunSurfaceRecoveryRequest, { action: "cancel" }> | null;
+export function workflowRunRecoveryRequestFromSurface(
+  run: WorkflowRun,
+  action: WorkflowRunSurfaceRecoveryAction,
+  nodeRun?: WorkflowNodeRun,
+): WorkflowRunSurfaceRecoveryRequest | null {
+  const suggestedAction = workflowRunSuggestedAction(run, action, nodeRun?.node_run_id);
+  const args = suggestedAction?.args ?? {};
+  const runId = workflowRecordString(args, "run_id") || run.run_id;
+  if (!runId) {
+    return null;
+  }
+  if (action === "retry") {
+    const nodeRunId = suggestedAction?.node_run_id || workflowRecordString(args, "node_run_id") || nodeRun?.node_run_id || "";
+    if (!nodeRunId) {
+      return null;
+    }
+    const input = workflowRecordValue(args, "input");
+    return {
+      action,
+      ...(workflowRecordIsPlain(input) ? { input } : {}),
+      nodeRunId,
+      reason: workflowRecoveryReason(args, suggestedAction, "Retry requested from Room workflow surface."),
+      runId,
+    };
+  }
+  if (action === "redispatch_active") {
+    return {
+      action,
+      reason: workflowRecoveryReason(args, suggestedAction, "Stale active workflow node recovery requested from Room workflow surface."),
+      redispatchActive: workflowRecordBoolean(args, "redispatch_active") ?? true,
+      runId,
+    };
+  }
+  if (action === "pause") {
+    return {
+      action,
+      reason: workflowRecoveryReason(args, suggestedAction, "Pause requested from Room workflow surface."),
+      runId,
+    };
+  }
+  if (action === "cancel") {
+    return {
+      action,
+      reason: workflowRecoveryReason(args, suggestedAction, "Cancel requested from Room workflow surface."),
+      runId,
+    };
+  }
+  const response = workflowRecordValue(args, "response");
+  return {
+    action,
+    checkpointKey: suggestedAction?.checkpoint_key || workflowRecordString(args, "checkpoint_key") || undefined,
+    reason: workflowRecoveryReason(args, suggestedAction, "Resume requested from Room workflow surface."),
+    ...(response === undefined ? {} : { response }),
+    runId,
+  };
+}
+
 function retryableWorkflowNodeRuns(run: WorkflowRun, latestNodeRuns: WorkflowNodeRun[]): WorkflowNodeRun[] {
-  const retryableIds = new Set(run.recovery?.retryable_node_run_ids ?? []);
+  const retryableIds = new Set([
+    ...(run.recovery?.retryable_node_run_ids ?? []),
+    ...workflowRunSuggestedRetryNodeRunIDs(run),
+  ]);
   if (retryableIds.size === 0) {
     return latestNodeRuns.filter(workflowNodeRunIsRetryable);
   }
@@ -174,4 +309,78 @@ function workflowNodeRunAttemptKey(nodeRun: WorkflowNodeRun, index: number): str
 function workflowMapString(source: Record<string, unknown> | undefined, key: string): string {
   const value = source?.[key];
   return typeof value === "string" ? value.trim() : "";
+}
+
+function workflowRunSuggestedAction(
+  run: WorkflowRun,
+  action: WorkflowRunSurfaceRecoveryAction,
+  nodeRunId = "",
+): WorkflowRunSuggestedAction | null {
+  const actions = run.recovery?.suggested_actions ?? [];
+  return actions
+    .filter((item) => workflowSurfaceRecoveryAction(item) === action)
+    .filter((item) => {
+      if (action !== "retry" || !nodeRunId) {
+        return true;
+      }
+      return item.node_run_id === nodeRunId || workflowRecordString(item.args, "node_run_id") === nodeRunId;
+    })
+    .sort((left, right) => {
+      const priority = left.priority - right.priority;
+      if (priority !== 0) {
+        return priority;
+      }
+      return left.action.localeCompare(right.action);
+    })[0] ?? null;
+}
+
+function workflowRunSuggestedRetryNodeRunIDs(run: WorkflowRun): string[] {
+  return (run.recovery?.suggested_actions ?? [])
+    .filter((item) => workflowSurfaceRecoveryAction(item) === "retry")
+    .map((item) => item.node_run_id || workflowRecordString(item.args, "node_run_id"))
+    .filter(Boolean);
+}
+
+function workflowSurfaceRecoveryAction(action: WorkflowRunSuggestedAction): WorkflowRunSurfaceRecoveryAction | null {
+  switch (action.action || action.tool) {
+    case "retry_workflow_node":
+      return "retry";
+    case "resume_human_checkpoint":
+    case "resume_workflow":
+      return "resume";
+    case "redispatch_active_nodes":
+      return "redispatch_active";
+    case "pause_workflow":
+      return "pause";
+    case "cancel_workflow":
+      return "cancel";
+    default:
+      return action.tool === "retry_workflow_node" ? "retry" : null;
+  }
+}
+
+function workflowRecoveryReason(
+  args: Record<string, unknown>,
+  suggestedAction: WorkflowRunSuggestedAction | null | undefined,
+  fallback: string,
+): string {
+  return workflowRecordString(args, "reason") || suggestedAction?.reason?.trim() || fallback;
+}
+
+function workflowRecordString(input: Record<string, unknown> | null | undefined, key: string): string {
+  const value = input?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function workflowRecordBoolean(input: Record<string, unknown> | null | undefined, key: string): boolean | null {
+  const value = input?.[key];
+  return typeof value === "boolean" ? value : null;
+}
+
+function workflowRecordValue(input: Record<string, unknown> | null | undefined, key: string): unknown {
+  return input?.[key];
+}
+
+function workflowRecordIsPlain(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

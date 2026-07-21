@@ -103,9 +103,12 @@ test("Workflow slash-command mention metadata stays searchable and sizes the pop
 
 test("Room Workflow recovery controls separate checkpoint resume from active redispatch", async () => {
   const {
+    workflowRunCanCancelFromSurface: canCancel,
+    workflowRunCanPauseFromSurface: canPause,
     workflowRunProgressFromSurface,
     workflowRunCanRedispatchActiveFromSurface: canRedispatchActive,
     workflowRunCanResumeFromSurface: canResume,
+    workflowRunRecoveryRequestFromSurface,
     workflowRunNeedsManualResume: needsManualResume,
     workflowRunHasActiveNode: hasActiveNode,
   } = await server.ssrLoadModule(
@@ -233,6 +236,116 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
   assert.equal(canResume({ ...baseRun, status: "paused", node_runs: activeTaskRun.node_runs }), true);
   assert.equal(canRedispatchActive({ ...baseRun, status: "paused", node_runs: activeTaskRun.node_runs }), false);
   assert.equal(canResume({ ...baseRun, status: "failed", node_runs: [] }), false);
+
+  const suggestedRecoveryRun = {
+    ...baseRun,
+    recovery: {
+      can_resume: false,
+      can_retry: false,
+      can_redispatch_active: false,
+      can_pause: false,
+      can_cancel: false,
+      suggested_actions: [
+        {
+          action: "retry_workflow_node",
+          tool: "retry_workflow_node",
+          priority: 10,
+          reason: "Retry suggested by shared recovery projection.",
+          args: {
+            run_id: "run-1",
+            node_run_id: "node-suggested-failed",
+            reason: "Room suggested retry.",
+            input: { mode: "careful" },
+          },
+          node_run_id: "node-suggested-failed",
+        },
+        {
+          action: "resume_human_checkpoint",
+          tool: "resume_workflow",
+          priority: 10,
+          args: {
+            run_id: "run-1",
+            checkpoint_key: "approval",
+            reason: "Room suggested checkpoint resume.",
+            response: { approved: true },
+          },
+          checkpoint_key: "approval",
+        },
+        {
+          action: "redispatch_active_nodes",
+          tool: "resume_workflow",
+          priority: 30,
+          args: {
+            run_id: "run-1",
+            redispatch_active: true,
+            reason: "Room suggested redispatch.",
+          },
+          node_run_ids: ["node-active"],
+        },
+        {
+          action: "pause_workflow",
+          tool: "pause_workflow",
+          priority: 80,
+          args: { run_id: "run-1", reason: "Room suggested pause." },
+        },
+        {
+          action: "cancel_workflow",
+          tool: "cancel_workflow",
+          priority: 90,
+          args: { run_id: "run-1", reason: "Room suggested cancel." },
+        },
+      ],
+    },
+    node_runs: [
+      {
+        ...missingTaskRun.node_runs[0],
+        node_run_id: "node-suggested-failed",
+        node_key: "verify",
+        status: "failed",
+      },
+    ],
+  };
+  assert.equal(canResume(suggestedRecoveryRun), true);
+  assert.equal(canRedispatchActive(suggestedRecoveryRun), true);
+  assert.equal(canPause(suggestedRecoveryRun), true);
+  assert.equal(canCancel(suggestedRecoveryRun), true);
+  assert.deepEqual(
+    workflowRunProgressFromSurface(suggestedRecoveryRun).retryableNodeRuns.map((nodeRun) => nodeRun.node_run_id),
+    ["node-suggested-failed"],
+  );
+  assert.deepEqual(
+    workflowRunRecoveryRequestFromSurface(suggestedRecoveryRun, "retry", suggestedRecoveryRun.node_runs[0]),
+    {
+      action: "retry",
+      input: { mode: "careful" },
+      nodeRunId: "node-suggested-failed",
+      reason: "Room suggested retry.",
+      runId: "run-1",
+    },
+  );
+  assert.deepEqual(workflowRunRecoveryRequestFromSurface(suggestedRecoveryRun, "resume"), {
+    action: "resume",
+    checkpointKey: "approval",
+    reason: "Room suggested checkpoint resume.",
+    response: { approved: true },
+    runId: "run-1",
+  });
+  assert.deepEqual(workflowRunRecoveryRequestFromSurface(suggestedRecoveryRun, "redispatch_active"), {
+    action: "redispatch_active",
+    reason: "Room suggested redispatch.",
+    redispatchActive: true,
+    runId: "run-1",
+  });
+  assert.deepEqual(workflowRunRecoveryRequestFromSurface(suggestedRecoveryRun, "pause"), {
+    action: "pause",
+    reason: "Room suggested pause.",
+    runId: "run-1",
+  });
+  assert.deepEqual(workflowRunRecoveryRequestFromSurface(suggestedRecoveryRun, "cancel"), {
+    action: "cancel",
+    reason: "Room suggested cancel.",
+    runId: "run-1",
+  });
 });
 
 test("Room Workflow state rows keep durable checkpoint resume state", async () => {
