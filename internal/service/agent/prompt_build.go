@@ -135,6 +135,7 @@ func buildManagedWorkflowUsageSection() string {
 		"- 如果用户明确输入或要求执行某个 Workflow slash command，调用 mcp__nexus_workflow__start_workflow；不要把 /command 当普通聊天文本发送。",
 		"- 不确定该不该使用 Workflow 或该选哪个现有 workflow 时，先调用 mcp__nexus_workflow__recommend_workflows；只需要完整目录时再调用 mcp__nexus_workflow__list_workflows。",
 		"- 启动前需要确认脚本、阶段、DAG 节点、参数或 command alias 行为时，调用 mcp__nexus_workflow__get_workflow_definition；启动时把自然语言或结构化参数放入 args，Room runtime 会自动绑定当前 Room、conversation、session 和 active Goal。",
+		"- active Goal 中启动新的长流程前，先调用 mcp__nexus_workflow__list_workflow_runs 并使用 goal_scope=current_goal，避免重复启动已有可等待、可恢复或可重试的 Workflow run。",
 		"- 需要查看长流程状态时调用 mcp__nexus_workflow__list_workflow_runs 或 mcp__nexus_workflow__get_workflow_run，并优先按返回的 recovery.suggested_actions 选择 wait、resume、retry、redispatch、pause 或 cancel。",
 		"- 需要停住自动推进时用 mcp__nexus_workflow__pause_workflow，需要终止错误流程时用 mcp__nexus_workflow__cancel_workflow，暂停后继续用 mcp__nexus_workflow__resume_workflow；失败、取消或跳过的节点用 mcp__nexus_workflow__retry_workflow_node。",
 		"- 普通一次性回答、简单文件编辑和不需要复用编排的任务不要启动 Workflow。",

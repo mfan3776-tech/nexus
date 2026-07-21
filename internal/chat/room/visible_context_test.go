@@ -162,6 +162,7 @@ func TestBuildRoomVisibleContextKeepsPublicRoomContract(t *testing.T) {
 		"nexus_workflow.list_workflow_templates",
 		"nexus_workflow.create_workflow",
 		"Use nexus_workflow.list_workflows only when you need the full command catalog",
+		"check nexus_workflow.list_workflow_runs with goal_scope=current_goal before starting another long-running run",
 		"start_workflow carries the current Goal context",
 		"follow recovery.suggested_actions",
 		"Do not use or create Workflow for a simple one-shot answer",

@@ -284,6 +284,7 @@ func TestServiceBuildRuntimePromptDirectsWorkflowTools(t *testing.T) {
 	assertPromptContains(t, prompt, "只有当前工具列表真实暴露")
 	assertPromptContains(t, prompt, "不要伪造 /command")
 	assertPromptContains(t, prompt, "recovery.suggested_actions")
+	assertPromptContains(t, prompt, "goal_scope=current_goal")
 	assertPromptContains(t, prompt, "Workflow slash command")
 	assertPromptContains(t, prompt, "active Goal")
 	assertPromptContains(t, prompt, "普通一次性回答")

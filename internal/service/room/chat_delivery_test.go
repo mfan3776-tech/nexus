@@ -172,6 +172,7 @@ func TestRealtimeServiceHandleChatWithDirectRoomFallbackTarget(t *testing.T) {
 		"evaluate nexus_workflow before ordinary chat execution",
 		"nexus_workflow.recommend_workflows",
 		"nexus_workflow.get_workflow_definition",
+		"nexus_workflow.list_workflow_runs with goal_scope=current_goal",
 		"nexus_workflow.list_workflow_templates",
 		"nexus_workflow.create_workflow",
 		"The final reply may be persisted or projected verbatim",

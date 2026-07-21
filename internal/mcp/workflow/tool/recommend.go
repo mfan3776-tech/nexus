@@ -86,10 +86,10 @@ func recommendWorkflows(svc contract.Service, sctx contract.ServerContext) sdkto
 				"action":                 "recommend_workflows",
 				"task":                   task,
 				"scope":                  workflowRecommendationScope(roomID, conversationID, sctx),
-				"decision_guidance":      workflowRecommendationDecisionGuidance(),
+				"decision_guidance":      workflowRecommendationDecisionGuidance(sctx),
 				"requested_capabilities": requestedCapabilities,
 				"inferred_capabilities":  inferredCapabilities,
-				"items":                  workflowRecommendationOutputs(recommendations),
+				"items":                  workflowRecommendationOutputs(recommendations, sctx),
 			}
 			if len(recommendations) == 0 {
 				payload["fallback"] = workflowRecommendationFallback()
@@ -183,7 +183,7 @@ func workflowRecommendationScore(
 	}
 }
 
-func workflowRecommendationOutputs(items []workflowRecommendation) []map[string]any {
+func workflowRecommendationOutputs(items []workflowRecommendation, sctx contract.ServerContext) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		output := workflowCommandOutput(item.Command)
@@ -194,13 +194,13 @@ func workflowRecommendationOutputs(items []workflowRecommendation) []map[string]
 			"matched_capabilities": item.Match.MatchedCapabilities,
 			"matched_terms":        item.Match.MatchedTerms,
 		}
-		output["suggested_next_tools"] = workflowRecommendationNextTools(item.Command)
+		output["suggested_next_tools"] = workflowRecommendationNextTools(item.Command, sctx)
 		result = append(result, output)
 	}
 	return result
 }
 
-func workflowRecommendationNextTools(command protocol.WorkflowCommand) []map[string]any {
+func workflowRecommendationNextTools(command protocol.WorkflowCommand, sctx contract.ServerContext) []map[string]any {
 	inspectArgs := map[string]any{
 		"workflow_id":          command.WorkflowID,
 		"include_script":       false,
@@ -216,22 +216,41 @@ func workflowRecommendationNextTools(command protocol.WorkflowCommand) []map[str
 			"args":   inspectArgs,
 			"reason": "Inspect phases, DAG nodes, aliases, and args before launching when details matter.",
 		},
-		{
+	}
+	if runPreflight := workflowRecommendationRunPreflightTool(sctx); runPreflight != nil {
+		tools = append(tools, runPreflight)
+	}
+	tools = append(tools,
+		map[string]any{
 			"name":   "start_workflow",
 			"args":   startArgs,
 			"reason": "Launch after confirming the workflow matches the task and shaping args from argument_hint or args_template.",
 		},
-	}
+	)
 	if strings.TrimSpace(command.ArgumentHint) != "" {
-		tools[1]["argument_hint"] = command.ArgumentHint
+		tools[len(tools)-1]["argument_hint"] = command.ArgumentHint
 	}
 	if len(command.ArgsTemplate) > 0 {
-		tools[1]["args_template"] = command.ArgsTemplate
+		tools[len(tools)-1]["args_template"] = command.ArgsTemplate
 	}
 	if command.RequiresCommandOrchestration {
-		tools[1]["requires_command_orchestration"] = true
+		tools[len(tools)-1]["requires_command_orchestration"] = true
 	}
 	return tools
+}
+
+func workflowRecommendationRunPreflightTool(sctx contract.ServerContext) map[string]any {
+	if strings.TrimSpace(sctx.CurrentGoalID) == "" {
+		return nil
+	}
+	return map[string]any{
+		"name": "list_workflow_runs",
+		"args": map[string]any{
+			"goal_scope": "current_goal",
+			"limit":      10,
+		},
+		"reason": "Check current Goal workflow runs before starting another long-running workflow, so a continuation can recover or wait instead of duplicating orchestration.",
+	}
 }
 
 func workflowRecommendationScope(roomID string, conversationID string, sctx contract.ServerContext) map[string]any {
@@ -245,7 +264,18 @@ func workflowRecommendationScope(roomID string, conversationID string, sctx cont
 	return scope
 }
 
-func workflowRecommendationDecisionGuidance() map[string]any {
+func workflowRecommendationDecisionGuidance(sctx contract.ServerContext) map[string]any {
+	selectionFlow := []string{
+		"Use recommend_workflows or list_workflows to find candidates.",
+		"Use get_workflow_definition when the script, phases, args, or command alias behavior matters.",
+		"Use start_workflow only after choosing a matching reusable workflow and shaping args.",
+		"Use get_workflow_run and recovery.suggested_actions for long-running recovery decisions.",
+	}
+	if strings.TrimSpace(sctx.CurrentGoalID) != "" {
+		selectionFlow = append(selectionFlow[:2], append([]string{
+			"Use list_workflow_runs with goal_scope=current_goal before starting a new run when a Goal is active, so existing runs can be recovered, waited on, or reused.",
+		}, selectionFlow[2:]...)...)
+	}
 	return map[string]any{
 		"use_workflow_when": []string{
 			"The work is reusable, multi-step, long-running, checkpointed, or expected to coordinate multiple Room agents.",
@@ -256,12 +286,7 @@ func workflowRecommendationDecisionGuidance() map[string]any {
 			"The task is a one-shot answer, a small direct edit, or ordinary chat without reusable orchestration value.",
 			"No visible workflow matches the task and creating a new workflow would add ceremony without improving the result.",
 		},
-		"selection_flow": []string{
-			"Use recommend_workflows or list_workflows to find candidates.",
-			"Use get_workflow_definition when the script, phases, args, or command alias behavior matters.",
-			"Use start_workflow only after choosing a matching reusable workflow and shaping args.",
-			"Use get_workflow_run and recovery.suggested_actions for long-running recovery decisions.",
-		},
+		"selection_flow": selectionFlow,
 	}
 }
 

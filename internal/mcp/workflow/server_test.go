@@ -800,26 +800,35 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 		t.Fatalf("recommend reasons 应输出给模型判断: %+v", match)
 	}
 	nextTools := first["suggested_next_tools"].([]any)
-	if len(nextTools) != 2 {
+	if len(nextTools) != 3 {
 		t.Fatalf("recommend next tools = %+v", nextTools)
 	}
 	inspect := nextTools[0].(map[string]any)
-	start := nextTools[1].(map[string]any)
+	runPreflight := nextTools[1].(map[string]any)
+	start := nextTools[2].(map[string]any)
 	inspectArgs := inspect["args"].(map[string]any)
+	runPreflightArgs := runPreflight["args"].(map[string]any)
 	startArgs := start["args"].(map[string]any)
 	if inspect["name"] != "get_workflow_definition" ||
 		inspectArgs["workflow_id"] != "wf-release" ||
 		inspectArgs["include_script"] != false ||
+		runPreflight["name"] != "list_workflow_runs" ||
+		runPreflightArgs["goal_scope"] != "current_goal" ||
+		runPreflightArgs["limit"] != float64(10) ||
 		start["name"] != "start_workflow" ||
 		startArgs["workflow_id"] != "wf-release" ||
 		startArgs["name"] != "release-orchestrator" ||
 		start["argument_hint"] == "" ||
 		start["requires_command_orchestration"] != true {
-		t.Fatalf("recommend suggested tools 不正确: inspect=%+v start=%+v", inspect, start)
+		t.Fatalf("recommend suggested tools 不正确: inspect=%+v runPreflight=%+v start=%+v", inspect, runPreflight, start)
 	}
 	guidance := payload["decision_guidance"].(map[string]any)
 	if len(guidance["use_workflow_when"].([]any)) == 0 || len(guidance["avoid_workflow_when"].([]any)) == 0 {
 		t.Fatalf("recommend decision guidance 缺失: %+v", guidance)
+	}
+	selectionFlow := guidance["selection_flow"].([]any)
+	if !workflowTestAnySliceContains(selectionFlow, "Use list_workflow_runs with goal_scope=current_goal before starting a new run when a Goal is active, so existing runs can be recovered, waited on, or reused.") {
+		t.Fatalf("recommend selection flow 缺少 active Goal run preflight: %+v", selectionFlow)
 	}
 }
 

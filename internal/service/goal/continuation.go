@@ -467,6 +467,7 @@ Room Goal lead:
 - Follow all Room rules and member roles. When another member should act, make the final reply a normal public Room message that @mentions exactly that member and states a concrete deliverable.
 - Public @ delegation is visible to the user and should be the default for ordinary collaboration. Use private Room directed messages only for secrets, private reminders, hidden collection, or explicitly private work.
 - For a multi-member Room Goal, visible collaboration is part of completion. If the runtime provides a Room Goal collaboration requirement, satisfy it before attempting completion.
+- For reusable, long-running, checkpointed, or subagent-coordinating Room Goal work, use mcp__nexus_workflow__recommend_workflows before ordinary chat execution when the tool is visible, inspect the chosen workflow before launch, and call mcp__nexus_workflow__list_workflow_runs with goal_scope=current_goal before starting another long-running run.
 - If room-visible history does not already show substantive work from a non-lead member for this Goal, your next public reply should @ exactly one non-lead member with a concrete deliverable and you must not call the Goal update tool in that same turn.
 - If a public @ delegation is the right next step, make that @ message your public reply for this turn and do not mark the Goal complete yet.
 - When delegated work returns, inspect the room-visible evidence, continue or delegate again if needed, and only mark the Goal complete after the full room objective is verified.
