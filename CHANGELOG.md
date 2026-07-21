@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added model-visible Workflow pause and cancel MCP tools so Room agents can stop automatic continuation or terminate wrong runs without leaving the orchestration loop.
 - Allowed model-visible Workflow starts to use the `workflow_id` returned by `list_workflows`, keeping command-name launches intact while making listed workflows directly reusable.
 - Added a model-visible Workflow recommendation MCP tool so Room agents can match the current task against existing reusable workflows, inspect the chosen definition, and start only when the workflow fits the work.
+- Updated Room runtime Workflow guidance so members call `recommend_workflows` before ordinary chat execution when deciding whether a reusable workflow fits the task.
 - Stopped running Room subagent tasks when a Workflow run is cancelled, while still recording stop failures in the Workflow event log.
 - Re-dispatched tracked active Workflow nodes during server startup recovery when their old Room task id is still pending, preventing recovered runs from staying active without a live task.
 - Re-dispatched Workflow nodes with missing task evidence during manual resume and Room surface recovery scans, and exposed recoverable checkpoints in the Room Workflow controls.

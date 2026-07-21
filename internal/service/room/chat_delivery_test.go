@@ -170,6 +170,7 @@ func TestRealtimeServiceHandleChatWithDirectRoomFallbackTarget(t *testing.T) {
 		`"room host default takeover"`,
 		"When a directed message wakes you, answer once in the final reply",
 		"evaluate nexus_workflow before ordinary chat execution",
+		"nexus_workflow.recommend_workflows",
 		"nexus_workflow.get_workflow_definition",
 		"nexus_workflow.list_workflow_templates",
 		"nexus_workflow.create_workflow",
