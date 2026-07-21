@@ -186,6 +186,7 @@ export const enConversationMessages = {
   "room.workflow_checkpoint": "Checkpoint",
   "room.workflow_call_key": "Call key",
   "room.workflow_phase": "Phase",
+  "room.workflow_agent_type": "Agent type",
   "room.workflow_child_run": "Child Workflow",
   "room.workflow_child_run_id": "Child run",
   "room.workflow_child_workflow": "Child workflow",

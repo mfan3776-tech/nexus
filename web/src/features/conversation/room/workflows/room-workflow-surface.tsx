@@ -66,6 +66,7 @@ import {
   workflowRunProgressFromSurface,
 } from "./room-workflow-recovery-model";
 import { workflowEventDetails } from "./room-workflow-event-model";
+import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
 import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
   UpdateWorkflowDefinitionInput,
@@ -1740,6 +1741,12 @@ function WorkflowNodeRunDetailList({
                   value={workflow_node_run_field(node_run, "workflow_phase")}
                 />
               ) : null}
+              {workflow_node_run_field(node_run, "workflow_agent_type") ? (
+                <WorkflowNodeRunField
+                  label={t("room.workflow_agent_type")}
+                  value={workflow_node_run_field(node_run, "workflow_agent_type")}
+                />
+              ) : null}
             </div>
             <WorkflowChildRunSummary childRun={childRun} nodeRun={node_run} />
             {node_run.error ? (
@@ -1924,31 +1931,6 @@ function workflow_node_run_has_child(node_run: WorkflowNodeRun): boolean {
     workflow_node_run_field(node_run, "child_run_id") ||
       workflow_node_run_field(node_run, "child_workflow_id"),
   );
-}
-
-function workflow_node_run_field(node_run: WorkflowNodeRun, key: string): string {
-  const output_value = string_record_value(node_run.output, key);
-  if (output_value) {
-    return output_value;
-  }
-  const input_value = string_record_value(node_run.input, key);
-  if (input_value) {
-    return input_value;
-  }
-  const metadata = node_run.input?.metadata;
-  if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
-    return string_record_value(metadata as Record<string, unknown>, key);
-  }
-  if (key === "workflow_checkpoint") {
-    return string_record_value(node_run.input, "checkpoint");
-  }
-  if (key === "workflow_call_key") {
-    return string_record_value(node_run.input, "call_key");
-  }
-  if (key === "workflow_phase") {
-    return string_record_value(node_run.input, "phase");
-  }
-  return "";
 }
 
 function workflow_node_run_output_text(node_run: WorkflowNodeRun): string {

@@ -704,6 +704,45 @@ test("Room Workflow event details expose child workflow and tool calls", async (
   }
 });
 
+test("Room Workflow node run fields expose routing aliases", async () => {
+  const { workflowNodeRunField } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-node-run-model.ts",
+  );
+
+  const nodeRun = {
+    node_run_id: "node-run-verify",
+    run_id: "run-1",
+    node_key: "verify",
+    attempt: 1,
+    status: "failed",
+    executor_type: "agent",
+    input: {
+      agent_type: "code-modernization:legacy-analyst",
+      call_key: "call-verify",
+      metadata: {
+        checkpoint: "metadata-checkpoint",
+        workflow_agent_type: "metadata-agent",
+      },
+      phase: "Verification",
+    },
+    output: {
+      workflow_checkpoint: "output-checkpoint",
+    },
+    created_at: "2026-07-04T12:00:00Z",
+    updated_at: "2026-07-04T12:00:00Z",
+  };
+
+  assert.equal(workflowNodeRunField(nodeRun, "workflow_phase"), "Verification");
+  assert.equal(workflowNodeRunField(nodeRun, "workflow_agent_type"), "code-modernization:legacy-analyst");
+  assert.equal(workflowNodeRunField(nodeRun, "workflow_call_key"), "call-verify");
+  assert.equal(workflowNodeRunField(nodeRun, "workflow_checkpoint"), "output-checkpoint");
+
+  assert.equal(
+    workflowNodeRunField({ ...nodeRun, input: { metadata: nodeRun.input.metadata }, output: {} }, "workflow_agent_type"),
+    "metadata-agent",
+  );
+});
+
 test("real Room cancellation guidance is projected once into Amy Thread", async () => {
   const { buildGroupRoundCardModel } = await server.ssrLoadModule(
     "/src/features/conversation/room/group/thread/round-card/group-round-card-model.ts",
