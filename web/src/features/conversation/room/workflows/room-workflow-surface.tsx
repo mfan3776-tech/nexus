@@ -76,6 +76,10 @@ import {
   workflowRunFocusMatchesContext,
   workflowRunsWithFocusedFirst,
 } from "./room-workflow-focus-model";
+import {
+  workflowRunLaunchDecisionRows,
+  type WorkflowLaunchDecisionRow,
+} from "./room-workflow-decision-model";
 import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
 import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
@@ -1622,6 +1626,15 @@ function WorkflowRunItem({
   const recent_events = (run.events ?? []).slice(-3).reverse();
   const progress = workflowRunProgressFromSurface(run);
   const state_rows = workflowRunStateRows(run);
+  const launch_decision_rows = workflowRunLaunchDecisionRows(run, {
+    checked: t("room.workflow_launch_decision_checked"),
+    currentGoalRuns: t("room.workflow_launch_decision_current_goal_runs"),
+    match: t("room.workflow_launch_decision_match"),
+    nextTools: t("room.workflow_launch_decision_next_tools"),
+    score: t("room.workflow_launch_decision_score"),
+    trigger: t("room.workflow_launch_decision_trigger"),
+    workflow: t("room.workflow_launch_decision_workflow"),
+  });
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
@@ -1768,6 +1781,7 @@ function WorkflowRunItem({
             </summary>
             <WorkflowNodeRunDetailList nodeRuns={node_runs} relatedRuns={relatedRuns} />
             <WorkflowRunStateList rows={state_rows} />
+            <WorkflowLaunchDecisionList rows={launch_decision_rows} />
             {artifacts.length > 0 ? <WorkflowArtifactList artifacts={artifacts} /> : null}
             {(run.events ?? []).length > 3 ? (
               <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
@@ -1797,6 +1811,28 @@ function WorkflowRunStateList({ rows }: { rows: WorkflowRunStateRow[] }) {
       <div className="grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft) max-sm:grid-cols-1">
         {rows.map((row) => (
           <div className="min-w-0" key={row.key} title={row.title}>
+            <span className="font-semibold text-(--text-default)">{row.label}: </span>
+            <span className="break-words">{row.value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WorkflowLaunchDecisionList({ rows }: { rows: WorkflowLaunchDecisionRow[] }) {
+  const { t } = useI18n();
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
+      <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+        {t("room.workflow_launch_decision")}
+      </div>
+      <div className="grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-(--text-soft) max-sm:grid-cols-1">
+        {rows.map((row) => (
+          <div className="min-w-0" key={row.key} title={row.title ?? row.value}>
             <span className="font-semibold text-(--text-default)">{row.label}: </span>
             <span className="break-words">{row.value}</span>
           </div>

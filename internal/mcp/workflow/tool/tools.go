@@ -794,6 +794,9 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["goal_task_id"] = run.GoalTaskID
 	item["summary"] = run.Summary
 	item["error"] = run.Error
+	if decision := workflowRunLaunchDecisionOutput(run.Decision); len(decision) > 0 {
+		item["launch_decision"] = decision
+	}
 	item["node_runs"] = workflowNodeRunOutputs(run.NodeRuns)
 	item["events"] = workflowEventOutputs(run.Events)
 	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
@@ -801,6 +804,24 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 		item["state"] = state
 	}
 	return item
+}
+
+func workflowRunLaunchDecisionOutput(decision map[string]any) map[string]any {
+	if len(decision) == 0 {
+		return nil
+	}
+	output := make(map[string]any, len(decision))
+	for key, value := range decision {
+		key = strings.TrimSpace(key)
+		if key == "" || key == "workflow_definition" {
+			continue
+		}
+		output[key] = value
+	}
+	if len(output) == 0 {
+		return nil
+	}
+	return output
 }
 
 func workflowRunDetailWithRelatedChildRuns(

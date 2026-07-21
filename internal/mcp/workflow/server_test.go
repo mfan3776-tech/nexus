@@ -1949,6 +1949,18 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		ConversationID: "conversation-1",
 		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusRunning,
+		Decision: map[string]any{
+			"workflow_definition": map[string]any{
+				"script": "internal definition snapshot",
+			},
+			"workflow_recommendation": map[string]any{
+				"selected": map[string]any{
+					"name":        "release-orchestrator",
+					"workflow_id": "wf-parent",
+				},
+				"trigger": "slash_command_preflight",
+			},
+		},
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
 				NodeRunID:    "node-child-stale",
@@ -2015,6 +2027,17 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		t.Fatalf("get output 不是 JSON: %v", err)
 	}
 	run := payload["run"].(map[string]any)
+	launchDecision := run["launch_decision"].(map[string]any)
+	if _, exists := launchDecision["workflow_definition"]; exists {
+		t.Fatalf("launch_decision 不应暴露内部 definition snapshot: %+v", launchDecision)
+	}
+	recommendation := launchDecision["workflow_recommendation"].(map[string]any)
+	selected := recommendation["selected"].(map[string]any)
+	if recommendation["trigger"] != "slash_command_preflight" ||
+		selected["name"] != "release-orchestrator" ||
+		selected["workflow_id"] != "wf-parent" {
+		t.Fatalf("launch_decision 未输出推荐快照: %+v", launchDecision)
+	}
 	related := run["related_child_runs"].([]any)
 	if len(related) != 1 {
 		t.Fatalf("related child runs = %+v", run["related_child_runs"])

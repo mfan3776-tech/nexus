@@ -231,6 +231,33 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
   assert.deepEqual(snapshot.selected.current_goal_run_ids, ["run-active", "run-done"]);
   assert.equal(snapshot.selected.suggested_next_tools[1].name, "get_workflow_run");
   assert.equal(snapshot.trigger, "slash_command_preflight");
+
+  const {
+    workflowRunLaunchDecisionRows,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-decision-model.ts",
+  );
+  const rows = workflowRunLaunchDecisionRows({
+    decision: { workflow_recommendation: snapshot },
+  }, {
+    checked: "checked",
+    currentGoalRuns: "Current Goal runs",
+    match: "Match",
+    nextTools: "Next tools",
+    score: "score",
+    trigger: "Trigger",
+    workflow: "Workflow",
+  });
+  assert.deepEqual(rows.map((row) => row.key), [
+    "trigger",
+    "workflow",
+    "match",
+    "current_goal_runs",
+    "next_tools",
+  ]);
+  assert.equal(rows.find((row) => row.key === "workflow")?.value, "release-orchestrator");
+  assert.match(rows.find((row) => row.key === "current_goal_runs")?.value ?? "", /2 checked/);
+  assert.match(rows.find((row) => row.key === "next_tools")?.value ?? "", /get_workflow_run/);
 });
 
 test("Workflow surface focus requests match context and lift the target run", async () => {
