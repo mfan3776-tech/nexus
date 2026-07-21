@@ -191,8 +191,18 @@ export interface WorkflowRunSuggestedAction {
   checkpoint_key?: string;
   checkpoint?: string;
   phase?: string;
+  agent_type?: string;
   active_node_run_ids?: string[];
   node_run_ids?: string[];
+  node_contexts?: WorkflowRunSuggestedNodeContext[];
+}
+
+export interface WorkflowRunSuggestedNodeContext {
+  node_run_id?: string;
+  node_key?: string;
+  status?: string;
+  phase?: string;
+  agent_type?: string;
 }
 
 export interface WorkflowRunRecovery {

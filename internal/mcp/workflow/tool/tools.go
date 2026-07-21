@@ -1165,13 +1165,33 @@ func workflowRecoverySuggestedActionOutputs(actions []protocol.WorkflowRunSugges
 		workflowRecoveryOutputSetString(item, "checkpoint_key", action.CheckpointKey)
 		workflowRecoveryOutputSetString(item, "checkpoint", action.Checkpoint)
 		workflowRecoveryOutputSetString(item, "phase", action.Phase)
+		workflowRecoveryOutputSetString(item, "agent_type", action.AgentType)
 		if len(action.ActiveNodeRunIDs) > 0 {
 			item["active_node_run_ids"] = action.ActiveNodeRunIDs
 		}
 		if len(action.NodeRunIDs) > 0 {
 			item["node_run_ids"] = action.NodeRunIDs
 		}
+		if contexts := workflowRecoverySuggestedNodeContextOutputs(action.NodeContexts); len(contexts) > 0 {
+			item["node_contexts"] = contexts
+		}
 		result = append(result, item)
+	}
+	return result
+}
+
+func workflowRecoverySuggestedNodeContextOutputs(items []protocol.WorkflowRunSuggestedNodeContext) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, context := range items {
+		item := map[string]any{}
+		workflowRecoveryOutputSetString(item, "node_run_id", context.NodeRunID)
+		workflowRecoveryOutputSetString(item, "node_key", context.NodeKey)
+		workflowRecoveryOutputSetString(item, "status", context.Status)
+		workflowRecoveryOutputSetString(item, "phase", context.Phase)
+		workflowRecoveryOutputSetString(item, "agent_type", context.AgentType)
+		if len(item) > 0 {
+			result = append(result, item)
+		}
 	}
 	return result
 }

@@ -253,6 +253,8 @@ func workflowRunSuggestedActions(
 			NodeRunID: nodeRun.NodeRunID,
 			NodeKey:   nodeRun.NodeKey,
 			Status:    string(nodeRun.Status),
+			Phase:     workflowNodeRunRecoveryPhase(nodeRun),
+			AgentType: workflowNodeRunRecoveryAgentType(nodeRun),
 		})
 	}
 	if len(waitingHuman) > 0 && canResume {
@@ -289,17 +291,19 @@ func workflowRunSuggestedActions(
 			Kind:             "wait",
 			Reason:           "Active node tasks or child workflows are still running; wait for their callbacks before resuming.",
 			ActiveNodeRunIDs: workflowNodeRunIDs(activeNodes),
+			NodeContexts:     workflowRunSuggestedNodeContexts(activeNodes),
 		})
 	}
 	if len(redispatchActiveNodes) > 0 {
 		result = append(result, protocol.WorkflowRunSuggestedAction{
-			Action:     "redispatch_active_nodes",
-			Tool:       "resume_workflow",
-			Priority:   30,
-			Kind:       "fallback",
-			Reason:     "Only redispatch when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
-			Args:       map[string]any{"run_id": run.RunID, "redispatch_active": true},
-			NodeRunIDs: workflowNodeRunIDs(redispatchActiveNodes),
+			Action:       "redispatch_active_nodes",
+			Tool:         "resume_workflow",
+			Priority:     30,
+			Kind:         "fallback",
+			Reason:       "Only redispatch when the listed active node task or child workflow startup is known stale, disconnected, or lost.",
+			Args:         map[string]any{"run_id": run.RunID, "redispatch_active": true},
+			NodeRunIDs:   workflowNodeRunIDs(redispatchActiveNodes),
+			NodeContexts: workflowRunSuggestedNodeContexts(redispatchActiveNodes),
 		})
 	}
 	if canPause {
@@ -340,4 +344,61 @@ func workflowNodeRunIDs(items []protocol.WorkflowNodeRun) []string {
 		result = append(result, nodeRunID)
 	}
 	return result
+}
+
+func workflowRunSuggestedNodeContexts(items []protocol.WorkflowNodeRun) []protocol.WorkflowRunSuggestedNodeContext {
+	if len(items) == 0 {
+		return nil
+	}
+	result := make([]protocol.WorkflowRunSuggestedNodeContext, 0, len(items))
+	for _, item := range items {
+		context := protocol.WorkflowRunSuggestedNodeContext{
+			NodeRunID: strings.TrimSpace(item.NodeRunID),
+			NodeKey:   strings.TrimSpace(item.NodeKey),
+			Status:    string(item.Status),
+			Phase:     workflowNodeRunRecoveryPhase(item),
+			AgentType: workflowNodeRunRecoveryAgentType(item),
+		}
+		if context.NodeRunID == "" && context.NodeKey == "" {
+			continue
+		}
+		result = append(result, context)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowNodeRunRecoveryPhase(nodeRun protocol.WorkflowNodeRun) string {
+	return workflowNodeRunRecoveryString(nodeRun, "workflow_phase", "phase")
+}
+
+func workflowNodeRunRecoveryAgentType(nodeRun protocol.WorkflowNodeRun) string {
+	return workflowNodeRunRecoveryString(nodeRun, "workflow_agent_type", "agent_type")
+}
+
+func workflowNodeRunRecoveryString(nodeRun protocol.WorkflowNodeRun, keys ...string) string {
+	for _, source := range workflowNodeRunRecoverySources(nodeRun) {
+		for _, key := range keys {
+			if value := strings.TrimSpace(workflowString(source[key])); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func workflowNodeRunRecoverySources(nodeRun protocol.WorkflowNodeRun) []map[string]any {
+	sources := make([]map[string]any, 0, 3)
+	if len(nodeRun.Output) > 0 {
+		sources = append(sources, nodeRun.Output)
+	}
+	if len(nodeRun.Input) > 0 {
+		sources = append(sources, nodeRun.Input)
+		if metadata, ok := workflowMap(nodeRun.Input["metadata"]); ok && len(metadata) > 0 {
+			sources = append(sources, metadata)
+		}
+	}
+	return sources
 }

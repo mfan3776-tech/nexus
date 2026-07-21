@@ -584,6 +584,8 @@ func workflowTestRecoveryActions(run protocol.WorkflowRun, recovery *protocol.Wo
 			NodeRunID: nodeRunID,
 			NodeKey:   nodeRun.NodeKey,
 			Status:    string(nodeRun.Status),
+			Phase:     workflowTestNodeRunField(nodeRun, "workflow_phase", "phase"),
+			AgentType: workflowTestNodeRunField(nodeRun, "workflow_agent_type", "agent_type"),
 		})
 	}
 	if len(recovery.WaitingHumanCheckpoint) > 0 && recovery.CanResume {
@@ -617,16 +619,18 @@ func workflowTestRecoveryActions(run protocol.WorkflowRun, recovery *protocol.Wo
 			Priority:         20,
 			Kind:             "wait",
 			ActiveNodeRunIDs: recovery.ActiveNodeRunIDs,
+			NodeContexts:     workflowTestNodeContexts(recovery.ActiveNodeRunIDs, latestByID),
 		})
 	}
 	if len(recovery.RedispatchActiveNodeRunIDs) > 0 {
 		actions = append(actions, protocol.WorkflowRunSuggestedAction{
-			Action:     "redispatch_active_nodes",
-			Tool:       "resume_workflow",
-			Priority:   30,
-			Kind:       "fallback",
-			Args:       map[string]any{"run_id": run.RunID, "redispatch_active": true},
-			NodeRunIDs: recovery.RedispatchActiveNodeRunIDs,
+			Action:       "redispatch_active_nodes",
+			Tool:         "resume_workflow",
+			Priority:     30,
+			Kind:         "fallback",
+			Args:         map[string]any{"run_id": run.RunID, "redispatch_active": true},
+			NodeRunIDs:   recovery.RedispatchActiveNodeRunIDs,
+			NodeContexts: workflowTestNodeContexts(recovery.RedispatchActiveNodeRunIDs, latestByID),
 		})
 	}
 	if recovery.CanPause {
@@ -648,6 +652,42 @@ func workflowTestRecoveryActions(run protocol.WorkflowRun, recovery *protocol.Wo
 		})
 	}
 	return actions
+}
+
+func workflowTestNodeContexts(ids []string, latestByID map[string]protocol.WorkflowNodeRun) []protocol.WorkflowRunSuggestedNodeContext {
+	result := make([]protocol.WorkflowRunSuggestedNodeContext, 0, len(ids))
+	for _, id := range ids {
+		nodeRun, ok := latestByID[id]
+		if !ok {
+			continue
+		}
+		result = append(result, protocol.WorkflowRunSuggestedNodeContext{
+			NodeRunID: nodeRun.NodeRunID,
+			NodeKey:   nodeRun.NodeKey,
+			Status:    string(nodeRun.Status),
+			Phase:     workflowTestNodeRunField(nodeRun, "workflow_phase", "phase"),
+			AgentType: workflowTestNodeRunField(nodeRun, "workflow_agent_type", "agent_type"),
+		})
+	}
+	return result
+}
+
+func workflowTestNodeRunField(nodeRun protocol.WorkflowNodeRun, keys ...string) string {
+	for _, source := range []map[string]any{nodeRun.Output, nodeRun.Input} {
+		for _, key := range keys {
+			if value := stringValueForTest(source[key]); value != "" {
+				return value
+			}
+		}
+	}
+	if metadata, ok := nodeRun.Input["metadata"].(map[string]any); ok {
+		for _, key := range keys {
+			if value := stringValueForTest(metadata[key]); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
 }
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
@@ -1246,7 +1286,17 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 			Status:         protocol.WorkflowRunStatusRunning,
 			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
 			NodeRuns: []protocol.WorkflowNodeRun{
-				{NodeRunID: "node-active", NodeKey: "search", Attempt: 1, Status: protocol.WorkflowNodeRunStatusRunning, TaskID: "task-active"},
+				{
+					NodeRunID: "node-active",
+					NodeKey:   "search",
+					Attempt:   1,
+					Status:    protocol.WorkflowNodeRunStatusRunning,
+					TaskID:    "task-active",
+					Input: map[string]any{
+						"agent_type": "general-purpose",
+						"phase":      "Search",
+					},
+				},
 			},
 		},
 		{
@@ -1406,6 +1456,8 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		retryAction["node_run_id"] != "node-failed" ||
 		retryAction["node_key"] != "verify" ||
 		retryAction["status"] != "failed" ||
+		retryAction["phase"] != "Verification" ||
+		retryAction["agent_type"] != "code-modernization:legacy-analyst" ||
 		retryAction["args"].(map[string]any)["run_id"] != "run-1" {
 		t.Fatalf("run recovery suggested action 不正确: %+v", retryAction)
 	}
@@ -1448,12 +1500,24 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		!workflowStringListHas(waitAction["active_node_run_ids"].([]any), "node-active") {
 		t.Fatalf("active run wait action 不正确: %+v", waitAction)
 	}
+	waitContexts := waitAction["node_contexts"].([]any)
+	if len(waitContexts) != 1 ||
+		waitContexts[0].(map[string]any)["node_run_id"] != "node-active" ||
+		waitContexts[0].(map[string]any)["phase"] != "Search" ||
+		waitContexts[0].(map[string]any)["agent_type"] != "general-purpose" {
+		t.Fatalf("active run wait action context 不正确: %+v", waitAction)
+	}
 	redispatchAction := workflowSuggestedActionByName(t, activeActions, "redispatch_active_nodes")
 	if redispatchAction["tool"] != "resume_workflow" ||
 		redispatchAction["kind"] != "fallback" ||
 		redispatchAction["args"].(map[string]any)["redispatch_active"] != true ||
 		!workflowStringListHas(redispatchAction["node_run_ids"].([]any), "node-active") {
 		t.Fatalf("active run redispatch action 不正确: %+v", redispatchAction)
+	}
+	redispatchContexts := redispatchAction["node_contexts"].([]any)
+	if len(redispatchContexts) != 1 ||
+		redispatchContexts[0].(map[string]any)["agent_type"] != "general-purpose" {
+		t.Fatalf("active run redispatch action context 不正确: %+v", redispatchAction)
 	}
 	missingTaskRecovery := workflowRunItemByID(t, items, "run-missing-task")["recovery"].(map[string]any)
 	missingTaskActiveRuns := missingTaskRecovery["active_node_runs"].([]any)
@@ -1570,7 +1634,9 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		t.Fatalf("run detail recovery 摘要不正确: %+v", detailRecovery)
 	}
 	detailRetryAction := workflowSuggestedActionByName(t, detailRecovery["suggested_actions"].([]any), "retry_workflow_node")
-	if detailRetryAction["args"].(map[string]any)["node_run_id"] != "node-failed" {
+	if detailRetryAction["args"].(map[string]any)["node_run_id"] != "node-failed" ||
+		detailRetryAction["phase"] != "Verification" ||
+		detailRetryAction["agent_type"] != "code-modernization:legacy-analyst" {
 		t.Fatalf("run detail recovery action 不正确: %+v", detailRetryAction)
 	}
 	nodeRuns := getRun["node_runs"].([]any)

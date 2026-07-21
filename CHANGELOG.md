@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Included Workflow dispatch phase and agent type in hidden Goal continuation recovery prompts so Goal-bound recovery can preserve subagent routing context.
 - Exposed Workflow node agent type as structured `workflow_agent_type` data in model-visible Workflow run details and recovery node lists.
 - Show Workflow node agent type in Room run detail node rows, including alias handling for Claude-style `agentType` dispatch metadata.
+- Added Workflow node phase and agent type context to recovery suggested actions so retry, wait, and redispatch decisions remain self-describing.
 - Surfaced Claude Workflow `whenToUse` as structured `when_to_use` data in workflow command catalogs and model-visible Workflow MCP listings.
 - Surfaced Workflow command argument hints and command-orchestration requirements in slash-command catalogs and model-visible Workflow MCP listings.
 - Surfaced Workflow command selection metadata, including synced source, file paths, phase cards, and alias args templates, in command catalogs and model-visible Workflow MCP listings.

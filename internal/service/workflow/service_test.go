@@ -4006,6 +4006,7 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 				Attempt:      2,
 				Status:       protocol.WorkflowNodeRunStatusFailed,
 				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				Input:        map[string]any{"phase": "Verify", "agent_type": "code-modernization:legacy-analyst"},
 			},
 			{
 				NodeRunID:    "node-agent",
@@ -4014,6 +4015,7 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 				Status:       protocol.WorkflowNodeRunStatusRunning,
 				ExecutorType: protocol.WorkflowExecutorTypeAgent,
 				TaskID:       "task-1",
+				Input:        map[string]any{"phase": "Dispatch", "agent_type": "general-purpose"},
 			},
 			{
 				NodeRunID:    "node-child",
@@ -4021,6 +4023,7 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 				Attempt:      1,
 				Status:       protocol.WorkflowNodeRunStatusPending,
 				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
+				Input:        map[string]any{"phase": "Child flow", "agent_type": "workflow-coordinator"},
 				Output:       map[string]any{"child_workflow_id": "wf-child"},
 			},
 		},
@@ -4061,16 +4064,24 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 	}
 	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "retry_workflow_node"); action == nil ||
 		action.NodeRunID != "node-verify-latest" ||
-		workflowString(action.Args["node_run_id"]) != "node-verify-latest" {
+		workflowString(action.Args["node_run_id"]) != "node-verify-latest" ||
+		action.Phase != "Verify" ||
+		action.AgentType != "code-modernization:legacy-analyst" {
 		t.Fatalf("retry action = %+v", action)
 	}
 	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "wait_for_active_nodes"); action == nil ||
-		strings.Join(action.ActiveNodeRunIDs, ",") != "node-agent,node-child" {
+		strings.Join(action.ActiveNodeRunIDs, ",") != "node-agent,node-child" ||
+		len(action.NodeContexts) != 2 ||
+		action.NodeContexts[0].AgentType != "general-purpose" ||
+		action.NodeContexts[1].Phase != "Child flow" {
 		t.Fatalf("wait action = %+v", action)
 	}
 	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "redispatch_active_nodes"); action == nil ||
 		action.Args["redispatch_active"] != true ||
-		strings.Join(action.NodeRunIDs, ",") != "node-agent,node-child" {
+		strings.Join(action.NodeRunIDs, ",") != "node-agent,node-child" ||
+		len(action.NodeContexts) != 2 ||
+		action.NodeContexts[0].Phase != "Dispatch" ||
+		action.NodeContexts[1].AgentType != "workflow-coordinator" {
 		t.Fatalf("redispatch action = %+v", action)
 	}
 }

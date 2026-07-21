@@ -51,6 +51,15 @@ func TestWorkflowRecoveryOutputUsesProtocolProjection(t *testing.T) {
 					Kind:       "fallback",
 					Args:       map[string]any{"run_id": "run-projected", "redispatch_active": true},
 					NodeRunIDs: []string{"node-projected-active"},
+					NodeContexts: []protocol.WorkflowRunSuggestedNodeContext{
+						{
+							NodeRunID: "node-projected-active",
+							NodeKey:   "projected-active",
+							Status:    "cancelled",
+							Phase:     "Verification",
+							AgentType: "code-modernization:legacy-analyst",
+						},
+					},
 				},
 			},
 		},
@@ -91,5 +100,15 @@ func TestWorkflowRecoveryOutputUsesProtocolProjection(t *testing.T) {
 		suggestedTools[0]["name"] != "resume_workflow" ||
 		suggestedTools[0]["args"].(map[string]any)["redispatch_active"] != true {
 		t.Fatalf("suggested tools should be derived from projected actions: %+v", suggestedTools)
+	}
+	suggestedActions := recovery["suggested_actions"].([]map[string]any)
+	if len(suggestedActions) != 1 {
+		t.Fatalf("suggested actions should be projected: %+v", suggestedActions)
+	}
+	contexts := suggestedActions[0]["node_contexts"].([]map[string]any)
+	if len(contexts) != 1 ||
+		contexts[0]["phase"] != "Verification" ||
+		contexts[0]["agent_type"] != "code-modernization:legacy-analyst" {
+		t.Fatalf("suggested actions should expose node routing context: %+v", suggestedActions)
 	}
 }
