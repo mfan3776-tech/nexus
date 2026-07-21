@@ -139,6 +139,8 @@ func TestServiceQueuesWorkflowRecoverySteering(t *testing.T) {
 		NodeRunID:           "node-run-latest",
 		NodeKey:             "verify",
 		Attempt:             2,
+		Phase:               "Verification",
+		AgentType:           "code-modernization:legacy-analyst",
 		GoalID:              created.ID,
 		Status:              protocol.WorkflowRunStatusRunning,
 		NodeStatus:          protocol.WorkflowNodeRunStatusFailed,
@@ -170,6 +172,8 @@ func TestServiceQueuesWorkflowRecoverySteering(t *testing.T) {
 		!strings.Contains(item.content, "not as a new user request") ||
 		!strings.Contains(item.content, "Workflow /deep-research run-1 (wf-1)") ||
 		!strings.Contains(item.content, "phase Verify") ||
+		!strings.Contains(item.content, "dispatch_phase Verification") ||
+		!strings.Contains(item.content, "agent_type code-modernization:legacy-analyst") ||
 		!strings.Contains(item.content, "recovery retryable_node") ||
 		!strings.Contains(item.content, "next retry_workflow_node") ||
 		!strings.Contains(item.content, "node verify attempt 2") ||

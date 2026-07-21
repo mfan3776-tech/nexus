@@ -126,7 +126,8 @@ func workflowContinuationSummary(event protocol.GoalEvent) (string, string) {
 	}
 	parts := []string{fmt.Sprintf("%s %s", label, identity)}
 	workflowContinuationAppendPart(&parts, "status", workflowContinuationString(payload, "status"))
-	workflowContinuationAppendPart(&parts, "phase", workflowContinuationString(payload, "latest_phase"))
+	workflowContinuationAppendPart(&parts, "phase", workflowContinuationFirstNonEmpty(payload, "latest_phase", "phase"))
+	workflowContinuationAppendDispatchContext(&parts, payload)
 	workflowContinuationAppendPart(&parts, "recovery", workflowContinuationString(payload, "recovery_state"))
 	workflowContinuationAppendPart(&parts, "next", workflowContinuationString(payload, "recovery_next_action"))
 	if node := workflowContinuationNode(payload); node != "" {
@@ -149,6 +150,15 @@ func workflowContinuationAppendPart(parts *[]string, label string, value string)
 		return
 	}
 	*parts = append(*parts, fmt.Sprintf("%s %s", label, value))
+}
+
+func workflowContinuationAppendDispatchContext(parts *[]string, payload map[string]any) {
+	latestPhase := workflowContinuationString(payload, "latest_phase")
+	dispatchPhase := workflowContinuationString(payload, "phase")
+	if dispatchPhase != "" && latestPhase != "" && dispatchPhase != latestPhase {
+		workflowContinuationAppendPart(parts, "dispatch_phase", dispatchPhase)
+	}
+	workflowContinuationAppendPart(parts, "agent_type", workflowContinuationFirstNonEmpty(payload, "agent_type", "workflow_agent_type"))
 }
 
 func workflowContinuationNode(payload map[string]any) string {
@@ -286,6 +296,15 @@ func workflowContinuationString(payload map[string]any, key string) string {
 	}
 	value, _ := payload[key].(string)
 	return strings.TrimSpace(value)
+}
+
+func workflowContinuationFirstNonEmpty(payload map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := workflowContinuationString(payload, key); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func workflowContinuationFirstString(payload map[string]any, key string) string {
