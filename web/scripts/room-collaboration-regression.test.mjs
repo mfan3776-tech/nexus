@@ -318,6 +318,7 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   const {
     goalWorkflowRecoveryAction,
     goalWorkflowRecoveryActionKey,
+    goalWorkflowRecoveryRequest,
     projectGoalWorkflowActivities,
   } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
@@ -371,6 +372,38 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
       recovery_can_pause: true,
       recovery_can_cancel: true,
       retryable_node_run_ids: ["node-run-verify"],
+      recovery_suggested_actions: [
+        {
+          action: "retry_workflow_node",
+          tool: "retry_workflow_node",
+          priority: 10,
+          kind: "primary",
+          reason: "Retry the latest failed node.",
+          args: {
+            run_id: "run-a",
+            node_run_id: "node-run-verify",
+            reason: "Goal rail suggested retry.",
+          },
+          node_run_id: "node-run-verify",
+          node_key: "verify",
+          status: "failed",
+          phase: "Verification",
+          agent_type: "code-modernization:legacy-analyst",
+        },
+        {
+          action: "wait_for_active_nodes",
+          priority: 20,
+          kind: "wait",
+          active_node_run_ids: ["node-run-research"],
+          node_contexts: [{
+            node_run_id: "node-run-research",
+            node_key: "research",
+            status: "running",
+            phase: "Research",
+            agent_type: "general-purpose",
+          }],
+        },
+      ],
     }),
     event("e4", "2026-07-04T12:03:00Z", {
       action: "script_completed",
@@ -406,14 +439,25 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[1].latestPhase, "Verification");
   assert.equal(activities[1].latestAgentType, "code-modernization:legacy-analyst");
   assert.equal(activities[1].commandName, "modernize-harden");
+  assert.equal(activities[1].recoverySuggestedActions.length, 2);
+  assert.equal(activities[1].recoverySuggestion.sourceAction, "retry_workflow_node");
+  assert.equal(activities[1].recoverySuggestion.phase, "Verification");
+  assert.equal(activities[1].recoverySuggestedActions[1].nodeContexts[0].agentType, "general-purpose");
   assert.equal(goalWorkflowRecoveryAction(activities[1]), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activities[1]), "retry:run-a:node-run-verify");
+  assert.deepEqual(goalWorkflowRecoveryRequest("retry", activities[1]), {
+    action: "retry",
+    nodeRunId: "node-run-verify",
+    reason: "Goal rail suggested retry.",
+    runId: "run-a",
+  });
 });
 
 test("Goal Workflow rail keeps retry target after later parallel node updates", async () => {
   const {
     goalWorkflowRecoveryAction,
     goalWorkflowRecoveryActionKey,
+    goalWorkflowRecoveryRequest,
     projectGoalWorkflowActivities,
   } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
@@ -441,7 +485,16 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
       recovery_next_action: "retry_workflow_node",
       recovery_can_retry: true,
       retryable_node_count: 1,
-      retryable_node_run_ids: ["node-run-verify"],
+      recovery_suggested_actions: [{
+        action: "retry_workflow_node",
+        tool: "retry_workflow_node",
+        priority: 10,
+        args: {
+          run_id: "run-a",
+          node_run_id: "node-run-verify",
+        },
+        node_run_id: "node-run-verify",
+      }],
     }),
     event("parallel-success", "2026-07-04T12:01:00Z", {
       action: "node_task_succeeded",
@@ -462,6 +515,7 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
   assert.equal(activity.retryableNodeRunId, "node-run-verify");
   assert.equal(goalWorkflowRecoveryAction(activity), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activity), "retry:run-a:node-run-verify");
+  assert.equal(goalWorkflowRecoveryRequest("retry", activity).nodeRunId, "node-run-verify");
 });
 
 test("Goal Workflow rail clears stale recovery target ids from run snapshots", async () => {
@@ -495,6 +549,16 @@ test("Goal Workflow rail clears stale recovery target ids from run snapshots", a
       recovery_can_retry: true,
       retryable_node_count: 1,
       retryable_node_run_ids: ["node-run-verify"],
+      recovery_suggested_actions: [{
+        action: "retry_workflow_node",
+        tool: "retry_workflow_node",
+        priority: 10,
+        args: {
+          run_id: "run-a",
+          node_run_id: "node-run-verify",
+        },
+        node_run_id: "node-run-verify",
+      }],
     }),
     event("recovered", "2026-07-04T12:01:00Z", {
       action: "run_resumed",
@@ -510,12 +574,15 @@ test("Goal Workflow rail clears stale recovery target ids from run snapshots", a
   assert.equal(activity.retryableNodeRunId, "");
   assert.deepEqual(activity.retryableNodeRunIds, []);
   assert.equal(activity.retryableNodeCount, 0);
+  assert.deepEqual(activity.recoverySuggestedActions, []);
+  assert.equal(activity.recoverySuggestion, null);
   assert.equal(goalWorkflowRecoveryAction(activity), null);
 });
 
 test("Goal Workflow rail tracks child workflow and human checkpoint attention", async () => {
   const {
     goalWorkflowRecoveryAction,
+    goalWorkflowRecoveryRequest,
     projectGoalWorkflowActivities,
   } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
@@ -602,6 +669,24 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       recovery_can_cancel: true,
       active_node_run_ids: ["node-run-stale-agent"],
       redispatch_active_node_run_ids: ["node-run-stale-agent"],
+      recovery_suggested_actions: [{
+        action: "redispatch_active_nodes",
+        tool: "resume_workflow",
+        priority: 30,
+        kind: "fallback",
+        args: {
+          run_id: "run-recovery",
+          redispatch_active: true,
+        },
+        node_run_ids: ["node-run-stale-agent"],
+        node_contexts: [{
+          node_run_id: "node-run-stale-agent",
+          node_key: "stale-agent",
+          status: "running",
+          phase: "Recovery",
+          agent_type: "general-purpose",
+        }],
+      }],
     }),
   ], 5);
 
@@ -639,6 +724,12 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.deepEqual(recovery.activeNodeRunIds, ["node-run-stale-agent"]);
   assert.deepEqual(recovery.redispatchActiveNodeRunIds, ["node-run-stale-agent"]);
   assert.equal(goalWorkflowRecoveryAction(recovery), "redispatch_active");
+  assert.deepEqual(goalWorkflowRecoveryRequest("redispatch_active", recovery), {
+    action: "redispatch_active",
+    reason: "Stale active workflow node recovery requested from Goal workflow rail.",
+    redispatchActive: true,
+    runId: "run-recovery",
+  });
 });
 
 test("Room Workflow event details expose child workflow and tool calls", async () => {

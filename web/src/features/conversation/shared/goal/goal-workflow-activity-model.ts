@@ -36,12 +36,59 @@ export interface GoalWorkflowActivity {
   recoveryCanRedispatchActive: boolean;
   recoveryCanPause: boolean;
   recoveryCanCancel: boolean;
+  recoverySuggestedActions: GoalWorkflowRecoverySuggestion[];
+  recoverySuggestion: GoalWorkflowRecoverySuggestion | null;
   eventCount: number;
   needsAttention: boolean;
   updatedAt: string;
 }
 
 export type GoalWorkflowRecoveryAction = "redispatch_active" | "resume" | "retry";
+
+export interface GoalWorkflowRecoverySuggestion {
+  recoveryAction: GoalWorkflowRecoveryAction | null;
+  sourceAction: string;
+  tool: string;
+  priority: number;
+  kind: string;
+  reason: string;
+  args: Record<string, unknown>;
+  nodeRunId: string;
+  nodeKey: string;
+  status: string;
+  checkpointKey: string;
+  checkpoint: string;
+  phase: string;
+  agentType: string;
+  activeNodeRunIds: string[];
+  nodeRunIds: string[];
+  nodeContexts: GoalWorkflowRecoveryNodeContext[];
+}
+
+export interface GoalWorkflowRecoveryNodeContext {
+  nodeRunId: string;
+  nodeKey: string;
+  status: string;
+  phase: string;
+  agentType: string;
+}
+
+export type GoalWorkflowRecoveryRequest =
+  | {
+      action: "retry";
+      input?: Record<string, unknown>;
+      nodeRunId: string;
+      reason: string;
+      runId: string;
+    }
+  | {
+      action: "redispatch_active" | "resume";
+      checkpointKey?: string;
+      reason: string;
+      redispatchActive?: boolean;
+      response?: unknown;
+      runId: string;
+    };
 
 interface MutableWorkflowActivity {
   action: string;
@@ -72,6 +119,7 @@ interface MutableWorkflowActivity {
   recoveryCanRedispatchActive: boolean | null;
   recoveryCanPause: boolean | null;
   recoveryCanCancel: boolean | null;
+  recoverySuggestedActions: GoalWorkflowRecoverySuggestion[];
   nodes: Map<string, WorkflowActivityNodeState>;
 }
 
@@ -132,6 +180,7 @@ function createActivityGroup(
     recoveryCanResume: null,
     recoveryCanRetry: null,
     recoveryNextAction: "",
+    recoverySuggestedActions: [],
     recoveryState: "",
     retryableNodeCount: null,
     retryableNodeRunIds: [],
@@ -187,6 +236,12 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.recoveryCanRedispatchActive = canRedispatchActive ?? activity.recoveryCanRedispatchActive;
   activity.recoveryCanPause = payloadBoolean(event, "recovery_can_pause") ?? activity.recoveryCanPause;
   activity.recoveryCanCancel = payloadBoolean(event, "recovery_can_cancel") ?? activity.recoveryCanCancel;
+  const suggestedActions = payloadRecoverySuggestedActions(event);
+  if (suggestedActions) {
+    activity.recoverySuggestedActions = suggestedActions;
+  } else if (workflowEventClearsRecoverySuggestedActions(event)) {
+    activity.recoverySuggestedActions = [];
+  }
   const nodeRunId = payloadString(event, "node_run_id");
   const nodeKey = payloadString(event, "node_key") || nodeRunId;
   if (nodeKey) {
@@ -210,8 +265,11 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
   const inferredFailedNodeCount = nodes.filter((node) => isFailedNodeStatus(node.status)).length;
   const inferredActiveNodeCount = nodes.filter((node) => isActiveNodeStatus(node.status)).length;
   const inferredCompletedNodeCount = nodes.filter((node) => isTerminalNodeStatus(node.status)).length;
+  const recoverySuggestedActions = [...activity.recoverySuggestedActions];
+  const recoverySuggestion = preferredGoalWorkflowRecoverySuggestion(recoverySuggestedActions);
+  const suggestedRetryNodeRunId = retryNodeRunIdFromSuggestions(recoverySuggestedActions);
   const retryableNodeRunId = activity.retryableNodeRunIds[0] ?? (
-    activity.retryableNodeCount === 0 ? "" : latestWorkflowRetryableNodeRunId(nodeEntries)
+    activity.retryableNodeCount === 0 ? "" : suggestedRetryNodeRunId || latestWorkflowRetryableNodeRunId(nodeEntries)
   );
   const activeNodeCount = activity.activeNodeCount ?? Math.max(inferredActiveNodeCount, activity.activeNodeRunIds.length);
   const completedNodeCount = activity.completedNodeCount ?? inferredCompletedNodeCount;
@@ -239,6 +297,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     needsAttention: workflowActivityNeedsAttention({
       action: activity.action,
       failedNodeCount,
+      hasSuggestedRecoveryAction: Boolean(recoverySuggestion),
       recoveryCanRedispatchActive,
       recoveryCanResume,
       recoveryCanRetry,
@@ -257,6 +316,8 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     recoveryCanResume,
     recoveryCanRetry,
     recoveryNextAction: activity.recoveryNextAction,
+    recoverySuggestedActions,
+    recoverySuggestion,
     recoveryState: activity.recoveryState,
     retryableNodeCount,
     retryableNodeRunIds: [...activity.retryableNodeRunIds],
@@ -271,6 +332,9 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
 export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): GoalWorkflowRecoveryAction | null {
   if (!activity.runId) {
     return null;
+  }
+  if (activity.recoverySuggestion?.recoveryAction) {
+    return activity.recoverySuggestion.recoveryAction;
   }
   if (
     activity.retryableNodeRunId &&
@@ -304,8 +368,93 @@ export function goalWorkflowRecoveryActionKey(
   action: GoalWorkflowRecoveryAction,
   activity: GoalWorkflowActivity,
 ): string {
-  const targetId = action === "retry" ? activity.retryableNodeRunId : activity.runId;
+  const suggestion = recoverySuggestionForAction(activity, action);
+  const targetId = recoverySuggestionTargetId(suggestion, action) || (action === "retry" ? activity.retryableNodeRunId : activity.runId);
   return `${action}:${activity.runId || activity.id}:${targetId || "run"}`;
+}
+
+export function goalWorkflowRecoveryRequest(
+  action: GoalWorkflowRecoveryAction,
+  activity: GoalWorkflowActivity,
+): GoalWorkflowRecoveryRequest | null {
+  const suggestion = recoverySuggestionForAction(activity, action);
+  const args = suggestion?.args ?? {};
+  const runId = recordString(args, "run_id") || activity.runId;
+  if (!runId) {
+    return null;
+  }
+  if (action === "retry") {
+    const nodeRunId = suggestion?.nodeRunId || recordString(args, "node_run_id") || activity.retryableNodeRunId;
+    if (!nodeRunId) {
+      return null;
+    }
+    const input = recordValue(args, "input");
+    return {
+      action,
+      ...(recordIsPlain(input) ? { input } : {}),
+      nodeRunId,
+      reason: recordString(args, "reason") || "Retry requested from Goal workflow rail.",
+      runId,
+    };
+  }
+  if (action === "redispatch_active") {
+    return {
+      action,
+      reason: recordString(args, "reason") || "Stale active workflow node recovery requested from Goal workflow rail.",
+      redispatchActive: recordBoolean(args, "redispatch_active") ?? true,
+      runId,
+    };
+  }
+  const response = recordValue(args, "response");
+  return {
+    action,
+    checkpointKey: suggestion?.checkpointKey || recordString(args, "checkpoint_key") || undefined,
+    reason: recordString(args, "reason") || "Resume requested from Goal workflow rail.",
+    ...(response === undefined ? {} : { response }),
+    runId,
+  };
+}
+
+function recoverySuggestionForAction(
+  activity: GoalWorkflowActivity,
+  action: GoalWorkflowRecoveryAction,
+): GoalWorkflowRecoverySuggestion | null {
+  return activity.recoverySuggestedActions.find((item) => item.recoveryAction === action) ?? null;
+}
+
+function recoverySuggestionTargetId(
+  suggestion: GoalWorkflowRecoverySuggestion | null,
+  action: GoalWorkflowRecoveryAction,
+): string {
+  if (!suggestion) {
+    return "";
+  }
+  if (action === "retry") {
+    return suggestion.nodeRunId || recordString(suggestion.args, "node_run_id");
+  }
+  if (action === "redispatch_active") {
+    return suggestion.nodeRunIds[0] || suggestion.activeNodeRunIds[0] || recordString(suggestion.args, "node_run_id");
+  }
+  return suggestion.checkpointKey || recordString(suggestion.args, "checkpoint_key") || recordString(suggestion.args, "run_id");
+}
+
+function preferredGoalWorkflowRecoverySuggestion(
+  suggestions: GoalWorkflowRecoverySuggestion[],
+): GoalWorkflowRecoverySuggestion | null {
+  return suggestions
+    .filter((item) => item.recoveryAction)
+    .sort((left, right) => {
+      const priority = left.priority - right.priority;
+      if (priority !== 0) {
+        return priority;
+      }
+      return left.sourceAction.localeCompare(right.sourceAction);
+    })[0] ?? null;
+}
+
+function retryNodeRunIdFromSuggestions(suggestions: GoalWorkflowRecoverySuggestion[]): string {
+  const suggestion = suggestions.find((item) => item.recoveryAction === "retry");
+  return suggestion?.nodeRunId || recordString(suggestion?.args, "node_run_id");
 }
 
 function latestWorkflowRetryableNodeRunId(
@@ -356,6 +505,7 @@ function nodeStatusFromAction(action: string): WorkflowNodeRunStatus | "" {
 interface WorkflowActivityAttentionInput {
   action: string;
   failedNodeCount: number;
+  hasSuggestedRecoveryAction: boolean;
   recoveryCanRedispatchActive: boolean;
   recoveryCanResume: boolean;
   recoveryCanRetry: boolean;
@@ -370,6 +520,7 @@ function workflowActivityNeedsAttention(input: WorkflowActivityAttentionInput): 
   return input.retryableNodeCount > 0 ||
     input.failedNodeCount > 0 ||
     input.redispatchActiveNodeCount > 0 ||
+    input.hasSuggestedRecoveryAction ||
     input.recoveryCanRetry ||
     input.recoveryCanRedispatchActive ||
     input.recoveryCanResume ||
@@ -420,6 +571,107 @@ function payloadStringList(event: GoalEvent, key: string): string[] | null {
   return items.length > 0 ? items : null;
 }
 
+function payloadRecoverySuggestedActions(event: GoalEvent): GoalWorkflowRecoverySuggestion[] | null {
+  const payload = event.payload;
+  if (!payload || !Object.prototype.hasOwnProperty.call(payload, "recovery_suggested_actions")) {
+    return null;
+  }
+  const value = payload["recovery_suggested_actions"];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((item) => recoverySuggestionFromPayload(recordFromValue(item)))
+    .filter((item): item is GoalWorkflowRecoverySuggestion => Boolean(item))
+    .sort((left, right) => {
+      const priority = left.priority - right.priority;
+      if (priority !== 0) {
+        return priority;
+      }
+      return left.sourceAction.localeCompare(right.sourceAction);
+    });
+}
+
+function recoverySuggestionFromPayload(
+  item: Record<string, unknown> | null,
+): GoalWorkflowRecoverySuggestion | null {
+  if (!item) {
+    return null;
+  }
+  const sourceAction = recordString(item, "action");
+  const tool = recordString(item, "tool");
+  if (!sourceAction && !tool) {
+    return null;
+  }
+  return {
+    activeNodeRunIds: recordStringList(item, "active_node_run_ids"),
+    agentType: recordString(item, "agent_type"),
+    args: recordFromValue(recordValue(item, "args")) ?? {},
+    checkpoint: recordString(item, "checkpoint"),
+    checkpointKey: recordString(item, "checkpoint_key"),
+    kind: recordString(item, "kind"),
+    nodeContexts: recordNodeContexts(item, "node_contexts"),
+    nodeKey: recordString(item, "node_key"),
+    nodeRunId: recordString(item, "node_run_id"),
+    nodeRunIds: recordStringList(item, "node_run_ids"),
+    phase: recordString(item, "phase"),
+    priority: recordNumber(item, "priority") ?? 0,
+    reason: recordString(item, "reason"),
+    recoveryAction: recoveryActionFromSuggestion(sourceAction, tool),
+    sourceAction,
+    status: recordString(item, "status"),
+    tool,
+  };
+}
+
+function recoveryActionFromSuggestion(sourceAction: string, tool: string): GoalWorkflowRecoveryAction | null {
+  switch (sourceAction || tool) {
+    case "retry_workflow_node":
+      return "retry";
+    case "redispatch_active_nodes":
+      return "redispatch_active";
+    case "resume_human_checkpoint":
+    case "resume_workflow":
+      return "resume";
+    default:
+      return tool === "retry_workflow_node" ? "retry" : null;
+  }
+}
+
+function workflowEventClearsRecoverySuggestedActions(event: GoalEvent): boolean {
+  const payload = event.payload;
+  if (!payload || !workflowPayloadHasRecoverySnapshot(payload)) {
+    return false;
+  }
+  if (payloadBoolean(event, "recovery_can_retry") ||
+    payloadBoolean(event, "recovery_can_resume") ||
+    payloadBoolean(event, "recovery_can_redispatch_active") ||
+    (payloadNumber(event, "retryable_node_count") ?? 0) > 0 ||
+    (payloadNumber(event, "redispatch_active_node_count") ?? 0) > 0) {
+    return false;
+  }
+  const state = payloadString(event, "recovery_state");
+  const nextAction = payloadString(event, "recovery_next_action");
+  return state !== "retryable_node" &&
+    state !== "waiting_for_human" &&
+    state !== "resumable" &&
+    nextAction !== "retry_workflow_node" &&
+    nextAction !== "resume_workflow" &&
+    nextAction !== "redispatch_active_nodes";
+}
+
+function workflowPayloadHasRecoverySnapshot(payload: Record<string, unknown>): boolean {
+  return [
+    "recovery_state",
+    "recovery_next_action",
+    "recovery_can_retry",
+    "recovery_can_resume",
+    "recovery_can_redispatch_active",
+    "retryable_node_count",
+    "redispatch_active_node_count",
+  ].some((key) => Object.prototype.hasOwnProperty.call(payload, key));
+}
+
 function nextPayloadStringList(
   event: GoalEvent,
   key: string,
@@ -441,6 +693,65 @@ function payloadNumber(event: GoalEvent, key: string): number | null {
 function payloadBoolean(event: GoalEvent, key: string): boolean | null {
   const value = event.payload?.[key];
   return typeof value === "boolean" ? value : null;
+}
+
+function recordString(input: Record<string, unknown> | null | undefined, key: string): string {
+  const value = input?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function recordNumber(input: Record<string, unknown> | null | undefined, key: string): number | null {
+  const value = input?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function recordBoolean(input: Record<string, unknown> | null | undefined, key: string): boolean | null {
+  const value = input?.[key];
+  return typeof value === "boolean" ? value : null;
+}
+
+function recordStringList(input: Record<string, unknown> | null | undefined, key: string): string[] {
+  const value = input?.[key];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function recordNodeContexts(
+  input: Record<string, unknown> | null | undefined,
+  key: string,
+): GoalWorkflowRecoveryNodeContext[] {
+  const value = input?.[key];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((item) => recordFromValue(item))
+    .filter((item): item is Record<string, unknown> => Boolean(item))
+    .map((item) => ({
+      agentType: recordString(item, "agent_type"),
+      nodeKey: recordString(item, "node_key"),
+      nodeRunId: recordString(item, "node_run_id"),
+      phase: recordString(item, "phase"),
+      status: recordString(item, "status"),
+    }))
+    .filter((item) => item.nodeRunId || item.nodeKey || item.status || item.phase || item.agentType);
+}
+
+function recordValue(input: Record<string, unknown> | null | undefined, key: string): unknown {
+  return input?.[key];
+}
+
+function recordFromValue(value: unknown): Record<string, unknown> | null {
+  return recordIsPlain(value) ? value : null;
+}
+
+function recordIsPlain(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function eventTimestamp(event: GoalEvent): number {

@@ -30,6 +30,7 @@ import {
 } from "./goal-model";
 import {
   goalWorkflowRecoveryActionKey,
+  goalWorkflowRecoveryRequest,
   type GoalWorkflowActivity,
   type GoalWorkflowRecoveryAction,
 } from "./goal-workflow-activity-model";
@@ -88,26 +89,30 @@ export function useGoalController({
     if (disabled || !activity.runId) {
       return;
     }
-    if (action === "retry" && !activity.retryableNodeRunId) {
-      setWorkflowRecoveryError("Workflow 节点缺少 node_run_id，无法重试");
+    const recoveryRequest = goalWorkflowRecoveryRequest(action, activity);
+    if (!recoveryRequest) {
+      setWorkflowRecoveryError("Workflow 恢复建议缺少必要参数");
       return;
     }
     const pendingId = goalWorkflowRecoveryActionKey(action, activity);
     setWorkflowRecoveryPendingId(pendingId);
     setWorkflowRecoveryError(null);
     try {
-      if (action === "retry") {
-        await retryWorkflowNodeRunApi(activity.runId, activity.retryableNodeRunId, {
-          reason: "Retry requested from Goal workflow rail.",
+      if (recoveryRequest.action === "retry") {
+        await retryWorkflowNodeRunApi(recoveryRequest.runId, recoveryRequest.nodeRunId, {
+          input: recoveryRequest.input,
+          reason: recoveryRequest.reason,
         });
-      } else if (action === "redispatch_active") {
-        await resumeWorkflowRunApi(activity.runId, {
-          reason: "Stale active workflow node recovery requested from Goal workflow rail.",
-          redispatch_active: true,
+      } else if (recoveryRequest.action === "redispatch_active") {
+        await resumeWorkflowRunApi(recoveryRequest.runId, {
+          reason: recoveryRequest.reason,
+          redispatch_active: recoveryRequest.redispatchActive,
         });
       } else {
-        await resumeWorkflowRunApi(activity.runId, {
-          reason: "Resume requested from Goal workflow rail.",
+        await resumeWorkflowRunApi(recoveryRequest.runId, {
+          checkpoint_key: recoveryRequest.checkpointKey,
+          reason: recoveryRequest.reason,
+          response: recoveryRequest.response,
         });
       }
       await refresh();

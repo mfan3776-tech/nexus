@@ -84,7 +84,7 @@ export function GoalWorkflowEventRail({
                         event.stopPropagation();
                         onRecoveryAction?.(recoveryActionConfig.action, activity);
                       }}
-                      title={recoveryActionConfig.title}
+                      title={recoveryButtonTitle(recoveryActionConfig.title, activity)}
                       type="button"
                     >
                       {isPending ? (
@@ -152,16 +152,29 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
 
 function activityLabel(activity: GoalWorkflowActivity): string {
   if (activity.needsAttention) {
-    if (activity.recoveryCanRetry || activity.retryableNodeCount > 0 || activity.failedNodeCount > 0) {
+    if (
+      activity.recoverySuggestion?.recoveryAction === "retry" ||
+      activity.recoveryCanRetry ||
+      activity.retryableNodeCount > 0 ||
+      activity.failedNodeCount > 0
+    ) {
       return "Workflow 需要重试";
     }
-    if (activity.recoveryCanRedispatchActive || activity.redispatchActiveNodeCount > 0) {
+    if (
+      activity.recoverySuggestion?.recoveryAction === "redispatch_active" ||
+      activity.recoveryCanRedispatchActive ||
+      activity.redispatchActiveNodeCount > 0
+    ) {
       return "Workflow 可恢复";
     }
     if (activity.recoveryState === "waiting_for_human") {
       return "Workflow 等待确认";
     }
-    if (activity.recoveryCanResume || activity.recoveryState === "resumable") {
+    if (
+      activity.recoverySuggestion?.recoveryAction === "resume" ||
+      activity.recoveryCanResume ||
+      activity.recoveryState === "resumable"
+    ) {
       return "Workflow 可继续";
     }
     return "Workflow 需要处理";
@@ -170,16 +183,19 @@ function activityLabel(activity: GoalWorkflowActivity): string {
 }
 
 function activityContext(activity: GoalWorkflowActivity): string {
-  const recoveryLabel = recoveryActionLabel(activity.recoveryNextAction);
-  const routeLabel = activity.latestAgentType ? `agent ${activity.latestAgentType}` : "";
-  if (activity.latestPhase && routeLabel && recoveryLabel) {
-    return `${activity.latestPhase} · ${routeLabel} · ${recoveryLabel}`;
+  const suggestion = activity.recoverySuggestion;
+  const recoveryLabel = recoveryActionLabel(suggestion?.sourceAction || activity.recoveryNextAction);
+  const phase = suggestion?.phase || activity.latestPhase;
+  const agentType = suggestion?.agentType || activity.latestAgentType;
+  const routeLabel = agentType ? `agent ${agentType}` : "";
+  if (phase && routeLabel && recoveryLabel) {
+    return `${phase} · ${routeLabel} · ${recoveryLabel}`;
   }
-  if (activity.latestPhase && routeLabel) {
-    return `${activity.latestPhase} · ${routeLabel}`;
+  if (phase && routeLabel) {
+    return `${phase} · ${routeLabel}`;
   }
-  if (activity.latestPhase && recoveryLabel) {
-    return `${activity.latestPhase} · ${recoveryLabel}`;
+  if (phase && recoveryLabel) {
+    return `${phase} · ${recoveryLabel}`;
   }
   if (routeLabel && recoveryLabel) {
     return `${routeLabel} · ${recoveryLabel}`;
@@ -190,8 +206,8 @@ function activityContext(activity: GoalWorkflowActivity): string {
   if (recoveryLabel) {
     return recoveryLabel;
   }
-  if (activity.latestPhase) {
-    return `phase ${activity.latestPhase}`;
+  if (phase) {
+    return `phase ${phase}`;
   }
   if (activity.latestNodeKey) {
     return activity.latestAttempt && activity.latestAttempt > 1
@@ -218,16 +234,25 @@ function activityToneClass(activity: GoalWorkflowActivity): string {
 }
 
 function activityTitle(activity: GoalWorkflowActivity): string {
+  const suggestion = activity.recoverySuggestion;
   const parts = [
     activity.runId ? `Workflow run ${activity.runId}` : "",
-    activity.latestPhase ? `phase ${activity.latestPhase}` : "",
-    activity.latestAgentType ? `agent ${activity.latestAgentType}` : "",
+    (suggestion?.phase || activity.latestPhase) ? `phase ${suggestion?.phase || activity.latestPhase}` : "",
+    (suggestion?.agentType || activity.latestAgentType) ? `agent ${suggestion?.agentType || activity.latestAgentType}` : "",
     activity.latestNodeKey ? `node ${activity.latestNodeKey}` : "",
     activity.recoveryState ? `recovery ${activity.recoveryState}` : "",
     activity.recoveryNextAction ? `next ${activity.recoveryNextAction}` : "",
+    suggestion?.sourceAction ? `suggested ${suggestion.sourceAction}` : "",
+    suggestion?.reason ? suggestion.reason : "",
     activity.redispatchActiveNodeCount > 0 ? `recoverable active nodes ${activity.redispatchActiveNodeCount}` : "",
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : "Workflow";
+}
+
+function recoveryButtonTitle(baseTitle: string, activity: GoalWorkflowActivity): string {
+  return activity.recoverySuggestion?.reason
+    ? `${baseTitle} · ${activity.recoverySuggestion.reason}`
+    : baseTitle;
 }
 
 function recoveryActionLabel(action: string): string {
@@ -236,8 +261,16 @@ function recoveryActionLabel(action: string): string {
       return "重试节点";
     case "resume_workflow":
       return "继续 workflow";
+    case "resume_human_checkpoint":
+      return "继续确认点";
+    case "redispatch_active_nodes":
+      return "恢复节点";
     case "wait_for_active_nodes":
       return "等待节点";
+    case "pause_workflow":
+      return "可暂停";
+    case "cancel_workflow":
+      return "可取消";
     case "none":
       return "";
     default:
