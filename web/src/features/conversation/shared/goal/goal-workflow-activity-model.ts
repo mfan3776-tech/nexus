@@ -16,6 +16,7 @@ export interface GoalWorkflowActivity {
   commandName: string;
   latestPhase: string;
   latestNodeKey: string;
+  latestNodeRunId: string;
   latestAttempt: number | null;
   nodeCount: number;
   activeNodeCount: number;
@@ -23,6 +24,7 @@ export interface GoalWorkflowActivity {
   failedNodeCount: number;
   redispatchActiveNodeCount: number;
   retryableNodeCount: number;
+  retryableNodeRunId: string;
   recoveryState: string;
   recoveryNextAction: string;
   recoveryCanResume: boolean;
@@ -35,12 +37,15 @@ export interface GoalWorkflowActivity {
   updatedAt: string;
 }
 
+export type GoalWorkflowRecoveryAction = "redispatch_active" | "resume" | "retry";
+
 interface MutableWorkflowActivity {
   action: string;
   commandName: string;
   events: GoalEvent[];
   latestAttempt: number | null;
   latestNodeKey: string;
+  latestNodeRunId: string;
   latestPhase: string;
   runId: string;
   status: WorkflowRunStatus | "";
@@ -65,6 +70,7 @@ interface MutableWorkflowActivity {
 interface WorkflowActivityNodeState {
   action: string;
   attempt: number | null;
+  nodeRunId: string;
   status: WorkflowNodeRunStatus | "";
   updatedAt: string;
 }
@@ -101,6 +107,7 @@ function createActivityGroup(
     events: [],
     latestAttempt: null,
     latestNodeKey: "",
+    latestNodeRunId: "",
     latestPhase: "",
     activeNodeCount: null,
     completedNodeCount: null,
@@ -146,14 +153,17 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.recoveryCanRedispatchActive = canRedispatchActive ?? activity.recoveryCanRedispatchActive;
   activity.recoveryCanPause = payloadBoolean(event, "recovery_can_pause") ?? activity.recoveryCanPause;
   activity.recoveryCanCancel = payloadBoolean(event, "recovery_can_cancel") ?? activity.recoveryCanCancel;
-  const nodeKey = payloadString(event, "node_key") || payloadString(event, "node_run_id");
+  const nodeRunId = payloadString(event, "node_run_id");
+  const nodeKey = payloadString(event, "node_key") || nodeRunId;
   if (nodeKey) {
     activity.latestNodeKey = nodeKey;
+    activity.latestNodeRunId = nodeRunId || activity.latestNodeRunId;
     const attempt = payloadNumber(event, "attempt");
     activity.latestAttempt = attempt ?? activity.latestAttempt;
     activity.nodes.set(nodeKey, {
       action: activity.action,
       attempt,
+      nodeRunId,
       status: payloadWorkflowNodeStatus(event) || nodeStatusFromAction(activity.action),
       updatedAt: event.created_at,
     });
@@ -161,10 +171,12 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
 }
 
 function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkflowActivity {
-  const nodes = [...activity.nodes.values()];
+  const nodeEntries = [...activity.nodes.entries()];
+  const nodes = nodeEntries.map(([, node]) => node);
   const inferredFailedNodeCount = nodes.filter((node) => isFailedNodeStatus(node.status)).length;
   const inferredActiveNodeCount = nodes.filter((node) => isActiveNodeStatus(node.status)).length;
   const inferredCompletedNodeCount = nodes.filter((node) => isTerminalNodeStatus(node.status)).length;
+  const retryableNodeRunId = latestWorkflowRetryableNodeRunId(nodeEntries);
   const activeNodeCount = activity.activeNodeCount ?? inferredActiveNodeCount;
   const completedNodeCount = activity.completedNodeCount ?? inferredCompletedNodeCount;
   const failedNodeCount = activity.failedNodeCount ?? inferredFailedNodeCount;
@@ -184,6 +196,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     id: activity.runId || activity.workflowId || activity.events[activity.events.length - 1]?.id || "workflow",
     latestAttempt: activity.latestAttempt,
     latestNodeKey: activity.latestNodeKey,
+    latestNodeRunId: activity.latestNodeRunId,
     latestPhase: activity.latestPhase,
     needsAttention: workflowActivityNeedsAttention({
       action: activity.action,
@@ -207,11 +220,64 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     recoveryNextAction: activity.recoveryNextAction,
     recoveryState: activity.recoveryState,
     retryableNodeCount,
+    retryableNodeRunId,
     runId: activity.runId,
     status: activity.status,
     updatedAt: activity.updatedAt,
     workflowId: activity.workflowId,
   };
+}
+
+export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): GoalWorkflowRecoveryAction | null {
+  if (!activity.runId) {
+    return null;
+  }
+  if (
+    activity.retryableNodeRunId &&
+    (
+      activity.recoveryCanRetry ||
+      activity.retryableNodeCount > 0 ||
+      activity.recoveryNextAction === "retry_workflow_node"
+    )
+  ) {
+    return "retry";
+  }
+  if (
+    activity.recoveryCanRedispatchActive ||
+    activity.redispatchActiveNodeCount > 0 ||
+    activity.recoveryNextAction === "redispatch_active_nodes"
+  ) {
+    return "redispatch_active";
+  }
+  if (
+    activity.recoveryCanResume ||
+    activity.recoveryState === "resumable" ||
+    activity.recoveryState === "waiting_for_human" ||
+    activity.recoveryNextAction === "resume_workflow"
+  ) {
+    return "resume";
+  }
+  return null;
+}
+
+export function goalWorkflowRecoveryActionKey(
+  action: GoalWorkflowRecoveryAction,
+  activity: GoalWorkflowActivity,
+): string {
+  const targetId = action === "retry" ? activity.retryableNodeRunId : activity.runId;
+  return `${action}:${activity.runId || activity.id}:${targetId || "run"}`;
+}
+
+function latestWorkflowRetryableNodeRunId(
+  nodeEntries: Array<[string, WorkflowActivityNodeState]>,
+): string {
+  const retryableNode = nodeEntries
+    .filter(([, node]) => isFailedNodeStatus(node.status) && node.nodeRunId)
+    .sort((left, right) => {
+      const time = Date.parse(right[1].updatedAt) - Date.parse(left[1].updatedAt);
+      return time !== 0 ? time : left[0].localeCompare(right[0]);
+    })[0];
+  return retryableNode?.[1].nodeRunId ?? "";
 }
 
 function payloadWorkflowRunStatus(event: GoalEvent): WorkflowRunStatus | "" {

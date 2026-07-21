@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listGoalEventsApi } from "@/lib/api/conversation/goal-api";
+import { WORKFLOW_MUTATED_EVENT } from "@/lib/api/conversation/workflow-api";
 import {
   projectGoalWorkflowActivities,
   type GoalWorkflowActivity,
@@ -44,6 +45,19 @@ export function useGoalWorkflowEvents(
   useEffect(() => {
     void refresh();
   }, [activityKey, goal?.updated_at, goal?.version, refresh]);
+
+  useEffect(() => {
+    if (!goal || typeof window === "undefined") {
+      return undefined;
+    }
+    const handleWorkflowMutation = () => {
+      void refresh();
+    };
+    window.addEventListener(WORKFLOW_MUTATED_EVENT, handleWorkflowMutation);
+    return () => {
+      window.removeEventListener(WORKFLOW_MUTATED_EVENT, handleWorkflowMutation);
+    };
+  }, [goal, refresh]);
 
   return snapshot.goalId === goal?.id ? snapshot.events : [];
 }

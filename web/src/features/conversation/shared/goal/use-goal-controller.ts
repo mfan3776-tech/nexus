@@ -13,6 +13,11 @@ import {
   resumeGoalApi,
   updateGoalApi,
 } from "@/lib/api/conversation/goal-api";
+import {
+  resumeWorkflowRunApi,
+  retryWorkflowNodeRunApi,
+} from "@/lib/api/conversation/workflow-api";
+import { getErrorMessage } from "@/lib/error-message";
 import type { Goal } from "@/types/conversation/goal";
 
 import {
@@ -23,6 +28,11 @@ import {
   type GoalDialog,
   type GoalDraft,
 } from "./goal-model";
+import {
+  goalWorkflowRecoveryActionKey,
+  type GoalWorkflowActivity,
+  type GoalWorkflowRecoveryAction,
+} from "./goal-workflow-activity-model";
 import { useGoalResource } from "./use-goal-resource";
 import { useGoalWorkflowEvents } from "./use-goal-workflow-events";
 
@@ -48,6 +58,8 @@ export function useGoalController({
 }: GoalControllerOptions) {
   const [draft, setDraft] = useState<GoalDraft | null>(null);
   const [dialog, setDialog] = useState<GoalDialog>(EMPTY_GOAL_DIALOG);
+  const [workflowRecoveryError, setWorkflowRecoveryError] = useState<string | null>(null);
+  const [workflowRecoveryPendingId, setWorkflowRecoveryPendingId] = useState<string | null>(null);
 
   const resource = useGoalResource({
     sessionKey,
@@ -68,6 +80,44 @@ export function useGoalController({
     phase,
   });
   const workflowEvents = useGoalWorkflowEvents(goal, activityKey);
+
+  const recoverWorkflow = useCallback(async (
+    action: GoalWorkflowRecoveryAction,
+    activity: GoalWorkflowActivity,
+  ) => {
+    if (disabled || !activity.runId) {
+      return;
+    }
+    if (action === "retry" && !activity.retryableNodeRunId) {
+      setWorkflowRecoveryError("Workflow 节点缺少 node_run_id，无法重试");
+      return;
+    }
+    const pendingId = goalWorkflowRecoveryActionKey(action, activity);
+    setWorkflowRecoveryPendingId(pendingId);
+    setWorkflowRecoveryError(null);
+    try {
+      if (action === "retry") {
+        await retryWorkflowNodeRunApi(activity.runId, activity.retryableNodeRunId, {
+          reason: "Retry requested from Goal workflow rail.",
+        });
+      } else if (action === "redispatch_active") {
+        await resumeWorkflowRunApi(activity.runId, {
+          reason: "Stale active workflow node recovery requested from Goal workflow rail.",
+          redispatch_active: true,
+        });
+      } else {
+        await resumeWorkflowRunApi(activity.runId, {
+          reason: "Resume requested from Goal workflow rail.",
+        });
+      }
+      await refresh();
+    } catch (error) {
+      setWorkflowRecoveryError(getErrorMessage(error, "Workflow 恢复失败"));
+      await refresh();
+    } finally {
+      setWorkflowRecoveryPendingId((current) => current === pendingId ? null : current);
+    }
+  }, [disabled, refresh]);
 
   const clearGoal = useCallback(async () => {
     if (!goal || disabled) {
@@ -137,6 +187,9 @@ export function useGoalController({
           void runCommand("resuming", resumeGoalApi, "Goal 操作失败");
         }
       },
+      recoverWorkflow: (action: GoalWorkflowRecoveryAction, activity: GoalWorkflowActivity) => {
+        void recoverWorkflow(action, activity);
+      },
       setBudget: (budget: string) => setDraft((current) => (
         updateGoalDraft(current, { budget })
       )),
@@ -150,11 +203,12 @@ export function useGoalController({
     canResume: projection.canResume,
     dialog: projection.dialog,
     draft: projection.draft,
-    error,
+    error: workflowRecoveryError ?? error,
     goal,
     isAvailable: available,
-    isLoading,
-    loadingLabel: projection.loadingLabel,
+    isLoading: isLoading || workflowRecoveryPendingId !== null,
+    loadingLabel: projection.loadingLabel ?? (workflowRecoveryPendingId ? "正在恢复 Workflow" : null),
+    workflowRecoveryPendingId,
     workflowEvents,
   };
 }

@@ -260,7 +260,11 @@ test("Room Workflow state rows keep durable checkpoint resume state", async () =
 });
 
 test("Goal Workflow rail groups events by run and keeps recovery signals", async () => {
-  const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
+  const {
+    goalWorkflowRecoveryAction,
+    goalWorkflowRecoveryActionKey,
+    projectGoalWorkflowActivities,
+  } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
   );
 
@@ -294,22 +298,23 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
       workflow_id: "wf-a",
       run_id: "run-a",
       node_key: "verify",
+      node_run_id: "node-run-verify",
       node_status: "failed",
       attempt: 2,
       latest_phase: "Verification",
       node_count: 4,
       active_node_count: 1,
-	      completed_node_count: 3,
-	      failed_node_count: 1,
-	      retryable_node_count: 1,
-	      recovery_state: "retryable_node",
-	      recovery_next_action: "retry_workflow_node",
-	      recovery_can_resume: false,
-	      recovery_can_retry: true,
-	      recovery_can_redispatch_active: false,
-	      recovery_can_pause: true,
-	      recovery_can_cancel: true,
-	    }),
+      completed_node_count: 3,
+      failed_node_count: 1,
+      retryable_node_count: 1,
+      recovery_state: "retryable_node",
+      recovery_next_action: "retry_workflow_node",
+      recovery_can_resume: false,
+      recovery_can_retry: true,
+      recovery_can_redispatch_active: false,
+      recovery_can_pause: true,
+      recovery_can_cancel: true,
+    }),
     event("e4", "2026-07-04T12:03:00Z", {
       action: "script_completed",
       workflow_id: "wf-b",
@@ -327,23 +332,82 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[1].activeNodeCount, 1);
   assert.equal(activities[1].completedNodeCount, 3);
   assert.equal(activities[1].failedNodeCount, 1);
-	  assert.equal(activities[1].retryableNodeCount, 1);
-	  assert.equal(activities[1].recoveryState, "retryable_node");
-	  assert.equal(activities[1].recoveryNextAction, "retry_workflow_node");
-	  assert.equal(activities[1].recoveryCanResume, false);
-	  assert.equal(activities[1].recoveryCanRetry, true);
-	  assert.equal(activities[1].recoveryCanRedispatchActive, false);
-	  assert.equal(activities[1].recoveryCanPause, true);
-	  assert.equal(activities[1].recoveryCanCancel, true);
-	  assert.equal(activities[1].needsAttention, true);
+  assert.equal(activities[1].retryableNodeCount, 1);
+  assert.equal(activities[1].recoveryState, "retryable_node");
+  assert.equal(activities[1].recoveryNextAction, "retry_workflow_node");
+  assert.equal(activities[1].recoveryCanResume, false);
+  assert.equal(activities[1].recoveryCanRetry, true);
+  assert.equal(activities[1].recoveryCanRedispatchActive, false);
+  assert.equal(activities[1].recoveryCanPause, true);
+  assert.equal(activities[1].recoveryCanCancel, true);
+  assert.equal(activities[1].needsAttention, true);
   assert.equal(activities[1].latestNodeKey, "verify");
+  assert.equal(activities[1].latestNodeRunId, "node-run-verify");
+  assert.equal(activities[1].retryableNodeRunId, "node-run-verify");
   assert.equal(activities[1].latestAttempt, 2);
   assert.equal(activities[1].latestPhase, "Verification");
   assert.equal(activities[1].commandName, "modernize-harden");
+  assert.equal(goalWorkflowRecoveryAction(activities[1]), "retry");
+  assert.equal(goalWorkflowRecoveryActionKey("retry", activities[1]), "retry:run-a:node-run-verify");
+});
+
+test("Goal Workflow rail keeps retry target after later parallel node updates", async () => {
+  const {
+    goalWorkflowRecoveryAction,
+    goalWorkflowRecoveryActionKey,
+    projectGoalWorkflowActivities,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+
+  const event = (id, createdAt, payload) => ({
+    id,
+    goal_id: "goal-1",
+    session_key: "room:group:1",
+    event_type: "workflow_changed",
+    source: "system",
+    payload,
+    created_at: createdAt,
+  });
+
+  const [activity] = projectGoalWorkflowActivities([
+    event("failed", "2026-07-04T12:00:00Z", {
+      action: "node_task_failed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      node_key: "verify",
+      node_run_id: "node-run-verify",
+      node_status: "failed",
+      recovery_state: "retryable_node",
+      recovery_next_action: "retry_workflow_node",
+      recovery_can_retry: true,
+      retryable_node_count: 1,
+    }),
+    event("parallel-success", "2026-07-04T12:01:00Z", {
+      action: "node_task_succeeded",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      node_key: "publish",
+      node_run_id: "node-run-publish",
+      node_status: "succeeded",
+      recovery_state: "retryable_node",
+      recovery_next_action: "retry_workflow_node",
+      recovery_can_retry: true,
+      retryable_node_count: 1,
+    }),
+  ]);
+
+  assert.equal(activity.latestNodeRunId, "node-run-publish");
+  assert.equal(activity.retryableNodeRunId, "node-run-verify");
+  assert.equal(goalWorkflowRecoveryAction(activity), "retry");
+  assert.equal(goalWorkflowRecoveryActionKey("retry", activity), "retry:run-a:node-run-verify");
 });
 
 test("Goal Workflow rail tracks child workflow and human checkpoint attention", async () => {
-  const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
+  const {
+    goalWorkflowRecoveryAction,
+    projectGoalWorkflowActivities,
+  } = await server.ssrLoadModule(
     "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
   );
 
@@ -383,6 +447,9 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       command_name: "release-review",
       status: "paused",
       latest_phase: "Approval",
+      recovery_state: "waiting_for_human",
+      recovery_next_action: "resume_workflow",
+      recovery_can_resume: true,
     }),
     event("tool-started", "2026-07-04T12:03:00Z", {
       action: "workflow_tool_call_started",
@@ -414,22 +481,23 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       active_node_count: 1,
       completed_node_count: 1,
       failed_node_count: 0,
-	      retryable_node_count: 0,
-	      redispatch_active_node_count: 1,
-	      recovery_state: "waiting_for_node",
-	      recovery_next_action: "wait_for_active_nodes",
-	      recovery_can_resume: false,
-	      recovery_can_retry: false,
-	      recovery_can_redispatch_active: true,
-	      recovery_can_pause: true,
-	      recovery_can_cancel: true,
-	    }),
+      retryable_node_count: 0,
+      redispatch_active_node_count: 1,
+      recovery_state: "waiting_for_node",
+      recovery_next_action: "wait_for_active_nodes",
+      recovery_can_resume: false,
+      recovery_can_retry: false,
+      recovery_can_redispatch_active: true,
+      recovery_can_pause: true,
+      recovery_can_cancel: true,
+    }),
   ], 5);
 
   const review = activities.find((activity) => activity.runId === "run-review");
   assert.ok(review, "human checkpoint run should stay visible");
   assert.equal(review.needsAttention, true);
   assert.equal(review.latestPhase, "Approval");
+  assert.equal(goalWorkflowRecoveryAction(review), "resume");
 
   const parent = activities.find((activity) => activity.runId === "run-parent");
   assert.ok(parent, "parent workflow run should stay visible");
@@ -450,13 +518,14 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
 
   const recovery = activities.find((activity) => activity.runId === "run-recovery");
   assert.ok(recovery, "active redispatch recovery should stay visible");
-	  assert.equal(recovery.needsAttention, true);
-	  assert.equal(recovery.redispatchActiveNodeCount, 1);
-	  assert.equal(recovery.retryableNodeCount, 0);
-	  assert.equal(recovery.recoveryState, "waiting_for_node");
-	  assert.equal(recovery.recoveryNextAction, "wait_for_active_nodes");
-	  assert.equal(recovery.recoveryCanRedispatchActive, true);
-	});
+  assert.equal(recovery.needsAttention, true);
+  assert.equal(recovery.redispatchActiveNodeCount, 1);
+  assert.equal(recovery.retryableNodeCount, 0);
+  assert.equal(recovery.recoveryState, "waiting_for_node");
+  assert.equal(recovery.recoveryNextAction, "wait_for_active_nodes");
+  assert.equal(recovery.recoveryCanRedispatchActive, true);
+  assert.equal(goalWorkflowRecoveryAction(recovery), "redispatch_active");
+});
 
 test("Room Workflow event details expose child workflow and tool calls", async () => {
   const { workflowEventDetails } = await server.ssrLoadModule(

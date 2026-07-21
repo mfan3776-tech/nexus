@@ -108,7 +108,13 @@ function GoalPanelContent({
         onRefresh={actions.refresh}
         onResume={actions.resume}
       />
-      <GoalWorkflowEventRail compact={compact} events={controller.workflowEvents} />
+      <GoalWorkflowEventRail
+        compact={compact}
+        disabled={disabled || controller.isLoading}
+        events={controller.workflowEvents}
+        pendingRecoveryId={controller.workflowRecoveryPendingId}
+        onRecoveryAction={actions.recoverWorkflow}
+      />
       {draft ? (
         <GoalDraftForm
           budget={draft.budget}

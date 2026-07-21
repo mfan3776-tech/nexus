@@ -4,20 +4,38 @@
  * POS: Pure Goal view for Workflow progress visibility.
  */
 
+import {
+  LoaderCircle,
+  Play,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
+
 import { formatRelativeTime } from "@/lib/format/relative-time";
 
 import {
   GOAL_PANEL_COMPACT_CLASS_NAME,
   GOAL_PANEL_STRIP_CLASS_NAME,
 } from "./goal-model";
-import type { GoalWorkflowActivity } from "./goal-workflow-activity-model";
+import {
+  goalWorkflowRecoveryAction,
+  goalWorkflowRecoveryActionKey,
+  type GoalWorkflowActivity,
+  type GoalWorkflowRecoveryAction,
+} from "./goal-workflow-activity-model";
 
 export function GoalWorkflowEventRail({
   compact,
+  disabled = false,
   events,
+  pendingRecoveryId = null,
+  onRecoveryAction,
 }: {
   compact: boolean;
+  disabled?: boolean;
   events: GoalWorkflowActivity[];
+  pendingRecoveryId?: string | null;
+  onRecoveryAction?: (action: GoalWorkflowRecoveryAction, activity: GoalWorkflowActivity) => void;
 }) {
   if (events.length === 0) {
     return null;
@@ -28,6 +46,13 @@ export function GoalWorkflowEventRail({
         <div className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
           {events.map((activity) => {
             const timestamp = Date.parse(activity.updatedAt);
+            const recoveryAction = goalWorkflowRecoveryAction(activity);
+            const recoveryActionConfig = recoveryAction ? RECOVERY_ACTIONS[recoveryAction] : null;
+            const recoveryActionId = recoveryAction
+              ? goalWorkflowRecoveryActionKey(recoveryAction, activity)
+              : "";
+            const isPending = pendingRecoveryId === recoveryActionId;
+            const RecoveryIcon = recoveryActionConfig?.Icon;
             return (
               <div
                 className={`flex min-w-[178px] max-w-[248px] shrink-0 flex-col rounded-[7px] border px-2 py-1 ${activityToneClass(activity)}`}
@@ -50,6 +75,27 @@ export function GoalWorkflowEventRail({
                     {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
                   </span>
                 </div>
+                {recoveryActionConfig ? (
+                  <div className="mt-1 flex min-w-0 items-center justify-end">
+                    <button
+                      className="inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={disabled || isPending}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRecoveryAction?.(recoveryActionConfig.action, activity);
+                      }}
+                      title={recoveryActionConfig.title}
+                      type="button"
+                    >
+                      {isPending ? (
+                        <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+                      ) : RecoveryIcon ? (
+                        <RecoveryIcon className="h-3 w-3 shrink-0" />
+                      ) : null}
+                      <span className="truncate">{recoveryActionConfig.label}</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -58,6 +104,32 @@ export function GoalWorkflowEventRail({
     </div>
   );
 }
+
+const RECOVERY_ACTIONS: Record<GoalWorkflowRecoveryAction, {
+  Icon: typeof RotateCcw;
+  action: GoalWorkflowRecoveryAction;
+  label: string;
+  title: string;
+}> = {
+  redispatch_active: {
+    Icon: RefreshCw,
+    action: "redispatch_active",
+    label: "恢复节点",
+    title: "重新派发断线的 active Workflow 节点",
+  },
+  resume: {
+    Icon: Play,
+    action: "resume",
+    label: "继续",
+    title: "继续当前 Workflow run",
+  },
+  retry: {
+    Icon: RotateCcw,
+    action: "retry",
+    label: "重试节点",
+    title: "重试最近失败的 Workflow 节点",
+  },
+};
 
 const EVENT_LABELS: Readonly<Record<string, string>> = {
   node_dispatch_started: "节点已派发",
