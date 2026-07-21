@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added structured Workflow script metadata persistence so node run input and model-visible run details retain JSON object/array metadata while Room runtime dispatch keeps a string-compatible metadata view.
 - Added Workflow run pause and cancel controls so long-running Room workflows can stop automatic continuation, resume manually, or terminate active node attempts.
 - Added Goal workflow rail recovery controls that call the shared Workflow resume, retry, and explicit active-node redispatch APIs directly from Goal context.
+- Added Workflow recovery target node IDs to `workflow_changed` websocket and Goal events so UI and Goal continuations can call retry or redispatch actions from the shared recovery projection.
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 - Added first-class JS `agent()` target and subagent task options so workflow scripts can pass `targetAgentId`, `targetAgentIds`, `targetAgentName`, task metadata, and artifact hints without manually shaping metadata.
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.

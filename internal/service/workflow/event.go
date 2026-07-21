@@ -101,6 +101,9 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 		event.RecoveryCanRedispatchActive = projected.Recovery.CanRedispatchActive
 		event.RecoveryCanPause = projected.Recovery.CanPause
 		event.RecoveryCanCancel = projected.Recovery.CanCancel
+		event.ActiveNodeRunIDs = append([]string(nil), projected.Recovery.ActiveNodeRunIDs...)
+		event.RedispatchActiveNodeRunIDs = append([]string(nil), projected.Recovery.RedispatchActiveNodeRunIDs...)
+		event.RetryableNodeRunIDs = append([]string(nil), projected.Recovery.RetryableNodeRunIDs...)
 		event.RedispatchActiveNodeCount = len(projected.Recovery.RedispatchActiveNodeRunIDs)
 	}
 }

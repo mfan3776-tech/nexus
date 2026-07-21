@@ -218,7 +218,10 @@ func workflowContinuationToolHints(payload map[string]any) string {
 func workflowContinuationNextToolHint(payload map[string]any, runID string) string {
 	switch {
 	case workflowContinuationRetryable(payload):
-		nodeRunID := workflowContinuationString(payload, "node_run_id")
+		nodeRunID := workflowContinuationFirstString(payload, "retryable_node_run_ids")
+		if nodeRunID == "" {
+			nodeRunID = workflowContinuationString(payload, "node_run_id")
+		}
 		if nodeRunID == "" {
 			return ""
 		}
@@ -283,6 +286,42 @@ func workflowContinuationString(payload map[string]any, key string) string {
 	}
 	value, _ := payload[key].(string)
 	return strings.TrimSpace(value)
+}
+
+func workflowContinuationFirstString(payload map[string]any, key string) string {
+	values := workflowContinuationStringList(payload, key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func workflowContinuationStringList(payload map[string]any, key string) []string {
+	if payload == nil {
+		return nil
+	}
+	switch values := payload[key].(type) {
+	case []string:
+		items := make([]string, 0, len(values))
+		for _, value := range values {
+			if item := strings.TrimSpace(value); item != "" {
+				items = append(items, item)
+			}
+		}
+		return items
+	case []any:
+		items := make([]string, 0, len(values))
+		for _, value := range values {
+			if item, ok := value.(string); ok {
+				if item = strings.TrimSpace(item); item != "" {
+					items = append(items, item)
+				}
+			}
+		}
+		return items
+	default:
+		return nil
+	}
 }
 
 func workflowContinuationBool(payload map[string]any, key string) bool {

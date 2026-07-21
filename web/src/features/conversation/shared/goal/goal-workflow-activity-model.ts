@@ -13,6 +13,7 @@ export interface GoalWorkflowActivity {
   runId: string;
   action: string;
   status: WorkflowRunStatus | "";
+  activeNodeRunIds: string[];
   commandName: string;
   latestPhase: string;
   latestNodeKey: string;
@@ -23,7 +24,9 @@ export interface GoalWorkflowActivity {
   completedNodeCount: number;
   failedNodeCount: number;
   redispatchActiveNodeCount: number;
+  redispatchActiveNodeRunIds: string[];
   retryableNodeCount: number;
+  retryableNodeRunIds: string[];
   retryableNodeRunId: string;
   recoveryState: string;
   recoveryNextAction: string;
@@ -51,12 +54,15 @@ interface MutableWorkflowActivity {
   status: WorkflowRunStatus | "";
   updatedAt: string;
   workflowId: string;
+  activeNodeRunIds: string[];
   nodeCount: number | null;
   activeNodeCount: number | null;
   completedNodeCount: number | null;
   failedNodeCount: number | null;
   redispatchActiveNodeCount: number | null;
+  redispatchActiveNodeRunIds: string[];
   retryableNodeCount: number | null;
+  retryableNodeRunIds: string[];
   recoveryState: string;
   recoveryNextAction: string;
   recoveryCanResume: boolean | null;
@@ -109,12 +115,14 @@ function createActivityGroup(
     latestNodeKey: "",
     latestNodeRunId: "",
     latestPhase: "",
+    activeNodeRunIds: [],
     activeNodeCount: null,
     completedNodeCount: null,
     failedNodeCount: null,
     nodeCount: null,
     nodes: new Map(),
     redispatchActiveNodeCount: null,
+    redispatchActiveNodeRunIds: [],
     recoveryCanCancel: null,
     recoveryCanPause: null,
     recoveryCanRedispatchActive: null,
@@ -123,6 +131,7 @@ function createActivityGroup(
     recoveryNextAction: "",
     recoveryState: "",
     retryableNodeCount: null,
+    retryableNodeRunIds: [],
     runId,
     status: "",
     updatedAt: event.created_at,
@@ -140,11 +149,32 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.latestPhase = payloadString(event, "latest_phase") || activity.latestPhase;
   activity.status = payloadWorkflowRunStatus(event) || activity.status;
   activity.nodeCount = payloadNumber(event, "node_count") ?? activity.nodeCount;
-  activity.activeNodeCount = payloadNumber(event, "active_node_count") ?? activity.activeNodeCount;
+  const activeNodeCount = payloadNumber(event, "active_node_count");
+  activity.activeNodeCount = activeNodeCount ?? activity.activeNodeCount;
   activity.completedNodeCount = payloadNumber(event, "completed_node_count") ?? activity.completedNodeCount;
   activity.failedNodeCount = payloadNumber(event, "failed_node_count") ?? activity.failedNodeCount;
-  activity.redispatchActiveNodeCount = payloadNumber(event, "redispatch_active_node_count") ?? activity.redispatchActiveNodeCount;
-  activity.retryableNodeCount = payloadNumber(event, "retryable_node_count") ?? activity.retryableNodeCount;
+  const redispatchActiveNodeCount = payloadNumber(event, "redispatch_active_node_count");
+  activity.redispatchActiveNodeCount = redispatchActiveNodeCount ?? activity.redispatchActiveNodeCount;
+  const retryableNodeCount = payloadNumber(event, "retryable_node_count");
+  activity.retryableNodeCount = retryableNodeCount ?? activity.retryableNodeCount;
+  activity.activeNodeRunIds = nextPayloadStringList(
+    event,
+    "active_node_run_ids",
+    activity.activeNodeRunIds,
+    activeNodeCount,
+  );
+  activity.redispatchActiveNodeRunIds = nextPayloadStringList(
+    event,
+    "redispatch_active_node_run_ids",
+    activity.redispatchActiveNodeRunIds,
+    redispatchActiveNodeCount,
+  );
+  activity.retryableNodeRunIds = nextPayloadStringList(
+    event,
+    "retryable_node_run_ids",
+    activity.retryableNodeRunIds,
+    retryableNodeCount,
+  );
   activity.recoveryState = payloadString(event, "recovery_state") || activity.recoveryState;
   activity.recoveryNextAction = payloadString(event, "recovery_next_action") || activity.recoveryNextAction;
   activity.recoveryCanResume = payloadBoolean(event, "recovery_can_resume") ?? activity.recoveryCanResume;
@@ -176,19 +206,22 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
   const inferredFailedNodeCount = nodes.filter((node) => isFailedNodeStatus(node.status)).length;
   const inferredActiveNodeCount = nodes.filter((node) => isActiveNodeStatus(node.status)).length;
   const inferredCompletedNodeCount = nodes.filter((node) => isTerminalNodeStatus(node.status)).length;
-  const retryableNodeRunId = latestWorkflowRetryableNodeRunId(nodeEntries);
-  const activeNodeCount = activity.activeNodeCount ?? inferredActiveNodeCount;
+  const retryableNodeRunId = activity.retryableNodeRunIds[0] ?? (
+    activity.retryableNodeCount === 0 ? "" : latestWorkflowRetryableNodeRunId(nodeEntries)
+  );
+  const activeNodeCount = activity.activeNodeCount ?? Math.max(inferredActiveNodeCount, activity.activeNodeRunIds.length);
   const completedNodeCount = activity.completedNodeCount ?? inferredCompletedNodeCount;
   const failedNodeCount = activity.failedNodeCount ?? inferredFailedNodeCount;
   const nodeCount = activity.nodeCount ?? nodes.length;
-  const redispatchActiveNodeCount = activity.redispatchActiveNodeCount ?? 0;
-  const retryableNodeCount = activity.retryableNodeCount ?? inferredFailedNodeCount;
+  const redispatchActiveNodeCount = activity.redispatchActiveNodeCount ?? activity.redispatchActiveNodeRunIds.length;
+  const retryableNodeCount = activity.retryableNodeCount ?? Math.max(inferredFailedNodeCount, activity.retryableNodeRunIds.length);
   const recoveryCanResume = activity.recoveryCanResume ?? false;
   const recoveryCanRetry = activity.recoveryCanRetry ?? false;
   const recoveryCanRedispatchActive = activity.recoveryCanRedispatchActive ?? false;
   return {
     action: activity.action,
     activeNodeCount,
+    activeNodeRunIds: [...activity.activeNodeRunIds],
     commandName: activity.commandName,
     completedNodeCount,
     eventCount: activity.events.length,
@@ -212,6 +245,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     }),
     nodeCount,
     redispatchActiveNodeCount,
+    redispatchActiveNodeRunIds: [...activity.redispatchActiveNodeRunIds],
     recoveryCanCancel: activity.recoveryCanCancel ?? false,
     recoveryCanPause: activity.recoveryCanPause ?? false,
     recoveryCanRedispatchActive,
@@ -220,6 +254,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     recoveryNextAction: activity.recoveryNextAction,
     recoveryState: activity.recoveryState,
     retryableNodeCount,
+    retryableNodeRunIds: [...activity.retryableNodeRunIds],
     retryableNodeRunId,
     runId: activity.runId,
     status: activity.status,
@@ -366,6 +401,31 @@ function isFailedNodeStatus(status: WorkflowNodeRunStatus | ""): boolean {
 function payloadString(event: GoalEvent, key: string): string {
   const value = event.payload?.[key];
   return typeof value === "string" ? value.trim() : "";
+}
+
+function payloadStringList(event: GoalEvent, key: string): string[] | null {
+  const value = event.payload?.[key];
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const items = value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : null;
+}
+
+function nextPayloadStringList(
+  event: GoalEvent,
+  key: string,
+  current: string[],
+  count: number | null,
+): string[] {
+  const next = payloadStringList(event, key);
+  if (next) {
+    return next;
+  }
+  return count === 0 ? [] : current;
 }
 
 function payloadNumber(event: GoalEvent, key: string): number | null {

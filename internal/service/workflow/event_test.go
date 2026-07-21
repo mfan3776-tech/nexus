@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -74,7 +75,10 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		!event.RecoveryCanRetry ||
 		!event.RecoveryCanRedispatchActive ||
 		!event.RecoveryCanPause ||
-		!event.RecoveryCanCancel {
+		!event.RecoveryCanCancel ||
+		!reflect.DeepEqual(event.ActiveNodeRunIDs, []string{"node-running", "node-pending"}) ||
+		!reflect.DeepEqual(event.RedispatchActiveNodeRunIDs, []string{"node-running", "node-pending"}) ||
+		!reflect.DeepEqual(event.RetryableNodeRunIDs, []string{"node-failed", "node-skipped"}) {
 		t.Fatalf("workflow event snapshot = %+v", event)
 	}
 }

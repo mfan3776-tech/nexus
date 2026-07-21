@@ -314,6 +314,7 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
       recovery_can_redispatch_active: false,
       recovery_can_pause: true,
       recovery_can_cancel: true,
+      retryable_node_run_ids: ["node-run-verify"],
     }),
     event("e4", "2026-07-04T12:03:00Z", {
       action: "script_completed",
@@ -344,6 +345,7 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[1].latestNodeKey, "verify");
   assert.equal(activities[1].latestNodeRunId, "node-run-verify");
   assert.equal(activities[1].retryableNodeRunId, "node-run-verify");
+  assert.deepEqual(activities[1].retryableNodeRunIds, ["node-run-verify"]);
   assert.equal(activities[1].latestAttempt, 2);
   assert.equal(activities[1].latestPhase, "Verification");
   assert.equal(activities[1].commandName, "modernize-harden");
@@ -382,6 +384,7 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
       recovery_next_action: "retry_workflow_node",
       recovery_can_retry: true,
       retryable_node_count: 1,
+      retryable_node_run_ids: ["node-run-verify"],
     }),
     event("parallel-success", "2026-07-04T12:01:00Z", {
       action: "node_task_succeeded",
@@ -394,6 +397,7 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
       recovery_next_action: "retry_workflow_node",
       recovery_can_retry: true,
       retryable_node_count: 1,
+      retryable_node_run_ids: ["node-run-verify"],
     }),
   ]);
 
@@ -401,6 +405,55 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
   assert.equal(activity.retryableNodeRunId, "node-run-verify");
   assert.equal(goalWorkflowRecoveryAction(activity), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activity), "retry:run-a:node-run-verify");
+});
+
+test("Goal Workflow rail clears stale recovery target ids from run snapshots", async () => {
+  const {
+    goalWorkflowRecoveryAction,
+    projectGoalWorkflowActivities,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+
+  const event = (id, createdAt, payload) => ({
+    id,
+    goal_id: "goal-1",
+    session_key: "room:group:1",
+    event_type: "workflow_changed",
+    source: "system",
+    payload,
+    created_at: createdAt,
+  });
+
+  const [activity] = projectGoalWorkflowActivities([
+    event("failed", "2026-07-04T12:00:00Z", {
+      action: "node_task_failed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      node_key: "verify",
+      node_run_id: "node-run-verify",
+      node_status: "failed",
+      recovery_state: "retryable_node",
+      recovery_next_action: "retry_workflow_node",
+      recovery_can_retry: true,
+      retryable_node_count: 1,
+      retryable_node_run_ids: ["node-run-verify"],
+    }),
+    event("recovered", "2026-07-04T12:01:00Z", {
+      action: "run_resumed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      recovery_state: "running",
+      recovery_next_action: "wait_for_active_nodes",
+      recovery_can_retry: false,
+      retryable_node_count: 0,
+    }),
+  ]);
+
+  assert.equal(activity.retryableNodeRunId, "");
+  assert.deepEqual(activity.retryableNodeRunIds, []);
+  assert.equal(activity.retryableNodeCount, 0);
+  assert.equal(goalWorkflowRecoveryAction(activity), null);
 });
 
 test("Goal Workflow rail tracks child workflow and human checkpoint attention", async () => {
@@ -490,6 +543,8 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       recovery_can_redispatch_active: true,
       recovery_can_pause: true,
       recovery_can_cancel: true,
+      active_node_run_ids: ["node-run-stale-agent"],
+      redispatch_active_node_run_ids: ["node-run-stale-agent"],
     }),
   ], 5);
 
@@ -524,6 +579,8 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.equal(recovery.recoveryState, "waiting_for_node");
   assert.equal(recovery.recoveryNextAction, "wait_for_active_nodes");
   assert.equal(recovery.recoveryCanRedispatchActive, true);
+  assert.deepEqual(recovery.activeNodeRunIds, ["node-run-stale-agent"]);
+  assert.deepEqual(recovery.redispatchActiveNodeRunIds, ["node-run-stale-agent"]);
   assert.equal(goalWorkflowRecoveryAction(recovery), "redispatch_active");
 });
 

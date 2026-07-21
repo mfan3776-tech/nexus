@@ -357,6 +357,9 @@ type WorkflowChangeEvent struct {
 	RecoveryCanRedispatchActive bool                  `json:"recovery_can_redispatch_active,omitempty"`
 	RecoveryCanPause            bool                  `json:"recovery_can_pause,omitempty"`
 	RecoveryCanCancel           bool                  `json:"recovery_can_cancel,omitempty"`
+	ActiveNodeRunIDs            []string              `json:"active_node_run_ids,omitempty"`
+	RedispatchActiveNodeRunIDs  []string              `json:"redispatch_active_node_run_ids,omitempty"`
+	RetryableNodeRunIDs         []string              `json:"retryable_node_run_ids,omitempty"`
 	NodeCount                   int                   `json:"node_count,omitempty"`
 	ActiveNodeCount             int                   `json:"active_node_count,omitempty"`
 	CompletedNodeCount          int                   `json:"completed_node_count,omitempty"`

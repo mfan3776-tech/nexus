@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -37,6 +38,9 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		RecoveryCanRedispatchActive: true,
 		RecoveryCanPause:            true,
 		RecoveryCanCancel:           true,
+		ActiveNodeRunIDs:            []string{"node-active"},
+		RedispatchActiveNodeRunIDs:  []string{"node-active"},
+		RetryableNodeRunIDs:         []string{"node-retry"},
 		NodeCount:                   4,
 		ActiveNodeCount:             1,
 		CompletedNodeCount:          3,
@@ -66,6 +70,9 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["recovery_can_redispatch_active"] != true ||
 			event.Data["recovery_can_pause"] != true ||
 			event.Data["recovery_can_cancel"] != true ||
+			!reflect.DeepEqual(event.Data["active_node_run_ids"], []string{"node-active"}) ||
+			!reflect.DeepEqual(event.Data["redispatch_active_node_run_ids"], []string{"node-active"}) ||
+			!reflect.DeepEqual(event.Data["retryable_node_run_ids"], []string{"node-retry"}) ||
 			event.Data["node_count"] != 4 ||
 			event.Data["active_node_count"] != 1 ||
 			event.Data["completed_node_count"] != 3 ||

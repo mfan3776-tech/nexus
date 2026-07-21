@@ -68,6 +68,9 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 		payload["latest_phase"] = latestPhase
 	}
 	workflowGoalEventPayloadRecovery(payload, event)
+	workflowGoalEventPayloadStringList(payload, "active_node_run_ids", event.ActiveNodeRunIDs)
+	workflowGoalEventPayloadStringList(payload, "redispatch_active_node_run_ids", event.RedispatchActiveNodeRunIDs)
+	workflowGoalEventPayloadStringList(payload, "retryable_node_run_ids", event.RetryableNodeRunIDs)
 	if event.NodeCount > 0 {
 		payload["node_count"] = event.NodeCount
 		payload["active_node_count"] = event.ActiveNodeCount
@@ -102,4 +105,19 @@ func workflowGoalEventPayloadRecovery(payload map[string]any, event protocol.Wor
 	payload["recovery_can_redispatch_active"] = event.RecoveryCanRedispatchActive
 	payload["recovery_can_pause"] = event.RecoveryCanPause
 	payload["recovery_can_cancel"] = event.RecoveryCanCancel
+}
+
+func workflowGoalEventPayloadStringList(payload map[string]any, key string, values []string) {
+	if len(values) == 0 {
+		return
+	}
+	items := make([]string, 0, len(values))
+	for _, value := range values {
+		if item := strings.TrimSpace(value); item != "" {
+			items = append(items, item)
+		}
+	}
+	if len(items) > 0 {
+		payload[key] = items
+	}
 }

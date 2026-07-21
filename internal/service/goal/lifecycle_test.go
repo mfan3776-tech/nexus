@@ -3,6 +3,7 @@ package goal
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -306,6 +307,9 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		RecoveryCanRedispatchActive: true,
 		RecoveryCanPause:            true,
 		RecoveryCanCancel:           true,
+		ActiveNodeRunIDs:            []string{"node-active"},
+		RedispatchActiveNodeRunIDs:  []string{"node-active"},
+		RetryableNodeRunIDs:         []string{"node-retry"},
 		NodeCount:                   4,
 		ActiveNodeCount:             1,
 		CompletedNodeCount:          3,
@@ -337,6 +341,9 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["recovery_can_redispatch_active"] != true ||
 		events[1].Payload["recovery_can_pause"] != true ||
 		events[1].Payload["recovery_can_cancel"] != true ||
+			!reflect.DeepEqual(events[1].Payload["active_node_run_ids"], []string{"node-active"}) ||
+			!reflect.DeepEqual(events[1].Payload["redispatch_active_node_run_ids"], []string{"node-active"}) ||
+			!reflect.DeepEqual(events[1].Payload["retryable_node_run_ids"], []string{"node-retry"}) ||
 		events[1].Payload["node_count"] != 4 ||
 		events[1].Payload["active_node_count"] != 1 ||
 		events[1].Payload["completed_node_count"] != 3 ||
