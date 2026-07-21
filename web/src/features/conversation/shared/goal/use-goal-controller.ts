@@ -14,6 +14,8 @@ import {
   updateGoalApi,
 } from "@/lib/api/conversation/goal-api";
 import {
+  cancelWorkflowRunApi,
+  pauseWorkflowRunApi,
   resumeWorkflowRunApi,
   retryWorkflowNodeRunApi,
 } from "@/lib/api/conversation/workflow-api";
@@ -107,6 +109,14 @@ export function useGoalController({
         await resumeWorkflowRunApi(recoveryRequest.runId, {
           reason: recoveryRequest.reason,
           redispatch_active: recoveryRequest.redispatchActive,
+        });
+      } else if (recoveryRequest.action === "pause") {
+        await pauseWorkflowRunApi(recoveryRequest.runId, {
+          reason: recoveryRequest.reason,
+        });
+      } else if (recoveryRequest.action === "cancel") {
+        await cancelWorkflowRunApi(recoveryRequest.runId, {
+          reason: recoveryRequest.reason,
         });
       } else {
         await resumeWorkflowRunApi(recoveryRequest.runId, {

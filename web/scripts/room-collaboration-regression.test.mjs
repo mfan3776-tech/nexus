@@ -316,6 +316,7 @@ test("Room Workflow state rows keep durable checkpoint resume state", async () =
 
 test("Goal Workflow rail groups events by run and keeps recovery signals", async () => {
   const {
+    goalWorkflowControlActions,
     goalWorkflowRecoveryAction,
     goalWorkflowRecoveryActionKey,
     goalWorkflowRecoveryRequest,
@@ -403,6 +404,26 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
             agent_type: "general-purpose",
           }],
         },
+        {
+          action: "pause_workflow",
+          tool: "pause_workflow",
+          priority: 80,
+          reason: "Pause before reviewing the workflow branch.",
+          args: {
+            run_id: "run-a",
+            reason: "Goal rail suggested pause.",
+          },
+        },
+        {
+          action: "cancel_workflow",
+          tool: "cancel_workflow",
+          priority: 90,
+          reason: "Cancel if this workflow branch is obsolete.",
+          args: {
+            run_id: "run-a",
+            reason: "Goal rail suggested cancel.",
+          },
+        },
       ],
     }),
     event("e4", "2026-07-04T12:03:00Z", {
@@ -439,16 +460,27 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.equal(activities[1].latestPhase, "Verification");
   assert.equal(activities[1].latestAgentType, "code-modernization:legacy-analyst");
   assert.equal(activities[1].commandName, "modernize-harden");
-  assert.equal(activities[1].recoverySuggestedActions.length, 2);
+  assert.equal(activities[1].recoverySuggestedActions.length, 4);
   assert.equal(activities[1].recoverySuggestion.sourceAction, "retry_workflow_node");
   assert.equal(activities[1].recoverySuggestion.phase, "Verification");
   assert.equal(activities[1].recoverySuggestedActions[1].nodeContexts[0].agentType, "general-purpose");
+  assert.deepEqual(goalWorkflowControlActions(activities[1]), ["pause", "cancel"]);
   assert.equal(goalWorkflowRecoveryAction(activities[1]), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activities[1]), "retry:run-a:node-run-verify");
   assert.deepEqual(goalWorkflowRecoveryRequest("retry", activities[1]), {
     action: "retry",
     nodeRunId: "node-run-verify",
     reason: "Goal rail suggested retry.",
+    runId: "run-a",
+  });
+  assert.deepEqual(goalWorkflowRecoveryRequest("pause", activities[1]), {
+    action: "pause",
+    reason: "Goal rail suggested pause.",
+    runId: "run-a",
+  });
+  assert.deepEqual(goalWorkflowRecoveryRequest("cancel", activities[1]), {
+    action: "cancel",
+    reason: "Goal rail suggested cancel.",
     runId: "run-a",
   });
 });
@@ -581,6 +613,7 @@ test("Goal Workflow rail clears stale recovery target ids from run snapshots", a
 
 test("Goal Workflow rail tracks child workflow and human checkpoint attention", async () => {
   const {
+    goalWorkflowControlActions,
     goalWorkflowRecoveryAction,
     goalWorkflowRecoveryRequest,
     projectGoalWorkflowActivities,
@@ -627,6 +660,20 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
       recovery_state: "waiting_for_human",
       recovery_next_action: "resume_workflow",
       recovery_can_resume: true,
+      recovery_suggested_actions: [{
+        action: "resume_human_checkpoint",
+        tool: "resume_workflow",
+        priority: 10,
+        reason: "Resume release approval checkpoint.",
+        args: {
+          run_id: "run-review",
+          checkpoint_key: "approval",
+          reason: "Goal rail suggested checkpoint resume.",
+        },
+        checkpoint_key: "approval",
+        checkpoint: "Release approval",
+        phase: "Approval",
+      }],
     }),
     event("tool-started", "2026-07-04T12:03:00Z", {
       action: "workflow_tool_call_started",
@@ -695,6 +742,13 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.equal(review.needsAttention, true);
   assert.equal(review.latestPhase, "Approval");
   assert.equal(goalWorkflowRecoveryAction(review), "resume");
+  assert.deepEqual(goalWorkflowControlActions(review), []);
+  assert.deepEqual(goalWorkflowRecoveryRequest("resume", review), {
+    action: "resume",
+    checkpointKey: "approval",
+    reason: "Goal rail suggested checkpoint resume.",
+    runId: "run-review",
+  });
 
   const parent = activities.find((activity) => activity.runId === "run-parent");
   assert.ok(parent, "parent workflow run should stay visible");

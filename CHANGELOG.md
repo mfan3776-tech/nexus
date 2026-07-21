@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Workflow recovery target node IDs to `workflow_changed` websocket and Goal events so UI and Goal continuations can call retry or redispatch actions from the shared recovery projection.
 - Added Workflow recovery suggested actions to realtime `workflow_changed` and Goal events so long-running Goal loops receive the same retry, wait, redispatch, pause, and cancel recommendations exposed in run details.
 - Added Goal Workflow rail support for recovery suggested actions so retry/resume/redispatch controls prefer the shared Workflow recovery args, route context, and node targets instead of re-deriving them from summary counters.
+- Added Goal Workflow rail pause and cancel controls from Workflow recovery suggestions so long-running Goal-bound workflows can be stopped from the Goal context without opening the full Room workflow surface.
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 - Added first-class JS `agent()` target and subagent task options so workflow scripts can pass `targetAgentId`, `targetAgentIds`, `targetAgentName`, task metadata, and artifact hints without manually shaping metadata.
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.

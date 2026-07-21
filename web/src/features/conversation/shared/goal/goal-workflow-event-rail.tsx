@@ -6,9 +6,11 @@
 
 import {
   LoaderCircle,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  X,
 } from "lucide-react";
 
 import { formatRelativeTime } from "@/lib/format/relative-time";
@@ -18,6 +20,7 @@ import {
   GOAL_PANEL_STRIP_CLASS_NAME,
 } from "./goal-model";
 import {
+  goalWorkflowControlActions,
   goalWorkflowRecoveryAction,
   goalWorkflowRecoveryActionKey,
   type GoalWorkflowActivity,
@@ -47,12 +50,10 @@ export function GoalWorkflowEventRail({
           {events.map((activity) => {
             const timestamp = Date.parse(activity.updatedAt);
             const recoveryAction = goalWorkflowRecoveryAction(activity);
-            const recoveryActionConfig = recoveryAction ? RECOVERY_ACTIONS[recoveryAction] : null;
-            const recoveryActionId = recoveryAction
-              ? goalWorkflowRecoveryActionKey(recoveryAction, activity)
-              : "";
-            const isPending = pendingRecoveryId === recoveryActionId;
-            const RecoveryIcon = recoveryActionConfig?.Icon;
+            const actionButtons = [
+              ...(recoveryAction ? [recoveryAction] : []),
+              ...goalWorkflowControlActions(activity).filter((action) => action !== recoveryAction),
+            ];
             return (
               <div
                 className={`flex min-w-[178px] max-w-[248px] shrink-0 flex-col rounded-[7px] border px-2 py-1 ${activityToneClass(activity)}`}
@@ -75,25 +76,18 @@ export function GoalWorkflowEventRail({
                     {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
                   </span>
                 </div>
-                {recoveryActionConfig ? (
-                  <div className="mt-1 flex min-w-0 items-center justify-end">
-                    <button
-                      className="inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={disabled || isPending}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onRecoveryAction?.(recoveryActionConfig.action, activity);
-                      }}
-                      title={recoveryButtonTitle(recoveryActionConfig.title, activity)}
-                      type="button"
-                    >
-                      {isPending ? (
-                        <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
-                      ) : RecoveryIcon ? (
-                        <RecoveryIcon className="h-3 w-3 shrink-0" />
-                      ) : null}
-                      <span className="truncate">{recoveryActionConfig.label}</span>
-                    </button>
+                {actionButtons.length > 0 ? (
+                  <div className="mt-1 flex min-w-0 flex-wrap items-center justify-end gap-1">
+                    {actionButtons.map((action) => (
+                      <GoalWorkflowActionButton
+                        action={action}
+                        activity={activity}
+                        disabled={disabled}
+                        key={action}
+                        onRecoveryAction={onRecoveryAction}
+                        pendingRecoveryId={pendingRecoveryId}
+                      />
+                    ))}
                   </div>
                 ) : null}
               </div>
@@ -105,12 +99,62 @@ export function GoalWorkflowEventRail({
   );
 }
 
+function GoalWorkflowActionButton({
+  action,
+  activity,
+  disabled,
+  pendingRecoveryId,
+  onRecoveryAction,
+}: {
+  action: GoalWorkflowRecoveryAction;
+  activity: GoalWorkflowActivity;
+  disabled: boolean;
+  pendingRecoveryId: string | null | undefined;
+  onRecoveryAction?: (action: GoalWorkflowRecoveryAction, activity: GoalWorkflowActivity) => void;
+}) {
+  const config = RECOVERY_ACTIONS[action];
+  const recoveryActionId = goalWorkflowRecoveryActionKey(action, activity);
+  const isPending = pendingRecoveryId === recoveryActionId;
+  const ActionIcon = config.Icon;
+  return (
+    <button
+      className={`inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] border px-2 text-[10px] font-semibold transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60 ${action === "cancel" ? "border-[color:color-mix(in_srgb,#b85f5f_48%,var(--divider-subtle-color)_52%)] text-[color:color-mix(in_srgb,#9d4747_88%,var(--text-strong)_12%)]" : "border-(--divider-subtle-color) text-(--text-strong)"}`}
+      disabled={disabled || isPending}
+      onClick={(event) => {
+        event.stopPropagation();
+        onRecoveryAction?.(config.action, activity);
+      }}
+      title={recoveryButtonTitle(config.title, activity, action)}
+      type="button"
+    >
+      {isPending ? (
+        <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+      ) : (
+        <ActionIcon className="h-3 w-3 shrink-0" />
+      )}
+      <span className="truncate">{config.label}</span>
+    </button>
+  );
+}
+
 const RECOVERY_ACTIONS: Record<GoalWorkflowRecoveryAction, {
   Icon: typeof RotateCcw;
   action: GoalWorkflowRecoveryAction;
   label: string;
   title: string;
 }> = {
+  cancel: {
+    Icon: X,
+    action: "cancel",
+    label: "取消",
+    title: "取消当前 Workflow run",
+  },
+  pause: {
+    Icon: Pause,
+    action: "pause",
+    label: "暂停",
+    title: "暂停当前 Workflow run",
+  },
   redispatch_active: {
     Icon: RefreshCw,
     action: "redispatch_active",
@@ -249,9 +293,10 @@ function activityTitle(activity: GoalWorkflowActivity): string {
   return parts.length > 0 ? parts.join(" · ") : "Workflow";
 }
 
-function recoveryButtonTitle(baseTitle: string, activity: GoalWorkflowActivity): string {
-  return activity.recoverySuggestion?.reason
-    ? `${baseTitle} · ${activity.recoverySuggestion.reason}`
+function recoveryButtonTitle(baseTitle: string, activity: GoalWorkflowActivity, action: GoalWorkflowRecoveryAction): string {
+  const suggestion = activity.recoverySuggestedActions.find((item) => item.recoveryAction === action);
+  return suggestion?.reason
+    ? `${baseTitle} · ${suggestion.reason}`
     : baseTitle;
 }
 

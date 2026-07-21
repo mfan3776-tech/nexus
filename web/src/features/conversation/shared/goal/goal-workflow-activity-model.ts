@@ -43,7 +43,7 @@ export interface GoalWorkflowActivity {
   updatedAt: string;
 }
 
-export type GoalWorkflowRecoveryAction = "redispatch_active" | "resume" | "retry";
+export type GoalWorkflowRecoveryAction = "cancel" | "pause" | "redispatch_active" | "resume" | "retry";
 
 export interface GoalWorkflowRecoverySuggestion {
   recoveryAction: GoalWorkflowRecoveryAction | null;
@@ -82,11 +82,26 @@ export type GoalWorkflowRecoveryRequest =
       runId: string;
     }
   | {
-      action: "redispatch_active" | "resume";
-      checkpointKey?: string;
+      action: "redispatch_active";
       reason: string;
       redispatchActive?: boolean;
+      runId: string;
+    }
+  | {
+      action: "resume";
+      checkpointKey?: string;
+      reason: string;
       response?: unknown;
+      runId: string;
+    }
+  | {
+      action: "pause";
+      reason: string;
+      runId: string;
+    }
+  | {
+      action: "cancel";
+      reason: string;
       runId: string;
     };
 
@@ -364,6 +379,13 @@ export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): Goal
   return null;
 }
 
+export function goalWorkflowControlActions(activity: GoalWorkflowActivity): GoalWorkflowRecoveryAction[] {
+  const actions = activity.recoverySuggestedActions
+    .map((item) => item.recoveryAction)
+    .filter((action): action is GoalWorkflowRecoveryAction => action === "pause" || action === "cancel");
+  return [...new Set(actions)];
+}
+
 export function goalWorkflowRecoveryActionKey(
   action: GoalWorkflowRecoveryAction,
   activity: GoalWorkflowActivity,
@@ -405,6 +427,20 @@ export function goalWorkflowRecoveryRequest(
       runId,
     };
   }
+  if (action === "pause") {
+    return {
+      action,
+      reason: recordString(args, "reason") || "Pause requested from Goal workflow rail.",
+      runId,
+    };
+  }
+  if (action === "cancel") {
+    return {
+      action,
+      reason: recordString(args, "reason") || "Cancel requested from Goal workflow rail.",
+      runId,
+    };
+  }
   const response = recordValue(args, "response");
   return {
     action,
@@ -442,7 +478,7 @@ function preferredGoalWorkflowRecoverySuggestion(
   suggestions: GoalWorkflowRecoverySuggestion[],
 ): GoalWorkflowRecoverySuggestion | null {
   return suggestions
-    .filter((item) => item.recoveryAction)
+    .filter((item) => isPrimaryWorkflowRecoveryAction(item.recoveryAction))
     .sort((left, right) => {
       const priority = left.priority - right.priority;
       if (priority !== 0) {
@@ -450,6 +486,12 @@ function preferredGoalWorkflowRecoverySuggestion(
       }
       return left.sourceAction.localeCompare(right.sourceAction);
     })[0] ?? null;
+}
+
+function isPrimaryWorkflowRecoveryAction(
+  action: GoalWorkflowRecoveryAction | null,
+): action is GoalWorkflowRecoveryAction {
+  return action === "retry" || action === "redispatch_active" || action === "resume";
 }
 
 function retryNodeRunIdFromSuggestions(suggestions: GoalWorkflowRecoverySuggestion[]): string {
@@ -633,6 +675,10 @@ function recoveryActionFromSuggestion(sourceAction: string, tool: string): GoalW
     case "resume_human_checkpoint":
     case "resume_workflow":
       return "resume";
+    case "pause_workflow":
+      return "pause";
+    case "cancel_workflow":
+      return "cancel";
     default:
       return tool === "retry_workflow_node" ? "retry" : null;
   }
