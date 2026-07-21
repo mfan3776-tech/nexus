@@ -88,4 +88,20 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		!reflect.DeepEqual(event.RetryableNodeRunIDs, []string{"node-failed", "node-skipped"}) {
 		t.Fatalf("workflow event snapshot = %+v", event)
 	}
+	retryAction := workflowRunSuggestedActionByName(event.RecoverySuggestedActions, "retry_workflow_node")
+	if retryAction == nil ||
+		retryAction.NodeRunID != "node-failed" ||
+		retryAction.Phase != "Verification" ||
+		retryAction.AgentType != "code-modernization:legacy-analyst" ||
+		workflowString(retryAction.Args["node_run_id"]) != "node-failed" {
+		t.Fatalf("retry action = %+v", retryAction)
+	}
+	waitAction := workflowRunSuggestedActionByName(event.RecoverySuggestedActions, "wait_for_active_nodes")
+	if waitAction == nil ||
+		!reflect.DeepEqual(waitAction.ActiveNodeRunIDs, []string{"node-running", "node-pending"}) ||
+		len(waitAction.NodeContexts) != 2 ||
+		waitAction.NodeContexts[0].NodeRunID != "node-running" ||
+		waitAction.NodeContexts[1].NodeRunID != "node-pending" {
+		t.Fatalf("wait action = %+v", waitAction)
+	}
 }

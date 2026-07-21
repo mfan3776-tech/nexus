@@ -117,8 +117,25 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 		event.ActiveNodeRunIDs = append([]string(nil), projected.Recovery.ActiveNodeRunIDs...)
 		event.RedispatchActiveNodeRunIDs = append([]string(nil), projected.Recovery.RedispatchActiveNodeRunIDs...)
 		event.RetryableNodeRunIDs = append([]string(nil), projected.Recovery.RetryableNodeRunIDs...)
+		event.RecoverySuggestedActions = cloneWorkflowRunSuggestedActions(projected.Recovery.SuggestedActions)
 		event.RedispatchActiveNodeCount = len(projected.Recovery.RedispatchActiveNodeRunIDs)
 	}
+}
+
+func cloneWorkflowRunSuggestedActions(items []protocol.WorkflowRunSuggestedAction) []protocol.WorkflowRunSuggestedAction {
+	if len(items) == 0 {
+		return nil
+	}
+	result := make([]protocol.WorkflowRunSuggestedAction, 0, len(items))
+	for _, item := range items {
+		next := item
+		next.Args = cloneMap(item.Args)
+		next.ActiveNodeRunIDs = append([]string(nil), item.ActiveNodeRunIDs...)
+		next.NodeRunIDs = append([]string(nil), item.NodeRunIDs...)
+		next.NodeContexts = append([]protocol.WorkflowRunSuggestedNodeContext(nil), item.NodeContexts...)
+		result = append(result, next)
+	}
+	return result
 }
 
 func workflowNodeRunRedispatchActiveSnapshot(runStatus protocol.WorkflowRunStatus, nodeRun protocol.WorkflowNodeRun) bool {

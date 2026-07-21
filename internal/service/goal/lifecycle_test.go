@@ -312,12 +312,41 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		ActiveNodeRunIDs:            []string{"node-active"},
 		RedispatchActiveNodeRunIDs:  []string{"node-active"},
 		RetryableNodeRunIDs:         []string{"node-retry"},
-		NodeCount:                   4,
-		ActiveNodeCount:             1,
-		CompletedNodeCount:          3,
-		FailedNodeCount:             1,
-		RetryableNodeCount:          1,
-		RedispatchActiveNodeCount:   1,
+		RecoverySuggestedActions: []protocol.WorkflowRunSuggestedAction{
+			{
+				Action:    "retry_workflow_node",
+				Tool:      "retry_workflow_node",
+				Priority:  10,
+				Kind:      "primary",
+				Args:      map[string]any{"run_id": "run-1", "node_run_id": "node-retry"},
+				NodeRunID: "node-retry",
+				NodeKey:   "verify",
+				Status:    string(protocol.WorkflowNodeRunStatusFailed),
+				Phase:     "Verification",
+				AgentType: "code-modernization:legacy-analyst",
+			},
+			{
+				Action:           "wait_for_active_nodes",
+				Priority:         20,
+				Kind:             "wait",
+				ActiveNodeRunIDs: []string{"node-active"},
+				NodeContexts: []protocol.WorkflowRunSuggestedNodeContext{
+					{
+						NodeRunID: "node-active",
+						NodeKey:   "research",
+						Status:    string(protocol.WorkflowNodeRunStatusRunning),
+						Phase:     "Research",
+						AgentType: "general-purpose",
+					},
+				},
+			},
+		},
+		NodeCount:                 4,
+		ActiveNodeCount:           1,
+		CompletedNodeCount:        3,
+		FailedNodeCount:           1,
+		RetryableNodeCount:        1,
+		RedispatchActiveNodeCount: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +385,27 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["redispatch_active_node_count"] != 1 ||
 		events[1].Payload["node_status"] != string(protocol.WorkflowNodeRunStatusSucceeded) {
 		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
+	}
+	suggestedActions, ok := events[1].Payload["recovery_suggested_actions"].([]map[string]any)
+	if !ok || len(suggestedActions) != 2 {
+		t.Fatalf("suggested actions = %#v", events[1].Payload["recovery_suggested_actions"])
+	}
+	retryArgs, _ := suggestedActions[0]["args"].(map[string]any)
+	if suggestedActions[0]["action"] != "retry_workflow_node" ||
+		suggestedActions[0]["tool"] != "retry_workflow_node" ||
+		suggestedActions[0]["priority"] != 10 ||
+		suggestedActions[0]["phase"] != "Verification" ||
+		suggestedActions[0]["agent_type"] != "code-modernization:legacy-analyst" ||
+		retryArgs["run_id"] != "run-1" ||
+		retryArgs["node_run_id"] != "node-retry" {
+		t.Fatalf("retry suggested action = %+v", suggestedActions[0])
+	}
+	nodeContexts, ok := suggestedActions[1]["node_contexts"].([]map[string]any)
+	if !ok || len(nodeContexts) != 1 ||
+		nodeContexts[0]["node_run_id"] != "node-active" ||
+		nodeContexts[0]["phase"] != "Research" ||
+		nodeContexts[0]["agent_type"] != "general-purpose" {
+		t.Fatalf("wait suggested action = %+v", suggestedActions[1])
 	}
 	if len(broadcaster.events) != 2 ||
 		broadcaster.events[1].EventType != protocol.EventTypeGoalProgress ||

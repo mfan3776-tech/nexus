@@ -16,6 +16,8 @@ import (
 const (
 	goalContinuationWorkflowEventLimit   = 20
 	goalContinuationWorkflowSummaryLimit = 3
+	workflowSuggestedActionSummaryLimit  = 3
+	workflowSuggestedContextSummaryLimit = 2
 )
 
 func (s *Service) continuationWorkflowRecoveryNote(ctx context.Context, goalID string) (string, error) {
@@ -130,6 +132,9 @@ func workflowContinuationSummary(event protocol.GoalEvent) (string, string) {
 	workflowContinuationAppendDispatchContext(&parts, payload)
 	workflowContinuationAppendPart(&parts, "recovery", workflowContinuationString(payload, "recovery_state"))
 	workflowContinuationAppendPart(&parts, "next", workflowContinuationString(payload, "recovery_next_action"))
+	if actions := workflowContinuationSuggestedActions(payload); actions != "" {
+		parts = append(parts, actions)
+	}
 	if node := workflowContinuationNode(payload); node != "" {
 		parts = append(parts, node)
 	}
@@ -205,6 +210,101 @@ func workflowContinuationCapabilities(payload map[string]any) string {
 		}
 	}
 	return strings.Join(items, ",")
+}
+
+func workflowContinuationSuggestedActions(payload map[string]any) string {
+	actions := workflowContinuationMaps(payload, "recovery_suggested_actions")
+	if len(actions) == 0 {
+		return ""
+	}
+	limit := len(actions)
+	if limit > workflowSuggestedActionSummaryLimit {
+		limit = workflowSuggestedActionSummaryLimit
+	}
+	items := make([]string, 0, limit+1)
+	for _, action := range actions[:limit] {
+		if item := workflowContinuationSuggestedAction(action); item != "" {
+			items = append(items, item)
+		}
+	}
+	if len(actions) > limit {
+		items = append(items, fmt.Sprintf("+%d more", len(actions)-limit))
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return "suggested_actions " + strings.Join(items, " | ")
+}
+
+func workflowContinuationSuggestedAction(action map[string]any) string {
+	name := workflowContinuationFirstNonEmpty(action, "action", "tool")
+	if name == "" {
+		return ""
+	}
+	parts := []string{name}
+	workflowContinuationAppendPart(&parts, "tool", workflowContinuationString(action, "tool"))
+	if priority, ok := workflowContinuationNumber(action, "priority"); ok && priority > 0 {
+		parts = append(parts, fmt.Sprintf("priority %d", priority))
+	}
+	workflowContinuationAppendPart(&parts, "kind", workflowContinuationString(action, "kind"))
+	if node := workflowContinuationFirstNonEmpty(action, "node_key", "node_run_id"); node != "" {
+		parts = append(parts, "node "+node)
+	}
+	if nodeIDs := workflowContinuationSuggestedActionNodeIDs(action); len(nodeIDs) > 0 {
+		parts = append(parts, "nodes "+strings.Join(nodeIDs, ","))
+	}
+	workflowContinuationAppendPart(&parts, "phase", workflowContinuationString(action, "phase"))
+	workflowContinuationAppendPart(&parts, "agent_type", workflowContinuationString(action, "agent_type"))
+	if args := workflowContinuationMap(action, "args"); len(args) > 0 {
+		parts = append(parts, "args "+workflowContinuationCompactJSON(args))
+	}
+	if contexts := workflowContinuationSuggestedNodeContexts(action); contexts != "" {
+		parts = append(parts, contexts)
+	}
+	return strings.Join(parts, " ")
+}
+
+func workflowContinuationSuggestedActionNodeIDs(action map[string]any) []string {
+	if nodeIDs := workflowContinuationStringList(action, "node_run_ids"); len(nodeIDs) > 0 {
+		return nodeIDs
+	}
+	return workflowContinuationStringList(action, "active_node_run_ids")
+}
+
+func workflowContinuationSuggestedNodeContexts(action map[string]any) string {
+	contexts := workflowContinuationMaps(action, "node_contexts")
+	if len(contexts) == 0 {
+		return ""
+	}
+	limit := len(contexts)
+	if limit > workflowSuggestedContextSummaryLimit {
+		limit = workflowSuggestedContextSummaryLimit
+	}
+	items := make([]string, 0, limit+1)
+	for _, context := range contexts[:limit] {
+		if item := workflowContinuationSuggestedNodeContext(context); item != "" {
+			items = append(items, item)
+		}
+	}
+	if len(contexts) > limit {
+		items = append(items, fmt.Sprintf("+%d more", len(contexts)-limit))
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return "contexts [" + strings.Join(items, ", ") + "]"
+}
+
+func workflowContinuationSuggestedNodeContext(context map[string]any) string {
+	name := workflowContinuationFirstNonEmpty(context, "node_key", "node_run_id")
+	parts := []string{}
+	if name != "" {
+		parts = append(parts, name)
+	}
+	workflowContinuationAppendPart(&parts, "status", workflowContinuationString(context, "status"))
+	workflowContinuationAppendPart(&parts, "phase", workflowContinuationString(context, "phase"))
+	workflowContinuationAppendPart(&parts, "agent_type", workflowContinuationString(context, "agent_type"))
+	return strings.Join(parts, " ")
 }
 
 func workflowContinuationToolHints(payload map[string]any) string {
@@ -343,6 +443,40 @@ func workflowContinuationStringList(payload map[string]any, key string) []string
 	}
 }
 
+func workflowContinuationMap(payload map[string]any, key string) map[string]any {
+	if payload == nil {
+		return nil
+	}
+	value, _ := payload[key].(map[string]any)
+	return value
+}
+
+func workflowContinuationMaps(payload map[string]any, key string) []map[string]any {
+	if payload == nil {
+		return nil
+	}
+	switch values := payload[key].(type) {
+	case []map[string]any:
+		items := make([]map[string]any, 0, len(values))
+		for _, value := range values {
+			if value != nil {
+				items = append(items, value)
+			}
+		}
+		return items
+	case []any:
+		items := make([]map[string]any, 0, len(values))
+		for _, value := range values {
+			if item, ok := value.(map[string]any); ok && item != nil {
+				items = append(items, item)
+			}
+		}
+		return items
+	default:
+		return nil
+	}
+}
+
 func workflowContinuationBool(payload map[string]any, key string) bool {
 	if payload == nil {
 		return false
@@ -370,4 +504,15 @@ func workflowContinuationNumber(payload map[string]any, key string) (int, bool) 
 	default:
 		return 0, false
 	}
+}
+
+func workflowContinuationCompactJSON(value any) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "{}"
+	}
+	if len(data) <= 240 {
+		return string(data)
+	}
+	return string(data[:237]) + "..."
 }

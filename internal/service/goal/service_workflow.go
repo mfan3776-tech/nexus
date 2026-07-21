@@ -77,6 +77,7 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	workflowGoalEventPayloadStringList(payload, "active_node_run_ids", event.ActiveNodeRunIDs)
 	workflowGoalEventPayloadStringList(payload, "redispatch_active_node_run_ids", event.RedispatchActiveNodeRunIDs)
 	workflowGoalEventPayloadStringList(payload, "retryable_node_run_ids", event.RetryableNodeRunIDs)
+	workflowGoalEventPayloadSuggestedActions(payload, event.RecoverySuggestedActions)
 	if event.NodeCount > 0 {
 		payload["node_count"] = event.NodeCount
 		payload["active_node_count"] = event.ActiveNodeCount
@@ -125,5 +126,73 @@ func workflowGoalEventPayloadStringList(payload map[string]any, key string, valu
 	}
 	if len(items) > 0 {
 		payload[key] = items
+	}
+}
+
+func workflowGoalEventPayloadSuggestedActions(payload map[string]any, actions []protocol.WorkflowRunSuggestedAction) {
+	if len(actions) == 0 {
+		return
+	}
+	items := make([]map[string]any, 0, len(actions))
+	for _, action := range actions {
+		item := workflowGoalEventPayloadSuggestedAction(action)
+		if len(item) > 0 {
+			items = append(items, item)
+		}
+	}
+	if len(items) > 0 {
+		payload["recovery_suggested_actions"] = items
+	}
+}
+
+func workflowGoalEventPayloadSuggestedAction(action protocol.WorkflowRunSuggestedAction) map[string]any {
+	item := map[string]any{}
+	workflowGoalEventPayloadString(item, "action", action.Action)
+	workflowGoalEventPayloadString(item, "tool", action.Tool)
+	if action.Priority > 0 {
+		item["priority"] = action.Priority
+	}
+	workflowGoalEventPayloadString(item, "kind", action.Kind)
+	workflowGoalEventPayloadString(item, "reason", action.Reason)
+	if len(action.Args) > 0 {
+		item["args"] = cloneMap(action.Args)
+	}
+	workflowGoalEventPayloadString(item, "node_run_id", action.NodeRunID)
+	workflowGoalEventPayloadString(item, "node_key", action.NodeKey)
+	workflowGoalEventPayloadString(item, "status", action.Status)
+	workflowGoalEventPayloadString(item, "checkpoint_key", action.CheckpointKey)
+	workflowGoalEventPayloadString(item, "checkpoint", action.Checkpoint)
+	workflowGoalEventPayloadString(item, "phase", action.Phase)
+	workflowGoalEventPayloadString(item, "agent_type", action.AgentType)
+	workflowGoalEventPayloadStringList(item, "active_node_run_ids", action.ActiveNodeRunIDs)
+	workflowGoalEventPayloadStringList(item, "node_run_ids", action.NodeRunIDs)
+	workflowGoalEventPayloadSuggestedNodeContexts(item, action.NodeContexts)
+	return item
+}
+
+func workflowGoalEventPayloadSuggestedNodeContexts(payload map[string]any, contexts []protocol.WorkflowRunSuggestedNodeContext) {
+	if len(contexts) == 0 {
+		return
+	}
+	items := make([]map[string]any, 0, len(contexts))
+	for _, context := range contexts {
+		item := map[string]any{}
+		workflowGoalEventPayloadString(item, "node_run_id", context.NodeRunID)
+		workflowGoalEventPayloadString(item, "node_key", context.NodeKey)
+		workflowGoalEventPayloadString(item, "status", context.Status)
+		workflowGoalEventPayloadString(item, "phase", context.Phase)
+		workflowGoalEventPayloadString(item, "agent_type", context.AgentType)
+		if len(item) > 0 {
+			items = append(items, item)
+		}
+	}
+	if len(items) > 0 {
+		payload["node_contexts"] = items
+	}
+}
+
+func workflowGoalEventPayloadString(payload map[string]any, key string, value string) {
+	if item := strings.TrimSpace(value); item != "" {
+		payload[key] = item
 	}
 }

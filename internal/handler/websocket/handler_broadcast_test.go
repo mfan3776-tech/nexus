@@ -43,12 +43,31 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		ActiveNodeRunIDs:            []string{"node-active"},
 		RedispatchActiveNodeRunIDs:  []string{"node-active"},
 		RetryableNodeRunIDs:         []string{"node-retry"},
-		NodeCount:                   4,
-		ActiveNodeCount:             1,
-		CompletedNodeCount:          3,
-		FailedNodeCount:             1,
-		RetryableNodeCount:          1,
-		RedispatchActiveNodeCount:   1,
+		RecoverySuggestedActions: []protocol.WorkflowRunSuggestedAction{
+			{
+				Action:    "retry_workflow_node",
+				Tool:      "retry_workflow_node",
+				Priority:  10,
+				Args:      map[string]any{"run_id": "run-1", "node_run_id": "node-retry"},
+				NodeRunID: "node-retry",
+				Phase:     "Verification",
+				AgentType: "code-modernization:legacy-analyst",
+			},
+			{
+				Action:           "wait_for_active_nodes",
+				Priority:         20,
+				ActiveNodeRunIDs: []string{"node-active"},
+				NodeContexts: []protocol.WorkflowRunSuggestedNodeContext{
+					{NodeRunID: "node-active", NodeKey: "verify", Phase: "Verification", AgentType: "general-purpose"},
+				},
+			},
+		},
+		NodeCount:                 4,
+		ActiveNodeCount:           1,
+		CompletedNodeCount:        3,
+		FailedNodeCount:           1,
+		RetryableNodeCount:        1,
+		RedispatchActiveNodeCount: 1,
 	})
 
 	select {
@@ -85,6 +104,14 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["redispatch_active_node_count"] != 1 ||
 			event.Data["status"] != "running" {
 			t.Fatalf("workflow event = %+v", event)
+		}
+		suggestedActions, ok := event.Data["recovery_suggested_actions"].([]protocol.WorkflowRunSuggestedAction)
+		if !ok || len(suggestedActions) != 2 ||
+			suggestedActions[0].Action != "retry_workflow_node" ||
+			suggestedActions[0].AgentType != "code-modernization:legacy-analyst" ||
+			len(suggestedActions[1].NodeContexts) != 1 ||
+			suggestedActions[1].NodeContexts[0].NodeRunID != "node-active" {
+			t.Fatalf("workflow suggested actions = %+v", event.Data["recovery_suggested_actions"])
 		}
 	case <-time.After(time.Second):
 		t.Fatal("workflow_changed event was not broadcast")
