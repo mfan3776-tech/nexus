@@ -101,6 +101,138 @@ test("Workflow slash-command mention metadata stays searchable and sizes the pop
   assert.equal(belowLayout.minWidth, 200);
 });
 
+test("Workflow slash-command preflight blocks duplicate Goal runs and records decision evidence", async () => {
+  const {
+    parseWorkflowSlashCommand,
+    workflowRecommendationAttentionRun,
+    workflowRecommendationForSlashCommand,
+    workflowRecommendationRunNeedsAttention,
+    workflowRecommendationTask,
+    workflowSlashCommandDecisionSnapshot,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/group/chat/panel/controller/room-workflow-composer-model.ts",
+  );
+
+  const command = parseWorkflowSlashCommand("/release-orchestrator ship 1.2");
+  assert.deepEqual(command, {
+    commandName: "release-orchestrator",
+    prompt: "ship 1.2",
+  });
+  assert.equal(
+    workflowRecommendationTask(command, "/release-orchestrator ship 1.2"),
+    "/release-orchestrator ship 1.2",
+  );
+
+  const recommendation = {
+    action: "recommend_workflows",
+    current_goal_run_preflight: {
+      count: 2,
+      goal_scope: "current_goal",
+      guidance: "inspect first",
+      items: [
+        {
+          created_at: "2026-07-21T00:00:00Z",
+          recovery: {
+            can_cancel: true,
+            can_pause: true,
+            can_redispatch_active: false,
+            can_resume: false,
+            can_retry: false,
+            next_action: "wait_for_active_nodes",
+            state: "running",
+          },
+          run_id: "run-active",
+          status: "running",
+          updated_at: "2026-07-21T00:00:00Z",
+          workflow_id: "wf-release",
+        },
+        {
+          created_at: "2026-07-20T00:00:00Z",
+          run_id: "run-done",
+          status: "succeeded",
+          updated_at: "2026-07-20T00:00:00Z",
+          workflow_id: "wf-release",
+        },
+      ],
+    },
+    decision_guidance: {
+      avoid_workflow_when: [],
+      selection_flow: [],
+      use_workflow_when: [],
+    },
+    domain: "workflow",
+    inferred_capabilities: ["workflow", "retry"],
+    items: [
+      {
+        current_goal_runs: [
+          {
+            created_at: "2026-07-21T00:00:00Z",
+            recovery: {
+              can_cancel: true,
+              can_pause: true,
+              can_redispatch_active: false,
+              can_resume: false,
+              can_retry: false,
+              next_action: "wait_for_active_nodes",
+              state: "running",
+            },
+            run_id: "run-active",
+            status: "running",
+            updated_at: "2026-07-21T00:00:00Z",
+            workflow_id: "wf-release",
+          },
+          {
+            created_at: "2026-07-20T00:00:00Z",
+            run_id: "run-done",
+            status: "succeeded",
+            updated_at: "2026-07-20T00:00:00Z",
+            workflow_id: "wf-release",
+          },
+        ],
+        match: {
+          confidence: "high",
+          matched_capabilities: ["workflow", "retry"],
+          matched_terms: ["release"],
+          reasons: ["command name"],
+          score: 24,
+        },
+        name: "release-orchestrator",
+        suggested_next_tools: [
+          { args: { workflow_id: "wf-release" }, name: "get_workflow_definition", reason: "inspect" },
+          { args: { run_id: "run-active" }, name: "get_workflow_run", reason: "recover" },
+          { args: { name: "release-orchestrator", workflow_id: "wf-release" }, name: "start_workflow", reason: "launch" },
+        ],
+        title: "Release Orchestrator",
+        workflow_id: "wf-release",
+      },
+    ],
+    requested_capabilities: ["workflow"],
+    scope: {
+      conversation_id: "conversation-1",
+      goal_id: "goal-1",
+      room_id: "room-1",
+    },
+    task: "/release-orchestrator ship 1.2",
+  };
+
+  const selected = workflowRecommendationForSlashCommand(recommendation, "release-orchestrator");
+  assert.equal(selected.workflow_id, "wf-release");
+  assert.equal(workflowRecommendationAttentionRun(selected)?.run_id, "run-active");
+  assert.equal(workflowRecommendationRunNeedsAttention(selected.current_goal_runs[0]), true);
+  assert.equal(workflowRecommendationRunNeedsAttention(selected.current_goal_runs[1]), false);
+
+  const snapshot = workflowSlashCommandDecisionSnapshot(recommendation, selected);
+  assert.deepEqual(snapshot.current_goal_run_preflight, {
+    count: 2,
+    goal_scope: "current_goal",
+    run_ids: ["run-active", "run-done"],
+  });
+  assert.equal(snapshot.selected.name, "release-orchestrator");
+  assert.deepEqual(snapshot.selected.current_goal_run_ids, ["run-active", "run-done"]);
+  assert.equal(snapshot.selected.suggested_next_tools[1].name, "get_workflow_run");
+  assert.equal(snapshot.trigger, "slash_command_preflight");
+});
+
 test("Room Workflow recovery controls separate checkpoint resume from active redispatch", async () => {
   const {
     workflowRunCanCancelFromSurface: canCancel,

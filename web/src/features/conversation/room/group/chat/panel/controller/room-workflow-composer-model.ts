@@ -1,0 +1,107 @@
+/**
+ * INPUT: Workflow slash-command text and shared Workflow recommendation payloads.
+ * OUTPUT: Pure composer decisions for duplicate-safe launch and run decision snapshots.
+ * POS: Room Workflow composer preflight model.
+ */
+
+import type {
+  WorkflowRecommendation,
+  WorkflowRecommendationList,
+  WorkflowRecommendationRunSummary,
+} from "@/types/conversation/workflow";
+
+const WORKFLOW_SLASH_COMMAND_PATTERN =
+  /^\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$/;
+
+const WORKFLOW_RUN_ATTENTION_STATUSES = new Set(["queued", "running", "paused"]);
+
+export interface ParsedWorkflowSlashCommand {
+  commandName: string;
+  prompt: string;
+}
+
+export function parseWorkflowSlashCommand(content: string): ParsedWorkflowSlashCommand | null {
+  const match = WORKFLOW_SLASH_COMMAND_PATTERN.exec(content.trim());
+  if (!match?.[1]) {
+    return null;
+  }
+  return {
+    commandName: match[1].toLowerCase(),
+    prompt: match[2]?.trim() ?? "",
+  };
+}
+
+export function workflowRecommendationTask(command: ParsedWorkflowSlashCommand, raw: string): string {
+  const prompt = command.prompt.trim();
+  if (prompt) {
+    return `/${command.commandName} ${prompt}`;
+  }
+  return raw.trim() || `/${command.commandName}`;
+}
+
+export function workflowRecommendationForSlashCommand(
+  recommendation: WorkflowRecommendationList | null,
+  commandName: string,
+): WorkflowRecommendation | null {
+  const normalizedCommand = normalizeWorkflowSlashCommandName(commandName);
+  if (!recommendation || !normalizedCommand) {
+    return null;
+  }
+  return recommendation.items.find((item) => normalizeWorkflowSlashCommandName(item.name) === normalizedCommand) ?? null;
+}
+
+export function workflowRecommendationAttentionRun(
+  item: WorkflowRecommendation | null,
+): WorkflowRecommendationRunSummary | null {
+  if (!item?.current_goal_runs?.length) {
+    return null;
+  }
+  return item.current_goal_runs.find(workflowRecommendationRunNeedsAttention) ?? null;
+}
+
+export function workflowRecommendationRunNeedsAttention(run: WorkflowRecommendationRunSummary): boolean {
+  if (WORKFLOW_RUN_ATTENTION_STATUSES.has(run.status)) {
+    return true;
+  }
+  const recovery = run.recovery;
+  return recovery?.can_resume === true ||
+    recovery?.can_retry === true ||
+    recovery?.can_redispatch_active === true;
+}
+
+export function workflowSlashCommandDecisionSnapshot(
+  recommendation: WorkflowRecommendationList | null,
+  selected: WorkflowRecommendation | null,
+): Record<string, unknown> | undefined {
+  if (!recommendation && !selected) {
+    return undefined;
+  }
+  const currentGoalRunPreflight = recommendation?.current_goal_run_preflight;
+  return {
+    current_goal_run_preflight: currentGoalRunPreflight
+      ? {
+          count: currentGoalRunPreflight.count,
+          goal_scope: currentGoalRunPreflight.goal_scope,
+          run_ids: currentGoalRunPreflight.items.map((run) => run.run_id),
+        }
+      : undefined,
+    selected: selected
+      ? {
+          current_goal_run_ids: selected.current_goal_runs?.map((run) => run.run_id) ?? [],
+          match: selected.match,
+          name: selected.name,
+          suggested_next_tools: selected.suggested_next_tools.map((tool) => ({
+            args: tool.args,
+            name: tool.name,
+            reason: tool.reason,
+          })),
+          workflow_id: selected.workflow_id,
+        }
+      : undefined,
+    trigger: "slash_command_preflight",
+  };
+}
+
+function normalizeWorkflowSlashCommandName(value: string): string {
+  return value.trim().replace(/^\/+/, "").toLowerCase();
+}

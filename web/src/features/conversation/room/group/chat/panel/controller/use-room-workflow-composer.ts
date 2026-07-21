@@ -1,6 +1,6 @@
 /**
  * INPUT: Current Room conversation identity and the ordinary message sender.
- * OUTPUT: Workflow slash-command suggestions, refresh command, and dispatch-aware sender.
+ * OUTPUT: Workflow slash-command suggestions, refresh command, and recommendation-preflight sender.
  * POS: Group Composer Workflow orchestration boundary.
  */
 
@@ -13,13 +13,18 @@ import {
   WORKFLOW_MUTATED_EVENT,
   createWorkflowCommandRunWithCurrentGoalApi,
   listWorkflowCommandsApi,
+  recommendWorkflowsWithCurrentGoalApi,
 } from "@/lib/api/conversation/workflow-api";
 import { ApiRequestError } from "@/lib/api/core/http-error";
 import { useI18n } from "@/shared/i18n/i18n-context";
 import type { AgentConversationSendOptions } from "@/types/agent/agent-conversation";
-
-const WORKFLOW_SLASH_COMMAND_PATTERN =
-  /^\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+([\s\S]*))?$/;
+import {
+  parseWorkflowSlashCommand,
+  workflowRecommendationAttentionRun,
+  workflowRecommendationForSlashCommand,
+  workflowRecommendationTask,
+  workflowSlashCommandDecisionSnapshot,
+} from "./room-workflow-composer-model";
 
 interface UseRoomWorkflowComposerOptions {
   activityKey: number;
@@ -94,8 +99,30 @@ export function useRoomWorkflowComposer({
       return;
     }
     try {
+      const recommendation = await recommendWorkflowsWithCurrentGoalApi({
+        capabilities: ["workflow"],
+        conversation_id: conversationId,
+        limit: 5,
+        room_id: roomId,
+        session_key: sessionKey,
+        task: workflowRecommendationTask(command, content),
+      });
+      const selectedRecommendation = workflowRecommendationForSlashCommand(
+        recommendation,
+        command.commandName,
+      );
+      if (workflowRecommendationAttentionRun(selectedRecommendation)) {
+        onOpenWorkflows?.();
+        return;
+      }
       await createWorkflowCommandRunWithCurrentGoalApi(command.commandName, {
         conversation_id: conversationId,
+        decision: {
+          workflow_recommendation: workflowSlashCommandDecisionSnapshot(
+            recommendation,
+            selectedRecommendation,
+          ),
+        },
         input: {
           args: command.prompt,
           command_name: command.commandName,
@@ -141,18 +168,4 @@ function workflowCommandBadges({
     badges.push(sourceLabel);
   }
   return badges;
-}
-
-function parseWorkflowSlashCommand(content: string): {
-  commandName: string;
-  prompt: string;
-} | null {
-  const match = WORKFLOW_SLASH_COMMAND_PATTERN.exec(content.trim());
-  if (!match?.[1]) {
-    return null;
-  }
-  return {
-    commandName: match[1].toLowerCase(),
-    prompt: match[2]?.trim() ?? "",
-  };
 }
