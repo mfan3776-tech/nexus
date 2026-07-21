@@ -674,6 +674,32 @@ test("Room Workflow event details expose child workflow and tool calls", async (
     details.includes("Tool publish (Notify)"),
     `expected tool call detail, got ${JSON.stringify(details)}`,
   );
+
+  const dispatchDetails = workflowEventDetails({
+    event_id: "event-2",
+    event_type: "node_dispatch_started",
+    message: "Workflow node dispatched to the Room runtime.",
+    payload: {
+      node_key: "audit",
+      attempt: 2,
+      phase: "Discovery",
+      agent_type: "code-modernization:legacy-analyst",
+      target_agent_ids: ["agent-worker"],
+    },
+    created_at: "2026-07-04T12:01:00Z",
+  });
+  for (const expected of [
+    "Node audit",
+    "Attempt 2",
+    "Phase Discovery",
+    "Agent type code-modernization:legacy-analyst",
+    "Targets agent-worker",
+  ]) {
+    assert.ok(
+      dispatchDetails.includes(expected),
+      `expected dispatch detail ${expected}, got ${JSON.stringify(dispatchDetails)}`,
+    );
+  }
 });
 
 test("real Room cancellation guidance is projected once into Amy Thread", async () => {

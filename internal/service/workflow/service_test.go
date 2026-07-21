@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -450,6 +451,7 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 				Key:       "v2:legacy-audit",
 				Prompt:    "audit legacy system",
 				Label:     "audit",
+				Phase:     "Discovery",
 				AgentType: "code-modernization:legacy-analyst",
 				Metadata: map[string]string{
 					"node_key":    "audit",
@@ -488,8 +490,16 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 		t.Fatalf("first target agent ids = %+v", firstRequest.TargetAgentIDs)
 	}
 	if firstRequest.InputOptions.Metadata["workflow_agent_type"] != "code-modernization:legacy-analyst" ||
+		firstRequest.InputOptions.Metadata["workflow_phase"] != "Discovery" ||
 		firstRequest.InputOptions.Metadata["target_agent_ids"] != "agent-worker" {
 		t.Fatalf("first metadata = %+v", firstRequest.InputOptions.Metadata)
+	}
+	dispatchEvent, ok := workflowRunEventByType(run.Events, "node_dispatch_started")
+	if !ok ||
+		dispatchEvent.Payload["agent_type"] != "code-modernization:legacy-analyst" ||
+		dispatchEvent.Payload["phase"] != "Discovery" ||
+		!workflowPayloadStringListEqual(dispatchEvent.Payload["target_agent_ids"], []string{"agent-worker"}) {
+		t.Fatalf("dispatch event = %+v", dispatchEvent)
 	}
 	firstRequest.EventObserver(ctx, protocol.EventMessage{
 		EventType:  protocol.EventTypeMessage,
@@ -523,10 +533,11 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 		t.Fatalf("failed node run = %+v", failedRun.NodeRuns[0])
 	}
 
-	if _, err = service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
+	retriedRun, err := service.RetryNodeRun(ctx, run.RunID, failedRun.NodeRuns[0].NodeRunID, protocol.RetryWorkflowNodeRunRequest{
 		OwnerUserID: "owner-1",
 		Reason:      "retry same target",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(room.requests) != 2 {
@@ -537,8 +548,16 @@ func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T)
 		t.Fatalf("retry target agent ids = %+v", retryRequest.TargetAgentIDs)
 	}
 	if retryRequest.InputOptions.Metadata["workflow_agent_type"] != "code-modernization:legacy-analyst" ||
+		retryRequest.InputOptions.Metadata["workflow_phase"] != "Discovery" ||
 		retryRequest.InputOptions.Metadata["target_agent_ids"] != "agent-worker" {
 		t.Fatalf("retry metadata = %+v", retryRequest.InputOptions.Metadata)
+	}
+	retryEvent, ok := workflowRunEventByType(retriedRun.Events, "node_retry_dispatched")
+	if !ok ||
+		retryEvent.Payload["agent_type"] != "code-modernization:legacy-analyst" ||
+		retryEvent.Payload["phase"] != "Discovery" ||
+		!workflowPayloadStringListEqual(retryEvent.Payload["target_agent_ids"], []string{"agent-worker"}) {
+		t.Fatalf("retry event = %+v", retryEvent)
 	}
 }
 
@@ -2492,7 +2511,8 @@ func TestRoomExecutorDispatchesRoomNode(t *testing.T) {
 	event, ok := workflowRunEventByType(run.Events, "node_room_dispatch_started")
 	if !ok ||
 		event.Payload["node_key"] != "synthesis" ||
-		event.Payload["call_key"] != "room:synthesis" {
+		event.Payload["call_key"] != "room:synthesis" ||
+		event.Payload["phase"] != "Synthesis" {
 		t.Fatalf("room dispatch event = %+v", event)
 	}
 }
@@ -7092,6 +7112,23 @@ func workflowStringSliceContains(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func workflowPayloadStringListEqual(value any, expected []string) bool {
+	switch typed := value.(type) {
+	case []string:
+		return reflect.DeepEqual(typed, expected)
+	case []any:
+		actual := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := workflowString(item); text != "" {
+				actual = append(actual, text)
+			}
+		}
+		return reflect.DeepEqual(actual, expected)
+	default:
+		return false
+	}
 }
 
 func workflowAnySliceContains(values []any, target string) bool {

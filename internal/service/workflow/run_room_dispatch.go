@@ -133,6 +133,8 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 		"call_index":       callIndex,
 		"label":            call.Label,
 		"checkpoint":       call.Checkpoint,
+		"phase":            call.Phase,
+		"agent_type":       workflowScriptRoomMetadata(call, "agent_type"),
 		"target_agent_ids": targetAgentIDs,
 	}
 	if redispatchSource != "" {

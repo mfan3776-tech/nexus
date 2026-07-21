@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show Claude Workflow `whenToUse` text in slash-command suggestions when synced workflows provide it.
 - Show Workflow script checkpoints, logs, agent calls, and completion values in Room run event details so long-running runs are easier to audit after resume or retry.
 - Show Workflow script phases separately from checkpoints in Room run event details.
+- Show Workflow node dispatch phase and agent type in Room run event details so Claude-style subagent routing remains auditable after retry or recovery.
 - Show Workflow resume, pause, cancel, retry, and target-agent event context in the Room Workflow timeline.
 - Show Workflow resume, pause, cancel, and retry actions explicitly in the Goal workflow activity rail.
 - Group Goal workflow activity by Workflow run so the Goal panel shows per-run phase, node progress, and retry attention instead of only the last few raw workflow events.

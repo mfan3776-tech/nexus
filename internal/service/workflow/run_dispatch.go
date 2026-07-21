@@ -1031,6 +1031,8 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		"call_index":       callIndex,
 		"label":            call.Label,
 		"checkpoint":       call.Checkpoint,
+		"phase":            call.Phase,
+		"agent_type":       call.AgentType,
 		"target_agent_ids": targetAgentIDs,
 	}
 	if redispatchSource != "" {

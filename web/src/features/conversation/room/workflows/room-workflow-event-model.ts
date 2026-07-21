@@ -28,6 +28,14 @@ export function workflowEventDetails(event: WorkflowEvent): string[] {
   if (attempt) {
     details.push(`Attempt ${attempt}`);
   }
+  const phase = stringRecordValue(payload, "phase");
+  if (phase) {
+    details.push(`Phase ${phase}`);
+  }
+  const agentType = stringRecordValue(payload, "agent_type");
+  if (agentType) {
+    details.push(`Agent type ${agentType}`);
+  }
   const targetAgentIds = workflowEventStrings(payload.target_agent_ids);
   if (targetAgentIds.length > 0) {
     details.push(workflowEventListDetail("Targets", targetAgentIds, targetAgentIds.length));

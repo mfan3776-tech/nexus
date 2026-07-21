@@ -231,6 +231,8 @@ func (s *Service) dispatchRetriedNodeRun(
 			"retry_of_node_run_id": previous.NodeRunID,
 			"node_key":             retry.NodeKey,
 			"attempt":              retry.Attempt,
+			"phase":                retryWorkflowString(retry, "phase"),
+			"agent_type":           retryWorkflowString(retry, "agent_type"),
 			"target_agent_ids":     targetAgentIDs,
 		},
 		CreatedAt: now,
