@@ -49,6 +49,12 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if event.Attempt > 0 {
 		payload["attempt"] = event.Attempt
 	}
+	if phase := strings.TrimSpace(event.Phase); phase != "" {
+		payload["phase"] = phase
+	}
+	if agentType := strings.TrimSpace(event.AgentType); agentType != "" {
+		payload["agent_type"] = agentType
+	}
 	if roomID := strings.TrimSpace(event.RoomID); roomID != "" {
 		payload["room_id"] = roomID
 	}

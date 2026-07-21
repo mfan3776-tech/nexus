@@ -356,7 +356,8 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
       node_run_id: "node-run-verify",
       node_status: "failed",
       attempt: 2,
-      latest_phase: "Verification",
+      phase: "Verification",
+      agent_type: "code-modernization:legacy-analyst",
       node_count: 4,
       active_node_count: 1,
       completed_node_count: 3,
@@ -403,6 +404,7 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.deepEqual(activities[1].retryableNodeRunIds, ["node-run-verify"]);
   assert.equal(activities[1].latestAttempt, 2);
   assert.equal(activities[1].latestPhase, "Verification");
+  assert.equal(activities[1].latestAgentType, "code-modernization:legacy-analyst");
   assert.equal(activities[1].commandName, "modernize-harden");
   assert.equal(goalWorkflowRecoveryAction(activities[1]), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activities[1]), "retry:run-a:node-run-verify");

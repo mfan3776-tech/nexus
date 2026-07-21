@@ -41,7 +41,12 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 			},
 			{NodeRunID: "node-stale-failed", NodeKey: "succeeded", Attempt: 1, Status: protocol.WorkflowNodeRunStatusFailed},
 			{NodeRunID: "node-succeeded", NodeKey: "succeeded", Attempt: 2, Status: protocol.WorkflowNodeRunStatusSucceeded},
-			{NodeRunID: "node-failed", NodeKey: "failed", Status: protocol.WorkflowNodeRunStatusFailed},
+			{
+				NodeRunID: "node-failed",
+				NodeKey:   "failed",
+				Status:    protocol.WorkflowNodeRunStatusFailed,
+				Input:     map[string]any{"phase": "Verification", "agent_type": "code-modernization:legacy-analyst"},
+			},
 			{NodeRunID: "node-skipped", NodeKey: "skipped", Status: protocol.WorkflowNodeRunStatusSkipped},
 		},
 	}
@@ -60,6 +65,8 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 		event.CommandName != "deep-research" ||
 		event.NodeRunID != "node-failed" ||
 		event.NodeKey != "failed" ||
+		event.Phase != "Verification" ||
+		event.AgentType != "code-modernization:legacy-analyst" ||
 		event.Status != protocol.WorkflowRunStatusRunning ||
 		event.NodeStatus != protocol.WorkflowNodeRunStatusFailed ||
 		event.LatestPhase != "Verify" ||

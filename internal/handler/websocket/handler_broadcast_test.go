@@ -26,6 +26,8 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		NodeRunID:                   "node-run-1",
 		NodeKey:                     "verify",
 		Attempt:                     2,
+		Phase:                       "Verification",
+		AgentType:                   "code-modernization:legacy-analyst",
 		RoomID:                      "room-1",
 		ConversationID:              "conversation-1",
 		GoalID:                      "goal-1",
@@ -60,6 +62,8 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["command_name"] != "deep-research" ||
 			event.Data["node_key"] != "verify" ||
 			event.Data["attempt"] != 2 ||
+			event.Data["phase"] != "Verification" ||
+			event.Data["agent_type"] != "code-modernization:legacy-analyst" ||
 			event.Data["goal_id"] != "goal-1" ||
 			event.Data["goal_task_id"] != "goal-task-1" ||
 			event.Data["latest_phase"] != "Verify" ||

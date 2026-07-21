@@ -66,6 +66,8 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		NodeRunID:      strings.TrimSpace(nodeRun.NodeRunID),
 		NodeKey:        strings.TrimSpace(nodeRun.NodeKey),
 		Attempt:        nodeRun.Attempt,
+		Phase:          workflowNodeRunPhase(nodeRun),
+		AgentType:      workflowNodeRunAgentType(nodeRun),
 		RoomID:         strings.TrimSpace(run.RoomID),
 		ConversationID: strings.TrimSpace(run.ConversationID),
 		GoalID:         strings.TrimSpace(run.GoalID),
@@ -76,6 +78,17 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 	}
 	workflowApplyRunSnapshot(&event, run)
 	s.notifier.NotifyWorkflowChanged(ctx, event)
+}
+
+func workflowNodeRunPhase(nodeRun protocol.WorkflowNodeRun) string {
+	return strings.TrimSpace(workflowString(nodeRun.Input["phase"]))
+}
+
+func workflowNodeRunAgentType(nodeRun protocol.WorkflowNodeRun) string {
+	return strings.TrimSpace(workflowFirstNonEmpty(
+		workflowString(nodeRun.Input["agent_type"]),
+		workflowString(nodeRun.Input["workflow_agent_type"]),
+	))
 }
 
 func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.WorkflowRun) {

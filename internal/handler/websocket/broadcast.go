@@ -90,6 +90,8 @@ func (h *Handler) BroadcastWorkflowChanged(ctx context.Context, event protocol.W
 		"node_run_id":                    strings.TrimSpace(event.NodeRunID),
 		"node_key":                       strings.TrimSpace(event.NodeKey),
 		"attempt":                        event.Attempt,
+		"phase":                          strings.TrimSpace(event.Phase),
+		"agent_type":                     strings.TrimSpace(event.AgentType),
 		"room_id":                        strings.TrimSpace(event.RoomID),
 		"conversation_id":                strings.TrimSpace(event.ConversationID),
 		"goal_id":                        strings.TrimSpace(event.GoalID),

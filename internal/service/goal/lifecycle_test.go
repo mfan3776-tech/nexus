@@ -294,6 +294,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		NodeRunID:                   "node-run-1",
 		NodeKey:                     "verify",
 		Attempt:                     2,
+		Phase:                       "Verification",
+		AgentType:                   "code-modernization:legacy-analyst",
 		RoomID:                      "room-1",
 		ConversationID:              "conversation-1",
 		GoalID:                      created.ID,
@@ -333,6 +335,8 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["command_name"] != "deep-research" ||
 		events[1].Payload["node_key"] != "verify" ||
 		events[1].Payload["attempt"] != 2 ||
+		events[1].Payload["phase"] != "Verification" ||
+		events[1].Payload["agent_type"] != "code-modernization:legacy-analyst" ||
 		events[1].Payload["latest_phase"] != "Verify" ||
 		events[1].Payload["recovery_state"] != "retryable_node" ||
 		events[1].Payload["recovery_next_action"] != "retry_workflow_node" ||
@@ -341,9 +345,9 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["recovery_can_redispatch_active"] != true ||
 		events[1].Payload["recovery_can_pause"] != true ||
 		events[1].Payload["recovery_can_cancel"] != true ||
-			!reflect.DeepEqual(events[1].Payload["active_node_run_ids"], []string{"node-active"}) ||
-			!reflect.DeepEqual(events[1].Payload["redispatch_active_node_run_ids"], []string{"node-active"}) ||
-			!reflect.DeepEqual(events[1].Payload["retryable_node_run_ids"], []string{"node-retry"}) ||
+		!reflect.DeepEqual(events[1].Payload["active_node_run_ids"], []string{"node-active"}) ||
+		!reflect.DeepEqual(events[1].Payload["redispatch_active_node_run_ids"], []string{"node-active"}) ||
+		!reflect.DeepEqual(events[1].Payload["retryable_node_run_ids"], []string{"node-retry"}) ||
 		events[1].Payload["node_count"] != 4 ||
 		events[1].Payload["active_node_count"] != 1 ||
 		events[1].Payload["completed_node_count"] != 3 ||

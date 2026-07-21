@@ -19,6 +19,7 @@ export interface GoalWorkflowActivity {
   latestNodeKey: string;
   latestNodeRunId: string;
   latestAttempt: number | null;
+  latestAgentType: string;
   nodeCount: number;
   activeNodeCount: number;
   completedNodeCount: number;
@@ -47,6 +48,7 @@ interface MutableWorkflowActivity {
   commandName: string;
   events: GoalEvent[];
   latestAttempt: number | null;
+  latestAgentType: string;
   latestNodeKey: string;
   latestNodeRunId: string;
   latestPhase: string;
@@ -112,6 +114,7 @@ function createActivityGroup(
     commandName: "",
     events: [],
     latestAttempt: null,
+    latestAgentType: "",
     latestNodeKey: "",
     latestNodeRunId: "",
     latestPhase: "",
@@ -146,7 +149,8 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   activity.runId = payloadString(event, "run_id") || activity.runId;
   activity.action = payloadString(event, "action") || activity.action;
   activity.commandName = payloadString(event, "command_name") || activity.commandName;
-  activity.latestPhase = payloadString(event, "latest_phase") || activity.latestPhase;
+  activity.latestPhase = payloadString(event, "latest_phase") || payloadString(event, "phase") || activity.latestPhase;
+  activity.latestAgentType = payloadString(event, "agent_type") || activity.latestAgentType;
   activity.status = payloadWorkflowRunStatus(event) || activity.status;
   activity.nodeCount = payloadNumber(event, "node_count") ?? activity.nodeCount;
   const activeNodeCount = payloadNumber(event, "active_node_count");
@@ -228,6 +232,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     failedNodeCount,
     id: activity.runId || activity.workflowId || activity.events[activity.events.length - 1]?.id || "workflow",
     latestAttempt: activity.latestAttempt,
+    latestAgentType: activity.latestAgentType,
     latestNodeKey: activity.latestNodeKey,
     latestNodeRunId: activity.latestNodeRunId,
     latestPhase: activity.latestPhase,

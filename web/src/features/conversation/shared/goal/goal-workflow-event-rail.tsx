@@ -171,8 +171,21 @@ function activityLabel(activity: GoalWorkflowActivity): string {
 
 function activityContext(activity: GoalWorkflowActivity): string {
   const recoveryLabel = recoveryActionLabel(activity.recoveryNextAction);
+  const routeLabel = activity.latestAgentType ? `agent ${activity.latestAgentType}` : "";
+  if (activity.latestPhase && routeLabel && recoveryLabel) {
+    return `${activity.latestPhase} · ${routeLabel} · ${recoveryLabel}`;
+  }
+  if (activity.latestPhase && routeLabel) {
+    return `${activity.latestPhase} · ${routeLabel}`;
+  }
   if (activity.latestPhase && recoveryLabel) {
     return `${activity.latestPhase} · ${recoveryLabel}`;
+  }
+  if (routeLabel && recoveryLabel) {
+    return `${routeLabel} · ${recoveryLabel}`;
+  }
+  if (routeLabel) {
+    return routeLabel;
   }
   if (recoveryLabel) {
     return recoveryLabel;
@@ -208,6 +221,7 @@ function activityTitle(activity: GoalWorkflowActivity): string {
   const parts = [
     activity.runId ? `Workflow run ${activity.runId}` : "",
     activity.latestPhase ? `phase ${activity.latestPhase}` : "",
+    activity.latestAgentType ? `agent ${activity.latestAgentType}` : "",
     activity.latestNodeKey ? `node ${activity.latestNodeKey}` : "",
     activity.recoveryState ? `recovery ${activity.recoveryState}` : "",
     activity.recoveryNextAction ? `next ${activity.recoveryNextAction}` : "",
