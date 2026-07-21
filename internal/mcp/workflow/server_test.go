@@ -747,6 +747,33 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 			WorkflowID:   "wf-note",
 			Enabled:      true,
 		},
+	}}, runs: protocol.WorkflowRunList{Items: []protocol.WorkflowRun{
+		{
+			RunID:          "run-release-existing",
+			WorkflowID:     "wf-release",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"command_name": "release-orchestrator"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{
+					NodeRunID: "node-release-failed",
+					NodeKey:   "verify",
+					Attempt:   1,
+					Status:    protocol.WorkflowNodeRunStatusFailed,
+				},
+			},
+		},
+		{
+			RunID:          "run-note",
+			WorkflowID:     "wf-note",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusSucceeded,
+			Input:          map[string]any{"command_name": "daily-note"},
+		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "recommend_workflows", map[string]any{
 		"task":         "Plan a long-running release verification with subagent fan-out, checkpoint resume, retry, and human approval.",
@@ -758,6 +785,14 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 	}
 	if svc.listOwnerUserID != "user-1" || svc.listRoomID != "room-1" || svc.listAuthUserID != "user-1" {
 		t.Fatalf("scope 未注入: owner=%s room=%s auth=%s", svc.listOwnerUserID, svc.listRoomID, svc.listAuthUserID)
+	}
+	if svc.getOwnerUserID != "user-1" ||
+		svc.listRunRoomID != "room-1" ||
+		svc.listRunConvID != "conversation-1" ||
+		svc.listRunGoalID != "goal-1" ||
+		svc.listRunLimit != 10 {
+		t.Fatalf("recommend run preflight scope 不正确: owner=%s room=%s conv=%s goal=%s limit=%d",
+			svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunGoalID, svc.listRunLimit)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
@@ -785,6 +820,16 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 	if first["name"] != "release-orchestrator" || first["workflow_id"] != "wf-release" {
 		t.Fatalf("recommend 排序/过滤不正确: %+v", payload["items"])
 	}
+	currentGoalRuns := first["current_goal_runs"].([]any)
+	if len(currentGoalRuns) != 1 ||
+		currentGoalRuns[0].(map[string]any)["run_id"] != "run-release-existing" ||
+		currentGoalRuns[0].(map[string]any)["workflow_id"] != "wf-release" {
+		t.Fatalf("recommend 应内嵌匹配的 current Goal runs: %+v", currentGoalRuns)
+	}
+	existingRunRecovery := currentGoalRuns[0].(map[string]any)["recovery"].(map[string]any)
+	if existingRunRecovery["state"] != "retryable_node" || existingRunRecovery["next_action"] != "retry_workflow_node" {
+		t.Fatalf("recommend current Goal run 应带 recovery 投影: %+v", existingRunRecovery)
+	}
 	match := first["match"].(map[string]any)
 	if match["confidence"] != "high" {
 		t.Fatalf("recommend confidence = %+v", match)
@@ -800,14 +845,16 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 		t.Fatalf("recommend reasons 应输出给模型判断: %+v", match)
 	}
 	nextTools := first["suggested_next_tools"].([]any)
-	if len(nextTools) != 3 {
+	if len(nextTools) != 4 {
 		t.Fatalf("recommend next tools = %+v", nextTools)
 	}
 	inspect := nextTools[0].(map[string]any)
 	runPreflight := nextTools[1].(map[string]any)
-	start := nextTools[2].(map[string]any)
+	existingRunInspect := nextTools[2].(map[string]any)
+	start := nextTools[3].(map[string]any)
 	inspectArgs := inspect["args"].(map[string]any)
 	runPreflightArgs := runPreflight["args"].(map[string]any)
+	existingRunInspectArgs := existingRunInspect["args"].(map[string]any)
 	startArgs := start["args"].(map[string]any)
 	if inspect["name"] != "get_workflow_definition" ||
 		inspectArgs["workflow_id"] != "wf-release" ||
@@ -815,12 +862,15 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 		runPreflight["name"] != "list_workflow_runs" ||
 		runPreflightArgs["goal_scope"] != "current_goal" ||
 		runPreflightArgs["limit"] != float64(10) ||
+		existingRunInspect["name"] != "get_workflow_run" ||
+		existingRunInspectArgs["run_id"] != "run-release-existing" ||
+		existingRunInspectArgs["goal_scope"] != "current_goal" ||
 		start["name"] != "start_workflow" ||
 		startArgs["workflow_id"] != "wf-release" ||
 		startArgs["name"] != "release-orchestrator" ||
 		start["argument_hint"] == "" ||
 		start["requires_command_orchestration"] != true {
-		t.Fatalf("recommend suggested tools 不正确: inspect=%+v runPreflight=%+v start=%+v", inspect, runPreflight, start)
+		t.Fatalf("recommend suggested tools 不正确: inspect=%+v runPreflight=%+v existingRun=%+v start=%+v", inspect, runPreflight, existingRunInspect, start)
 	}
 	guidance := payload["decision_guidance"].(map[string]any)
 	if len(guidance["use_workflow_when"].([]any)) == 0 || len(guidance["avoid_workflow_when"].([]any)) == 0 {
@@ -829,6 +879,10 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 	selectionFlow := guidance["selection_flow"].([]any)
 	if !workflowTestAnySliceContains(selectionFlow, "Use list_workflow_runs with goal_scope=current_goal before starting a new run when a Goal is active, so existing runs can be recovered, waited on, or reused.") {
 		t.Fatalf("recommend selection flow 缺少 active Goal run preflight: %+v", selectionFlow)
+	}
+	preflight := payload["current_goal_run_preflight"].(map[string]any)
+	if preflight["goal_scope"] != "current_goal" || preflight["count"] != float64(2) {
+		t.Fatalf("recommend current Goal run preflight 不正确: %+v", preflight)
 	}
 }
 

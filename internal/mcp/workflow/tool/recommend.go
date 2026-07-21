@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	defaultWorkflowRecommendationLimit = 5
-	maxWorkflowRecommendationLimit     = 10
+	defaultWorkflowRecommendationLimit             = 5
+	defaultWorkflowRecommendationRunPreflightLimit = 10
+	maxWorkflowRecommendationLimit                 = 10
+	workflowRecommendationExistingRunLimit         = 3
 )
 
 type workflowRecommendation struct {
@@ -81,6 +83,10 @@ func recommendWorkflows(svc contract.Service, sctx contract.ServerContext) sdkto
 				inferredCapabilities,
 				workflowRecommendationLimit(args),
 			)
+			currentGoalRuns, err := workflowRecommendationCurrentGoalRuns(ctx, svc, sctx, ownerUserID, roomID, conversationID)
+			if err != nil {
+				return errorResult(err), nil
+			}
 			payload := map[string]any{
 				"domain":                 "workflow",
 				"action":                 "recommend_workflows",
@@ -89,7 +95,10 @@ func recommendWorkflows(svc contract.Service, sctx contract.ServerContext) sdkto
 				"decision_guidance":      workflowRecommendationDecisionGuidance(sctx),
 				"requested_capabilities": requestedCapabilities,
 				"inferred_capabilities":  inferredCapabilities,
-				"items":                  workflowRecommendationOutputs(recommendations, sctx),
+				"items":                  workflowRecommendationOutputs(recommendations, sctx, currentGoalRuns),
+			}
+			if currentGoalRuns != nil {
+				payload["current_goal_run_preflight"] = workflowRecommendationRunPreflightOutput(currentGoalRuns)
 			}
 			if len(recommendations) == 0 {
 				payload["fallback"] = workflowRecommendationFallback()
@@ -183,10 +192,11 @@ func workflowRecommendationScore(
 	}
 }
 
-func workflowRecommendationOutputs(items []workflowRecommendation, sctx contract.ServerContext) []map[string]any {
+func workflowRecommendationOutputs(items []workflowRecommendation, sctx contract.ServerContext, currentGoalRuns []protocol.WorkflowRun) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		output := workflowCommandOutput(item.Command)
+		existingRuns := workflowRecommendationMatchingRuns(item.Command, currentGoalRuns, workflowRecommendationExistingRunLimit)
 		output["match"] = map[string]any{
 			"score":                item.Match.Score,
 			"confidence":           item.Match.Confidence,
@@ -194,13 +204,17 @@ func workflowRecommendationOutputs(items []workflowRecommendation, sctx contract
 			"matched_capabilities": item.Match.MatchedCapabilities,
 			"matched_terms":        item.Match.MatchedTerms,
 		}
-		output["suggested_next_tools"] = workflowRecommendationNextTools(item.Command, sctx)
+		if len(existingRuns) > 0 {
+			output["current_goal_runs"] = workflowRunSummaries(existingRuns)
+			output["existing_run_guidance"] = "Inspect or recover these current Goal-bound workflow runs before starting another run for the same reusable workflow."
+		}
+		output["suggested_next_tools"] = workflowRecommendationNextTools(item.Command, sctx, existingRuns)
 		result = append(result, output)
 	}
 	return result
 }
 
-func workflowRecommendationNextTools(command protocol.WorkflowCommand, sctx contract.ServerContext) []map[string]any {
+func workflowRecommendationNextTools(command protocol.WorkflowCommand, sctx contract.ServerContext, existingRuns []protocol.WorkflowRun) []map[string]any {
 	inspectArgs := map[string]any{
 		"workflow_id":          command.WorkflowID,
 		"include_script":       false,
@@ -220,6 +234,18 @@ func workflowRecommendationNextTools(command protocol.WorkflowCommand, sctx cont
 	if runPreflight := workflowRecommendationRunPreflightTool(sctx); runPreflight != nil {
 		tools = append(tools, runPreflight)
 	}
+	for _, run := range existingRuns {
+		if runID := strings.TrimSpace(run.RunID); runID != "" {
+			tools = append(tools, map[string]any{
+				"name": "get_workflow_run",
+				"args": map[string]any{
+					"run_id":     runID,
+					"goal_scope": "current_goal",
+				},
+				"reason": "Inspect this existing current Goal workflow run and follow recovery.suggested_actions before starting another run.",
+			})
+		}
+	}
 	tools = append(tools,
 		map[string]any{
 			"name":   "start_workflow",
@@ -237,6 +263,66 @@ func workflowRecommendationNextTools(command protocol.WorkflowCommand, sctx cont
 		tools[len(tools)-1]["requires_command_orchestration"] = true
 	}
 	return tools
+}
+
+func workflowRecommendationCurrentGoalRuns(
+	ctx context.Context,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	ownerUserID string,
+	roomID string,
+	conversationID string,
+) ([]protocol.WorkflowRun, error) {
+	goalID := strings.TrimSpace(sctx.CurrentGoalID)
+	if goalID == "" {
+		return nil, nil
+	}
+	runs, err := svc.ListRoomRuns(
+		scopedToolContext(ctx, sctx),
+		ownerUserID,
+		roomID,
+		conversationID,
+		goalID,
+		defaultWorkflowRecommendationRunPreflightLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if runs.Items == nil {
+		return []protocol.WorkflowRun{}, nil
+	}
+	return runs.Items, nil
+}
+
+func workflowRecommendationRunPreflightOutput(runs []protocol.WorkflowRun) map[string]any {
+	return map[string]any{
+		"goal_scope": "current_goal",
+		"count":      len(runs),
+		"items":      workflowRunSummaries(runs),
+		"guidance":   "Review current Goal workflow runs before starting another long-running workflow; recover, wait, retry, resume, pause, or cancel existing runs when their recovery.suggested_actions say so.",
+	}
+}
+
+func workflowRecommendationMatchingRuns(command protocol.WorkflowCommand, runs []protocol.WorkflowRun, limit int) []protocol.WorkflowRun {
+	if len(runs) == 0 || limit <= 0 {
+		return nil
+	}
+	workflowID := strings.TrimSpace(command.WorkflowID)
+	commandName := strings.TrimSpace(command.CommandName)
+	result := make([]protocol.WorkflowRun, 0, limit)
+	for _, run := range runs {
+		if workflowID != "" && strings.TrimSpace(run.WorkflowID) == workflowID {
+			result = append(result, run)
+		} else if commandName != "" && strings.EqualFold(workflowStringValue(run.Input["command_name"]), commandName) {
+			result = append(result, run)
+		} else {
+			continue
+		}
+		if len(result) >= limit {
+			break
+		}
+	}
+	return result
 }
 
 func workflowRecommendationRunPreflightTool(sctx contract.ServerContext) map[string]any {
