@@ -260,6 +260,78 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
   assert.match(rows.find((row) => row.key === "next_tools")?.value ?? "", /get_workflow_run/);
 });
 
+test("Workflow command center summarizes live runs and runtime contracts", async () => {
+  const {
+    workflowCommandCenterMetrics,
+    workflowRuntimeContractFromDefinition,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-command-center-model.ts",
+  );
+
+  const definition = {
+    command_enabled: true,
+    command_name: "compose-flow",
+    metadata: {
+      recovery_rules: [
+        { detail: "Keep helper call keys stable across reruns.", title: "Stable keys define the DAG identity" },
+      ],
+      runtime_helpers: [
+        {
+          name: "slash",
+          recovery_behavior: "Child workflow results replay into the parent script.",
+          signature: "slash(command, args, options)",
+        },
+      ],
+    },
+  };
+  const runs = [
+    {
+      created_at: "2026-07-21T00:00:00Z",
+      recovery: {
+        can_redispatch_active: false,
+        can_resume: false,
+        can_retry: true,
+        next_action: "retry_workflow_node",
+        retryable_node_run_ids: ["node-failed"],
+      },
+      status: "failed",
+      updated_at: "2026-07-21T01:00:00Z",
+    },
+    {
+      created_at: "2026-07-21T00:10:00Z",
+      recovery: {
+        can_redispatch_active: false,
+        can_resume: false,
+        can_retry: false,
+        next_action: "wait_for_active_nodes",
+      },
+      run_id: "run-latest",
+      status: "running",
+      updated_at: "2026-07-21T02:00:00Z",
+    },
+  ];
+
+  const metrics = workflowCommandCenterMetrics(definition, runs, {
+    active: "Active",
+    command: "Command",
+    next: "Next",
+    noCommand: "No command",
+    recovery: "Recovery",
+    runs: "Runs",
+  });
+  assert.equal(metrics.find((metric) => metric.key === "command")?.value, "/compose-flow");
+  assert.equal(metrics.find((metric) => metric.key === "runs")?.value, "2");
+  assert.equal(metrics.find((metric) => metric.key === "active")?.value, "1");
+  assert.equal(metrics.find((metric) => metric.key === "recovery")?.value, "1");
+  assert.equal(metrics.find((metric) => metric.key === "next")?.value, "Wait For Active Nodes");
+  assert.equal(metrics.find((metric) => metric.key === "next")?.title, "run-latest");
+
+  const contract = workflowRuntimeContractFromDefinition(definition);
+  assert.equal(contract.helpers[0].name, "slash");
+  assert.equal(contract.helpers[0].signature, "slash(command, args, options)");
+  assert.equal(contract.recoveryRules[0].title, "Stable keys define the DAG identity");
+});
+
 test("Workflow surface focus requests match context and lift the target run", async () => {
   const {
     workflowRunFocusMatchesContext,

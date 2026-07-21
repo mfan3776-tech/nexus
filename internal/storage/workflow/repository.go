@@ -348,23 +348,29 @@ func (r *Repository) ListDefinitions(ctx context.Context, ownerUserID string, ro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	items := make([]protocol.WorkflowDefinition, 0)
 	for rows.Next() {
 		item, scanErr := scanDefinition(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
-		nodes, nodeErr := r.ListNodes(ctx, item.WorkflowID)
-		if nodeErr != nil {
-			return nil, nodeErr
-		}
-		item.Nodes = nodes
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		nodes, nodeErr := r.ListNodes(ctx, items[i].WorkflowID)
+		if nodeErr != nil {
+			return nil, nodeErr
+		}
+		items[i].Nodes = nodes
 	}
 	return items, nil
 }

@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
@@ -18,6 +20,8 @@ import (
 var workflowMetaPattern = regexp.MustCompile(`(?m)\bmeta\s*=`)
 var workflowPhasesPattern = regexp.MustCompile(`(?m)\bphases\s*:`)
 var workflowCommandArgsPattern = regexp.MustCompile(`(?m)\bargs\s*:`)
+
+const workflowFileSyncRequestTimeout = 1500 * time.Millisecond
 
 type workflowCommandAlias struct {
 	CommandName     string
@@ -56,6 +60,23 @@ func (s *Service) SetWorkflowFileDirs(dirs []string) {
 	s.workflowFileDirs = compactWorkflowDirs(expandWorkflowDirGlobs(dirs))
 }
 
+func (s *Service) syncFileDefinitionsForRequest(ctx context.Context, ownerUserID string) (map[string]struct{}, error) {
+	timeout := s.fileSyncTimeout
+	if timeout <= 0 {
+		timeout = workflowFileSyncRequestTimeout
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	seen, err := s.syncFileDefinitions(syncCtx, ownerUserID)
+	if err == nil {
+		return seen, nil
+	}
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil
+	}
+	return seen, err
+}
+
 func (s *Service) syncFileDefinitions(ctx context.Context, ownerUserID string) (map[string]struct{}, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if s == nil || s.repo == nil || ownerUserID == "" || len(s.workflowFileDirs) == 0 {
@@ -63,6 +84,9 @@ func (s *Service) syncFileDefinitions(ctx context.Context, ownerUserID string) (
 	}
 	seen := map[string]struct{}{}
 	for _, dir := range s.workflowFileDirs {
+		if err := ctx.Err(); err != nil {
+			return seen, err
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if os.IsNotExist(err) || os.IsPermission(err) {
@@ -73,6 +97,9 @@ func (s *Service) syncFileDefinitions(ctx context.Context, ownerUserID string) (
 		for _, entry := range entries {
 			if entry.IsDir() {
 				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return seen, err
 			}
 			path := filepath.Join(dir, entry.Name())
 			var definition protocol.WorkflowDefinition

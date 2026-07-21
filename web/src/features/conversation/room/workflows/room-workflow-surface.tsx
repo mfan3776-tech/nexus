@@ -80,6 +80,12 @@ import {
   workflowRunLaunchDecisionRows,
   type WorkflowLaunchDecisionRow,
 } from "./room-workflow-decision-model";
+import {
+  workflowCommandCenterMetrics,
+  workflowRuntimeContractFromDefinition,
+  type WorkflowCommandCenterMetric,
+  type WorkflowRuntimeContract,
+} from "./room-workflow-command-center-model";
 import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
 import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
@@ -927,6 +933,15 @@ function WorkflowDetail({
   const command_warning = workflow_definition_command_warning(definition, (command) =>
     t("room.workflow_command_conflict", { command }),
   );
+  const command_center_metrics = workflowCommandCenterMetrics(definition, runs, {
+    active: t("room.workflow_command_center_active"),
+    command: t("room.workflow_command_center_command"),
+    next: t("room.workflow_command_center_next"),
+    noCommand: t("room.workflow_command_center_no_command"),
+    recovery: t("room.workflow_command_center_recovery"),
+    runs: t("room.workflow_command_center_runs"),
+  });
+  const runtime_contract = workflowRuntimeContractFromDefinition(definition);
   const is_file_workflow = definition.metadata?.source === "file";
   const can_run = definition.status === "active";
   const [is_editing, set_is_editing] = useState(false);
@@ -1060,6 +1075,8 @@ function WorkflowDetail({
         </div>
       </div>
 
+      <WorkflowCommandCenter metrics={command_center_metrics} />
+
       {capabilities.length > 0 ? (
         <section className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
@@ -1069,6 +1086,8 @@ function WorkflowDetail({
           <WorkflowCapabilityStrip capabilities={capabilities} />
         </section>
       ) : null}
+
+      <WorkflowRuntimeContractPanel contract={runtime_contract} />
 
       {claude_trace ? (
         <WorkflowClaudeTracePanel trace={claude_trace} />
@@ -1188,6 +1207,136 @@ function WorkflowDetail({
       </section>
     </div>
   );
+}
+
+function WorkflowCommandCenter({ metrics }: { metrics: WorkflowCommandCenterMetric[] }) {
+  const { t } = useI18n();
+  return (
+    <section className="rounded-[8px] border border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,#141413_3%,var(--surface-panel-background)_97%)] px-3 py-2.5">
+      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
+        <Command className="h-3.5 w-3.5 text-[var(--accent)]" />
+        {t("room.workflow_command_center")}
+      </div>
+      <div className="grid min-w-0 grid-cols-5 gap-2 max-xl:grid-cols-3 max-sm:grid-cols-2">
+        {metrics.map((metric) => {
+          const Icon = workflow_command_center_icon(metric);
+          return (
+            <div
+              className={cn(
+                "min-w-0 rounded-[7px] border px-2.5 py-2",
+                workflow_command_center_tone_class(metric.tone),
+              )}
+              key={metric.key}
+              title={metric.title ?? metric.value}
+            >
+              <div className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase text-(--text-soft)">
+                <Icon className="h-3 w-3 shrink-0 text-(--icon-muted)" />
+                <span className="truncate">{metric.label}</span>
+              </div>
+              <div className="mt-1 truncate text-[13px] font-black tabular-nums text-(--text-strong)">
+                {metric.value}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function WorkflowRuntimeContractPanel({ contract }: { contract: WorkflowRuntimeContract }) {
+  const { t } = useI18n();
+  if (contract.helpers.length === 0 && contract.recoveryRules.length === 0) {
+    return null;
+  }
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase text-(--text-soft)">
+        <Command className="h-3.5 w-3.5 text-(--icon-muted)" />
+        {t("room.workflow_runtime_contract")}
+      </div>
+      <div className="grid min-w-0 grid-cols-2 gap-3 max-xl:grid-cols-1">
+        {contract.helpers.length > 0 ? (
+          <div className="min-w-0 rounded-[8px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-3 py-2.5">
+            <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+              {t("room.workflow_runtime_helpers")}
+            </div>
+            <div className="space-y-1.5">
+              {contract.helpers.slice(0, 6).map((helper) => (
+                <div className="min-w-0" key={helper.key} title={helper.description || helper.recoveryBehavior}>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Wrench className="h-3 w-3 shrink-0 text-(--icon-muted)" />
+                    <code className="truncate text-[11.5px] font-semibold text-(--text-strong)">
+                      {helper.signature || helper.name}
+                    </code>
+                  </div>
+                  {helper.recoveryBehavior || helper.description ? (
+                    <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-4 text-(--text-soft)">
+                      {helper.recoveryBehavior || helper.description}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {contract.recoveryRules.length > 0 ? (
+          <div className="min-w-0 rounded-[8px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-3 py-2.5">
+            <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+              {t("room.workflow_recovery_rules")}
+            </div>
+            <div className="space-y-1.5">
+              {contract.recoveryRules.slice(0, 6).map((rule) => (
+                <div className="min-w-0" key={rule.key} title={rule.detail}>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <CheckCircle2 className="h-3 w-3 shrink-0 text-[#788c5d]" />
+                    <span className="truncate text-[11.5px] font-semibold text-(--text-strong)">
+                      {rule.title}
+                    </span>
+                  </div>
+                  {rule.detail ? (
+                    <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-4 text-(--text-soft)">
+                      {rule.detail}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function workflow_command_center_icon(metric: WorkflowCommandCenterMetric): LucideIcon {
+  switch (metric.key) {
+    case "active":
+      return LoaderCircle;
+    case "command":
+      return Command;
+    case "next":
+      return ArrowRight;
+    case "recovery":
+      return RefreshCw;
+    case "runs":
+    default:
+      return CircleDot;
+  }
+}
+
+function workflow_command_center_tone_class(tone: WorkflowCommandCenterMetric["tone"]): string {
+  switch (tone) {
+    case "active":
+      return "border-[color:color-mix(in_srgb,#788c5d_40%,var(--divider-subtle-color)_60%)] bg-[color:color-mix(in_srgb,#788c5d_8%,transparent)]";
+    case "attention":
+      return "border-[color:color-mix(in_srgb,#d97757_42%,var(--divider-subtle-color)_58%)] bg-[color:color-mix(in_srgb,#d97757_8%,transparent)]";
+    case "muted":
+      return "border-(--divider-subtle-color) bg-[color:color-mix(in_srgb,#141413_2%,transparent)]";
+    case "default":
+    default:
+      return "border-(--divider-subtle-color) bg-(--surface-panel-background)";
+  }
 }
 
 interface WorkflowPhase {

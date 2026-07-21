@@ -22,16 +22,18 @@ type Service struct {
 	idFactory        func(string) string
 	scriptExecutor   workflowScriptExecutor
 	workflowFileDirs []string
+	fileSyncTimeout  time.Duration
 	resumeMu         sync.Mutex
 }
 
 // NewService 创建 workflow 服务。
 func NewService(repo *workflowstore.Repository) *Service {
 	return &Service{
-		repo:           repo,
-		nowFn:          func() time.Time { return time.Now().UTC() },
-		idFactory:      newID,
-		scriptExecutor: executeWorkflowScriptWithNode,
+		repo:            repo,
+		nowFn:           func() time.Time { return time.Now().UTC() },
+		idFactory:       newID,
+		scriptExecutor:  executeWorkflowScriptWithNode,
+		fileSyncTimeout: workflowFileSyncRequestTimeout,
 	}
 }
 
@@ -128,7 +130,7 @@ func (s *Service) ListDefinitions(ctx context.Context, ownerUserID string, roomI
 	if s == nil || s.repo == nil {
 		return protocol.WorkflowDefinitionList{}, nil
 	}
-	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	seenFiles, err := s.syncFileDefinitionsForRequest(ctx, ownerUserID)
 	if err != nil {
 		return protocol.WorkflowDefinitionList{}, err
 	}
@@ -146,7 +148,7 @@ func (s *Service) GetDefinition(ctx context.Context, ownerUserID string, workflo
 	if s == nil || s.repo == nil {
 		return nil, ErrDefinitionNotFound
 	}
-	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	seenFiles, err := s.syncFileDefinitionsForRequest(ctx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +493,7 @@ func (s *Service) ListCommands(ctx context.Context, ownerUserID string, roomID s
 	if s == nil || s.repo == nil {
 		return protocol.WorkflowCommandList{}, nil
 	}
-	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	seenFiles, err := s.syncFileDefinitionsForRequest(ctx, ownerUserID)
 	if err != nil {
 		return protocol.WorkflowCommandList{}, err
 	}
@@ -664,7 +666,7 @@ func (s *Service) definitionForCommand(ctx context.Context, ownerUserID string, 
 	if commandName == "" || reservedWorkflowCommandName(commandName) {
 		return nil, ErrDefinitionNotFound
 	}
-	seenFiles, err := s.syncFileDefinitions(ctx, ownerUserID)
+	seenFiles, err := s.syncFileDefinitionsForRequest(ctx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}

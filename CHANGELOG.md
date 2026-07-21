@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced Workflow launch decision snapshots in Room run details and model-visible run details so users and agents can audit the recommendation, current-Goal preflight, and next-tool evidence behind a run.
 - Added runtime helper and recovery rule contracts to Workflow templates so UI and model-facing tools can explain how reusable JS workflows dispatch subagents, call tools, pause, resume, and retry.
 - Added a Workflow composition template that launches a child reusable workflow through `slash(...)` and synthesizes the child result back into the parent Room/Goal context.
+- Added a Claude-style Workflow command center and runtime contract panel in the Room Workflow surface so reusable command, live run, recovery, helper, and rule evidence is visible before reading the JS script.
+- Bounded Claude-style file Workflow sync during list/get/command requests so large local Claude workflow directories cannot stall the Room Workflow surface.
+- Fixed Workflow definition and run listing on SQLite single-connection databases so hydrated DAG nodes, events, and node runs no longer block the Room Workflow surface.
 - Stopped running Room subagent tasks when a Workflow run is cancelled, while still recording stop failures in the Workflow event log.
 - Re-dispatched tracked active Workflow nodes during server startup recovery when their old Room task id is still pending, preventing recovered runs from staying active without a live task.
 - Re-dispatched Workflow nodes with missing task evidence during manual resume and Room surface recovery scans, and exposed recoverable checkpoints in the Room Workflow controls.

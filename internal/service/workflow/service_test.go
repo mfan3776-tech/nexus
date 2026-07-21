@@ -6746,6 +6746,47 @@ return { status: "succeeded" }
 	}
 }
 
+func TestListDefinitionsTreatsFileSyncTimeoutAsBestEffort(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.fileSyncTimeout = time.Nanosecond
+	dir := t.TempDir()
+	script := `export const meta = {
+  name: 'slow-file-flow',
+  description: 'This file sync should time out.',
+}
+return { status: "succeeded" }
+`
+	if err := os.WriteFile(dir+"/slow-file-flow.js", []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{dir})
+	created, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Name:        "saved-flow",
+		Title:       "Saved flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	definitions, err := service.ListDefinitions(ctx, "owner-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSavedDefinition := false
+	for _, item := range definitions.Items {
+		if item.WorkflowID == created.WorkflowID {
+			foundSavedDefinition = true
+			break
+		}
+	}
+	if !foundSavedDefinition {
+		t.Fatalf("saved definition missing when file sync times out: %+v", definitions.Items)
+	}
+}
+
 func TestListCommandsSkipsInactiveAndSystemCommandCollisions(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

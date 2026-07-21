@@ -16,7 +16,8 @@ import (
 
 func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	repository := newTestRepository(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	now := time.Date(2026, 7, 3, 14, 0, 0, 0, time.UTC)
 	definition := protocol.WorkflowDefinition{
 		WorkflowID:     "wf-1",
@@ -84,6 +85,13 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	}
 	if len(commands) != 1 || commands[0].CommandName != "room-audit" {
 		t.Fatalf("commands = %+v", commands)
+	}
+	definitions, err := repository.ListDefinitions(ctx, "owner-1", "room-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(definitions) != 2 || !workflowDefinitionListHasNodeCount(definitions, "wf-1", 2) {
+		t.Fatalf("definitions = %+v", definitions)
 	}
 
 	run := protocol.WorkflowRun{
@@ -222,10 +230,21 @@ func newTestRepository(t *testing.T) *Repository {
 	if err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00050_workflows.sql")
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00051_workflow_node_runs.sql")
 	return NewRepository(config.Config{DatabaseDriver: "sqlite"}, db)
+}
+
+func workflowDefinitionListHasNodeCount(items []protocol.WorkflowDefinition, workflowID string, count int) bool {
+	for _, item := range items {
+		if item.WorkflowID == workflowID && len(item.Nodes) == count {
+			return true
+		}
+	}
+	return false
 }
 
 func applyWorkflowMigrationFile(t *testing.T, db *sql.DB, path string) {

@@ -257,29 +257,23 @@ func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := make([]protocol.WorkflowRun, 0)
 	for rows.Next() {
 		item, scanErr := scanRun(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
-		events, eventErr := r.ListEvents(ctx, item.RunID, 50)
-		if eventErr != nil {
-			return nil, eventErr
-		}
-		item.Events = events
-		nodeRuns, nodeRunErr := r.ListNodeRuns(ctx, item.RunID)
-		if nodeRunErr != nil {
-			return nil, nodeRunErr
-		}
-		item.NodeRuns = nodeRuns
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
 	}
-	return items, nil
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return r.hydrateRunList(ctx, items, 50)
 }
 
 // ListResumableRuns 返回仍可能继续推进的 workflow runs。
@@ -298,27 +292,37 @@ func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protoc
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := make([]protocol.WorkflowRun, 0)
 	for rows.Next() {
 		item, scanErr := scanRun(rows)
 		if scanErr != nil {
+			_ = rows.Close()
 			return nil, scanErr
 		}
-		events, eventErr := r.ListEvents(ctx, item.RunID, 50)
-		if eventErr != nil {
-			return nil, eventErr
-		}
-		item.Events = events
-		nodeRuns, nodeRunErr := r.ListNodeRuns(ctx, item.RunID)
-		if nodeRunErr != nil {
-			return nil, nodeRunErr
-		}
-		item.NodeRuns = nodeRuns
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return r.hydrateRunList(ctx, items, 50)
+}
+
+func (r *Repository) hydrateRunList(ctx context.Context, items []protocol.WorkflowRun, eventLimit int) ([]protocol.WorkflowRun, error) {
+	for i := range items {
+		events, eventErr := r.ListEvents(ctx, items[i].RunID, eventLimit)
+		if eventErr != nil {
+			return nil, eventErr
+		}
+		items[i].Events = events
+		nodeRuns, nodeRunErr := r.ListNodeRuns(ctx, items[i].RunID)
+		if nodeRunErr != nil {
+			return nil, nodeRunErr
+		}
+		items[i].NodeRuns = nodeRuns
 	}
 	return items, nil
 }
