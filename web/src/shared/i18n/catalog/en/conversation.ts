@@ -135,6 +135,8 @@ export const enConversationMessages = {
   "room.workflow_templates": "Templates",
   "room.workflow_template_selected": "selected",
   "room.workflow_capabilities": "Capabilities",
+  "room.workflow_runtime_helpers": "Runtime helpers",
+  "room.workflow_recovery_rules": "Recovery rules",
   "room.workflow_commands": "Slash commands",
   "room.workflow_command_orchestrated": "orchestrated",
   "room.workflow_claude_trace": "Claude trace",

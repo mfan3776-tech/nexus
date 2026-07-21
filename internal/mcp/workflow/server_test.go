@@ -952,6 +952,13 @@ func TestListWorkflowTemplatesReturnsTemplateCatalog(t *testing.T) {
 				{Title: "Discovery", Detail: "Clarify work"},
 				{Title: "Synthesis"},
 			},
+			RuntimeHelpers: []protocol.WorkflowTemplateRuntimeHelper{
+				{Name: "agent", Signature: "agent(prompt, options)", RecoveryBehavior: "Replay completed node result."},
+				{Name: "pipeline", Signature: "pipeline(items, step, options)"},
+			},
+			RecoveryRules: []protocol.WorkflowTemplateRecoveryRule{
+				{Title: "Stable keys define the DAG identity", Detail: "Keep helper keys stable."},
+			},
 		},
 	}}}
 	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_templates", nil)
@@ -978,6 +985,15 @@ func TestListWorkflowTemplatesReturnsTemplateCatalog(t *testing.T) {
 	if len(capabilities) != 3 || capabilities[0] != "agent" || capabilities[2] != "retry" ||
 		len(phases) != 2 || phases[0].(map[string]any)["title"] != "Discovery" {
 		t.Fatalf("template capabilities/phases 未输出: %+v", item)
+	}
+	helpers := item["runtime_helpers"].([]any)
+	rules := item["recovery_rules"].([]any)
+	if len(helpers) != 2 ||
+		helpers[0].(map[string]any)["name"] != "agent" ||
+		helpers[0].(map[string]any)["recovery_behavior"] != "Replay completed node result." ||
+		len(rules) != 1 ||
+		rules[0].(map[string]any)["title"] != "Stable keys define the DAG identity" {
+		t.Fatalf("template runtime contract 未输出: %+v", item)
 	}
 }
 

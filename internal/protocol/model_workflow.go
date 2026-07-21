@@ -450,13 +450,29 @@ type WorkflowRecommendationFallback struct {
 
 // WorkflowTemplate 表示可保存 Workflow 的脚本模板目录项。
 type WorkflowTemplate struct {
-	TemplateID   string                 `json:"template_id"`
-	Title        string                 `json:"title"`
-	Description  string                 `json:"description,omitempty"`
-	WhenToUse    string                 `json:"when_to_use,omitempty"`
-	CommandName  string                 `json:"command_name,omitempty"`
-	Capabilities []string               `json:"capabilities,omitempty"`
-	Phases       []WorkflowCommandPhase `json:"phases,omitempty"`
+	TemplateID     string                          `json:"template_id"`
+	Title          string                          `json:"title"`
+	Description    string                          `json:"description,omitempty"`
+	WhenToUse      string                          `json:"when_to_use,omitempty"`
+	CommandName    string                          `json:"command_name,omitempty"`
+	Capabilities   []string                        `json:"capabilities,omitempty"`
+	Phases         []WorkflowCommandPhase          `json:"phases,omitempty"`
+	RuntimeHelpers []WorkflowTemplateRuntimeHelper `json:"runtime_helpers,omitempty"`
+	RecoveryRules  []WorkflowTemplateRecoveryRule  `json:"recovery_rules,omitempty"`
+}
+
+// WorkflowTemplateRuntimeHelper 表示模板脚本可直接使用的 JS helper 契约。
+type WorkflowTemplateRuntimeHelper struct {
+	Name             string `json:"name"`
+	Signature        string `json:"signature,omitempty"`
+	Description      string `json:"description,omitempty"`
+	RecoveryBehavior string `json:"recovery_behavior,omitempty"`
+}
+
+// WorkflowTemplateRecoveryRule 表示模板的持久恢复和重试约束。
+type WorkflowTemplateRecoveryRule struct {
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // WorkflowChangeEvent 表示 workflow 变更广播的轻量 payload。

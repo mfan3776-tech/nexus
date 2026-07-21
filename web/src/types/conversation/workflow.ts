@@ -251,6 +251,18 @@ export interface WorkflowCommandPhase {
   detail?: string;
 }
 
+export interface WorkflowTemplateRuntimeHelper {
+  name: string;
+  signature?: string;
+  description?: string;
+  recovery_behavior?: string;
+}
+
+export interface WorkflowTemplateRecoveryRule {
+  title: string;
+  detail?: string;
+}
+
 export interface WorkflowCommand {
   command_name: string;
   title: string;
@@ -384,6 +396,8 @@ export interface WorkflowTemplate {
   command_name?: string;
   capabilities?: string[];
   phases?: WorkflowCommandPhase[];
+  runtime_helpers?: WorkflowTemplateRuntimeHelper[];
+  recovery_rules?: WorkflowTemplateRecoveryRule[];
 }
 
 export interface WorkflowDefinitionList {

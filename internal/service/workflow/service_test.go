@@ -6957,7 +6957,7 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	service := newTestService(t)
 
 	templates := service.ListTemplates()
-	if len(templates.Items) < 3 {
+	if len(templates.Items) < 4 {
 		t.Fatalf("templates = %+v", templates.Items)
 	}
 	var toolTemplate protocol.WorkflowTemplate
@@ -6970,7 +6970,9 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	if toolTemplate.TemplateID == "" ||
 		toolTemplate.CommandName != "tool-flow" ||
 		!workflowStringSliceContains(toolTemplate.Capabilities, "tool") ||
-		len(toolTemplate.Phases) != 3 {
+		len(toolTemplate.Phases) != 3 ||
+		!workflowTemplateHelperContains(toolTemplate.RuntimeHelpers, "tool") ||
+		!workflowTemplateRuleContains(toolTemplate.RecoveryRules, "Tool-only yields resume automatically") {
 		t.Fatalf("tool template = %+v", toolTemplate)
 	}
 
@@ -7000,6 +7002,14 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	}
 	if phases := workflowCommandPhaseSummaries(created.Metadata["phases"]); len(phases) != 3 || phases[0].Title != "Tool preflight" {
 		t.Fatalf("template phases = %+v", created.Metadata["phases"])
+	}
+	helpers, _ := created.Metadata["runtime_helpers"].([]any)
+	if len(helpers) == 0 || !workflowRuntimeHelperMetadataContains(helpers, "tool") {
+		t.Fatalf("template runtime helpers = %+v", created.Metadata["runtime_helpers"])
+	}
+	rules, _ := created.Metadata["recovery_rules"].([]any)
+	if len(rules) == 0 || !workflowRecoveryRuleMetadataContains(rules, "Tool-only yields resume automatically") {
+		t.Fatalf("template recovery rules = %+v", created.Metadata["recovery_rules"])
 	}
 
 	commands, err := service.ListCommands(ctx, "owner-1", "room-1")
@@ -7284,7 +7294,7 @@ func TestWorkflowTemplateScriptsYieldExpectedCalls(t *testing.T) {
 		t.Skip("node is not installed")
 	}
 	ctx := context.Background()
-	for _, templateID := range []string{"room-dag", "tool-preflight", "human-gated"} {
+	for _, templateID := range []string{"room-dag", "tool-preflight", "human-gated", "workflow-composition"} {
 		templateID := templateID
 		t.Run(templateID, func(t *testing.T) {
 			definition := protocol.WorkflowDefinition{
@@ -7328,6 +7338,16 @@ func TestWorkflowTemplateScriptsYieldExpectedCalls(t *testing.T) {
 				}
 				if len(result.AgentCalls) != 1 {
 					t.Fatalf("template agent calls = %+v", result.AgentCalls)
+				}
+			case "workflow-composition":
+				if workflowString(cursor["phase"]) != "Child workflow" ||
+					workflowNumber(cursor["step"]) != 1 {
+					t.Fatalf("composition template cursor = %+v", cursor)
+				}
+				if len(result.WorkflowCalls) != 1 ||
+					result.WorkflowCalls[0].Name != "room-flow" ||
+					workflowString(result.WorkflowCalls[0].StructuredMetadata["child_command"]) != "room-flow" {
+					t.Fatalf("composition template workflow calls = %+v", result.WorkflowCalls)
 				}
 			default:
 				if workflowString(cursor["phase"]) != "Discovery" ||
@@ -7386,6 +7406,44 @@ func workflowPayloadStringListEqual(value any, expected []string) bool {
 func workflowAnySliceContains(values []any, target string) bool {
 	for _, value := range values {
 		if workflowString(value) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowTemplateHelperContains(values []protocol.WorkflowTemplateRuntimeHelper, target string) bool {
+	for _, value := range values {
+		if value.Name == target {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowTemplateRuleContains(values []protocol.WorkflowTemplateRecoveryRule, target string) bool {
+	for _, value := range values {
+		if value.Title == target {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowRuntimeHelperMetadataContains(values []any, target string) bool {
+	for _, value := range values {
+		item, _ := workflowMap(value)
+		if workflowString(item["name"]) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowRecoveryRuleMetadataContains(values []any, target string) bool {
+	for _, value := range values {
+		item, _ := workflowMap(value)
+		if workflowString(item["title"]) == target {
 			return true
 		}
 	}

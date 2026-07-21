@@ -695,6 +695,8 @@ function WorkflowTemplatePicker({
       {templates.map((template) => {
         const isActive = template.template_id === selectedTemplateId;
         const capabilities = template.capabilities ?? [];
+        const helper_names = workflow_template_helper_names(template);
+        const recovery_rule_count = template.recovery_rules?.length ?? 0;
         return (
           <button
             className={cn(
@@ -725,6 +727,18 @@ function WorkflowTemplatePicker({
             ) : null}
             {capabilities.length > 0 ? (
               <WorkflowCapabilityStrip capabilities={capabilities.slice(0, 5)} />
+            ) : null}
+            {helper_names.length > 0 ? (
+              <div className="mt-1 min-w-0 truncate text-[10px] leading-4 text-(--text-soft)">
+                <span className="font-semibold text-(--text-default)">{t("room.workflow_runtime_helpers")}: </span>
+                {helper_names.slice(0, 5).join(" · ")}
+              </div>
+            ) : null}
+            {recovery_rule_count > 0 ? (
+              <div className="mt-0.5 text-[10px] leading-4 text-(--text-soft)">
+                <span className="font-semibold text-(--text-default)">{t("room.workflow_recovery_rules")}: </span>
+                {recovery_rule_count}
+              </div>
             ) : null}
           </button>
         );
@@ -1445,7 +1459,21 @@ function workflow_template_title(template: WorkflowTemplate): string {
     template.title,
     template.when_to_use,
     (template.capabilities ?? []).join(", "),
+    workflow_template_helper_names(template).join(", "),
+    workflow_template_recovery_rule_details(template).join("\n"),
   ].filter(Boolean).join("\n");
+}
+
+function workflow_template_helper_names(template: WorkflowTemplate): string[] {
+  return (template.runtime_helpers ?? [])
+    .map((helper) => helper.name?.trim() ?? "")
+    .filter(Boolean);
+}
+
+function workflow_template_recovery_rule_details(template: WorkflowTemplate): string[] {
+  return (template.recovery_rules ?? [])
+    .map((rule) => [rule.title?.trim(), rule.detail?.trim()].filter(Boolean).join(": "))
+    .filter(Boolean);
 }
 
 function workflow_template_command_prefix(template: WorkflowTemplate | null): string {

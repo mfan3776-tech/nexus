@@ -609,6 +609,12 @@ func workflowTemplateOutput(item protocol.WorkflowTemplate) map[string]any {
 	if len(item.Phases) > 0 {
 		output["phases"] = item.Phases
 	}
+	if len(item.RuntimeHelpers) > 0 {
+		output["runtime_helpers"] = item.RuntimeHelpers
+	}
+	if len(item.RecoveryRules) > 0 {
+		output["recovery_rules"] = item.RecoveryRules
+	}
 	return output
 }
 

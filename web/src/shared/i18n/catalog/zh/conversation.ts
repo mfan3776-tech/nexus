@@ -132,6 +132,8 @@ export const zhConversationMessages = {
   "room.workflow_templates": "模板",
   "room.workflow_template_selected": "已选",
   "room.workflow_capabilities": "能力",
+  "room.workflow_runtime_helpers": "运行时 Helper",
+  "room.workflow_recovery_rules": "恢复规则",
   "room.workflow_commands": "斜杠命令",
   "room.workflow_command_orchestrated": "编排",
   "room.workflow_claude_trace": "Claude 痕迹",

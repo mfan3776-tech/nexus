@@ -10,14 +10,16 @@ import (
 const defaultWorkflowTemplateID = "room-dag"
 
 type workflowTemplateSpec struct {
-	TemplateID   string
-	Title        string
-	Description  string
-	WhenToUse    string
-	CommandName  string
-	Capabilities []string
-	Phases       []protocol.WorkflowCommandPhase
-	Script       func(name string, description string) string
+	TemplateID     string
+	Title          string
+	Description    string
+	WhenToUse      string
+	CommandName    string
+	Capabilities   []string
+	Phases         []protocol.WorkflowCommandPhase
+	RuntimeHelpers []protocol.WorkflowTemplateRuntimeHelper
+	RecoveryRules  []protocol.WorkflowTemplateRecoveryRule
+	Script         func(name string, description string) string
 }
 
 var workflowTemplateSpecs = []workflowTemplateSpec{
@@ -40,7 +42,9 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Parallel work", Detail: "Fan out independent work to Room members or subagents."},
 			{Title: "Synthesis", Detail: "Merge node outputs back into the Room Goal and decide the next action."},
 		},
-		Script: roomDAGWorkflowScript,
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "pipeline", "room", "artifact"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "retry-latest", "room-synthesis"),
+		Script:         roomDAGWorkflowScript,
 	},
 	{
 		TemplateID:  "tool-preflight",
@@ -59,7 +63,9 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Execution", Detail: "Dispatch a focused agent with the tool output and objective."},
 			{Title: "Result", Detail: "Return a durable summary for Room/Goal recovery."},
 		},
-		Script: toolPreflightWorkflowScript,
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "tool", "agent", "artifact"),
+		RecoveryRules:  workflowTemplateRecoveryRules("state-cache", "completed-results", "tool-auto-resume", "retry-latest"),
+		Script:         toolPreflightWorkflowScript,
 	},
 	{
 		TemplateID:  "human-gated",
@@ -79,8 +85,155 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Human checkpoint", Detail: "Pause until a user approves, rejects, or supplies changes."},
 			{Title: "Release synthesis", Detail: "Resume and publish the approved summary into the Room."},
 		},
-		Script: humanGatedWorkflowScript,
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "human", "room", "artifact"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "human-checkpoint", "completed-results", "room-synthesis"),
+		Script:         humanGatedWorkflowScript,
 	},
+	{
+		TemplateID:  "workflow-composition",
+		Title:       "Workflow composition",
+		Description: "Invoke an existing reusable workflow through a slash command, then synthesize the child result back into the Room.",
+		WhenToUse:   "Use when a long-running Room workflow should delegate a subproblem to another saved workflow instead of duplicating its script logic.",
+		CommandName: "compose-flow",
+		Capabilities: []string{
+			"workflow",
+			"slash",
+			"room",
+			"state",
+			"resume",
+		},
+		Phases: []protocol.WorkflowCommandPhase{
+			{Title: "Child workflow", Detail: "Launch a reusable child workflow by slash command name and wait for its durable run result."},
+			{Title: "Synthesis", Detail: "Merge the child workflow output back into the parent Room and Goal context."},
+		},
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "slash", "workflow", "room", "artifact"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "child-workflow", "completed-results", "room-synthesis"),
+		Script:         workflowCompositionScript,
+	},
+}
+
+func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateRuntimeHelper {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "agent":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "agent",
+			Signature:        "agent(prompt, options)",
+			Description:      "Dispatch a retryable Room member or subagent node with stable key, label, phase, checkpoint, metadata, and target routing.",
+			RecoveryBehavior: "When the node has completed, the script rerun receives the persisted node result instead of dispatching the same call again.",
+		}
+	case "artifact":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "artifact",
+			Signature:        "artifact(kind, title, content, options)",
+			Description:      "Persist a structured workflow artifact that remains attached to the run for Room and Goal review.",
+			RecoveryBehavior: "Artifacts are inserted with stable ids during script completion and remain available after resume.",
+		}
+	case "human":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "human",
+			Signature:        "human(prompt, options)",
+			Description:      "Pause the run on a durable human checkpoint with optional response schema.",
+			RecoveryBehavior: "resume_workflow can answer the checkpoint; the next script rerun receives the stored response.",
+		}
+	case "phase":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "phase",
+			Signature:        "phase(name)",
+			Description:      "Record the current workflow phase in the event stream for UI, Goal rail, and model recovery context.",
+			RecoveryBehavior: "Latest phase is recomputed from persisted checkpoints after every run read.",
+		}
+	case "pipeline":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "pipeline",
+			Signature:        "pipeline(items, step, options)",
+			Description:      "Map items through one or more async steps with bounded concurrency for fan-out/fan-in DAG work.",
+			RecoveryBehavior: "Pending helper calls yield the script; completed item results are hydrated on the next rerun.",
+		}
+	case "room":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "room",
+			Signature:        "room(prompt, options)",
+			Description:      "Dispatch synthesis or coordination work back through the Room runtime.",
+			RecoveryBehavior: "Room node completion is treated like an agent node and is replayed as a completed result on resume.",
+		}
+	case "state":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "state",
+			Signature:        "state(key?, value?)",
+			Description:      "Read, merge, or write durable script state for cursors, cached preflights, summaries, and checkpoint bookkeeping.",
+			RecoveryBehavior: "State is rebuilt from yielded, completed, waiting, and resumed events before each script execution.",
+		}
+	case "tool":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "tool",
+			Signature:        "tool(ref, args, options)",
+			Description:      "Call an allowed in-process Nexus MCP tool and persist its structured output as a workflow node result.",
+			RecoveryBehavior: "Tool-only yields auto-resume after the tool result is stored; failed tool nodes can be retried by node_run_id.",
+		}
+	case "workflow":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "Workflow",
+			Signature:        "Workflow(spec, options)",
+			Description:      "Launch a child reusable workflow by workflow_id or command name.",
+			RecoveryBehavior: "Child workflow node runs track child_run_id and stay active until the child run reaches a terminal state.",
+		}
+	case "slash":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "slash",
+			Signature:        "slash(command, args, options)",
+			Description:      "Invoke a reusable workflow slash command from inside another workflow.",
+			RecoveryBehavior: "Slash invocations are normalized to child workflow calls and recover through the same child_run_id tracking.",
+		}
+	default:
+		return protocol.WorkflowTemplateRuntimeHelper{}
+	}
+}
+
+func workflowTemplateRecoveryRuleByName(name string) protocol.WorkflowTemplateRecoveryRule {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "completed-results":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Completed helper calls are replayed",
+			Detail: "On every script rerun, persisted node results are injected by stable call key so completed helper calls return their previous value instead of dispatching again.",
+		}
+	case "child-workflow":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Child workflows are tracked by child_run_id",
+			Detail: "Workflow(...) and slash(...) nodes remain active while the child run is queued or running, then replay the child result into the parent script.",
+		}
+	case "human-checkpoint":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Human checkpoints pause and resume explicitly",
+			Detail: "human(...) writes a waiting checkpoint into state; resume_workflow resolves that checkpoint and provides the response on the next script pass.",
+		}
+	case "retry-latest":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Retry only the latest failed node attempt",
+			Detail: "retry_workflow_node creates a new attempt for the selected failed, cancelled, or skipped node_run_id without restarting the whole run.",
+		}
+	case "room-synthesis":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Synthesis returns through the Room",
+			Detail: "room(...) nodes write their output back to the workflow run and Goal rail before the script advances to completion.",
+		}
+	case "stable-keys":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Stable keys define the DAG identity",
+			Detail: "Every helper call should keep a stable key, label, and checkpoint so resume and retry can match the same logical node across script reruns.",
+		}
+	case "state-cache":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "State caches expensive preflight work",
+			Detail: "state(...) should store preflight outputs and cursors so resumed scripts can continue from persisted evidence.",
+		}
+	case "tool-auto-resume":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Tool-only yields resume automatically",
+			Detail: "When a script yields only tool(...) calls, the runtime stores tool results and immediately re-executes the script to continue orchestration.",
+		}
+	default:
+		return protocol.WorkflowTemplateRecoveryRule{}
+	}
 }
 
 // ListTemplates 返回可保存 workflow 的内建模板目录。
@@ -124,13 +277,15 @@ func normalizeWorkflowTemplateID(value string) string {
 
 func workflowTemplateOutput(spec workflowTemplateSpec) protocol.WorkflowTemplate {
 	return protocol.WorkflowTemplate{
-		TemplateID:   spec.TemplateID,
-		Title:        spec.Title,
-		Description:  spec.Description,
-		WhenToUse:    spec.WhenToUse,
-		CommandName:  spec.CommandName,
-		Capabilities: append([]string(nil), spec.Capabilities...),
-		Phases:       append([]protocol.WorkflowCommandPhase(nil), spec.Phases...),
+		TemplateID:     spec.TemplateID,
+		Title:          spec.Title,
+		Description:    spec.Description,
+		WhenToUse:      spec.WhenToUse,
+		CommandName:    spec.CommandName,
+		Capabilities:   append([]string(nil), spec.Capabilities...),
+		Phases:         append([]protocol.WorkflowCommandPhase(nil), spec.Phases...),
+		RuntimeHelpers: append([]protocol.WorkflowTemplateRuntimeHelper(nil), spec.RuntimeHelpers...),
+		RecoveryRules:  append([]protocol.WorkflowTemplateRecoveryRule(nil), spec.RecoveryRules...),
 	}
 }
 
@@ -174,7 +329,85 @@ func workflowTemplateMetadata(base map[string]any, spec workflowTemplateSpec) ma
 			metadata["phases"] = phases
 		}
 	}
+	if helpers := workflowTemplateRuntimeHelperMetadata(spec.RuntimeHelpers); len(helpers) > 0 {
+		metadata["runtime_helpers"] = helpers
+	}
+	if rules := workflowTemplateRecoveryRuleMetadata(spec.RecoveryRules); len(rules) > 0 {
+		metadata["recovery_rules"] = rules
+	}
 	return metadata
+}
+
+func workflowTemplateRuntimeHelpers(names ...string) []protocol.WorkflowTemplateRuntimeHelper {
+	result := make([]protocol.WorkflowTemplateRuntimeHelper, 0, len(names))
+	for _, name := range names {
+		helper := workflowTemplateRuntimeHelperByName(name)
+		if strings.TrimSpace(helper.Name) == "" {
+			continue
+		}
+		result = append(result, helper)
+	}
+	return result
+}
+
+func workflowTemplateRecoveryRules(names ...string) []protocol.WorkflowTemplateRecoveryRule {
+	result := make([]protocol.WorkflowTemplateRecoveryRule, 0, len(names))
+	for _, name := range names {
+		rule := workflowTemplateRecoveryRuleByName(name)
+		if strings.TrimSpace(rule.Title) == "" {
+			continue
+		}
+		result = append(result, rule)
+	}
+	return result
+}
+
+func workflowTemplateRuntimeHelperMetadata(items []protocol.WorkflowTemplateRuntimeHelper) []any {
+	if len(items) == 0 {
+		return nil
+	}
+	result := make([]any, 0, len(items))
+	for _, item := range items {
+		if strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		output := map[string]any{"name": item.Name}
+		if strings.TrimSpace(item.Signature) != "" {
+			output["signature"] = item.Signature
+		}
+		if strings.TrimSpace(item.Description) != "" {
+			output["description"] = item.Description
+		}
+		if strings.TrimSpace(item.RecoveryBehavior) != "" {
+			output["recovery_behavior"] = item.RecoveryBehavior
+		}
+		result = append(result, output)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowTemplateRecoveryRuleMetadata(items []protocol.WorkflowTemplateRecoveryRule) []any {
+	if len(items) == 0 {
+		return nil
+	}
+	result := make([]any, 0, len(items))
+	for _, item := range items {
+		if strings.TrimSpace(item.Title) == "" {
+			continue
+		}
+		output := map[string]any{"title": item.Title}
+		if strings.TrimSpace(item.Detail) != "" {
+			output["detail"] = item.Detail
+		}
+		result = append(result, output)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
 
 func roomDAGWorkflowScript(name string, description string) string {
@@ -475,6 +708,78 @@ return {
   summary: "Human-gated workflow released after approval.",
   draft,
   approval,
+  synthesis,
+};
+`, name, description)
+}
+
+func workflowCompositionScript(name string, description string) string {
+	name = strings.TrimSpace(name)
+	description = strings.TrimSpace(description)
+	if description == "" {
+		description = "Delegate a subproblem to another reusable workflow, then synthesize the child result."
+	}
+	return fmt.Sprintf(`export const meta = {
+  name: %q,
+  description: %q,
+  whenToUse: "Use when a parent Room workflow should compose an existing reusable workflow through its slash command instead of duplicating that logic.",
+  phases: [
+    { title: "Child workflow", detail: "Launch a reusable child workflow by slash command name and wait for its durable run result." },
+    { title: "Synthesis", detail: "Merge the child workflow output back into the parent Room and Goal context." },
+  ],
+  resumable: true,
+  maxRetries: 2,
+};
+
+const objective = (typeof args === "string" && args.trim()) || input.prompt || input.objective || meta.description;
+const childCommand = String(input.child_command || input.childCommand || input.command_name || input.commandName || "room-flow").replace(/^\/+/, "");
+const childArgs = input.child_args ?? input.childArgs ?? objective;
+state({
+  template_id: "workflow-composition",
+  objective,
+  child_command: childCommand,
+  cursor: { phase: "Child workflow", step: 1, checkpoint: "child-workflow" },
+});
+
+phase("Child workflow");
+const child = await slash(childCommand, childArgs, {
+  key: "child-workflow:" + childCommand,
+  label: "child-workflow:" + childCommand,
+  phase: "Child workflow",
+  checkpoint: "child-workflow",
+  metadata: {
+    node_key: "child-workflow",
+    child_command: childCommand,
+  },
+  retry: { maxAttempts: meta.maxRetries },
+});
+state("child_summary", child?.summary ?? child?.content ?? child);
+
+phase("Synthesis");
+state("cursor", { phase: "Synthesis", step: 2, checkpoint: "composition-synthesis" });
+const synthesis = await room(
+  "Synthesize the child workflow result into the parent Room Goal. Preserve the child run evidence, remaining risks, and next action.\n\n" +
+    "Parent objective:\n" + objective + "\n\n" +
+    "Child command: /" + childCommand + "\n\n" +
+    "Child result:\n" + JSON.stringify(child, null, 2),
+  {
+    key: "composition-synthesis",
+    label: "composition-synthesis",
+    phase: "Synthesis",
+    checkpoint: "composition-synthesis",
+    metadata: { node_key: "composition-synthesis", child_command: childCommand },
+  },
+);
+state({
+  synthesis_summary: synthesis?.summary ?? synthesis?.content ?? synthesis,
+  cursor: { phase: "Synthesis", step: 2, checkpoint: "composition-synthesis", status: "completed" },
+});
+
+return {
+  status: "succeeded",
+  summary: "Workflow composition finished. Review the child workflow evidence before closing the parent Goal.",
+  child_command: childCommand,
+  child,
   synthesis,
 };
 `, name, description)
