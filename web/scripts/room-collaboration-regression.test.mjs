@@ -800,6 +800,64 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
   });
 });
 
+test("Room Workflow human checkpoint model parses resume response drafts", async () => {
+  const {
+    parseWorkflowHumanCheckpointResponseDraft,
+    workflowHumanCheckpointFromRun,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-human-checkpoint-model.ts",
+  );
+
+  const run = {
+    run_id: "run-human",
+    workflow_id: "wf-human",
+    status: "running",
+    created_at: "2026-07-04T12:00:00Z",
+    updated_at: "2026-07-04T12:00:00Z",
+    recovery: {
+      can_resume: true,
+      can_retry: false,
+      can_redispatch_active: false,
+      can_pause: true,
+      can_cancel: true,
+      waiting_human_checkpoint: {
+        key: "human:approval",
+        label: "Release approval",
+        checkpoint: "approval",
+        phase: "Review",
+        prompt: "Approve release?",
+        metadata: { risk: "low" },
+        schema: { type: "object" },
+      },
+    },
+  };
+
+  assert.deepEqual(workflowHumanCheckpointFromRun(run), {
+    checkpoint: "approval",
+    key: "human:approval",
+    label: "Release approval",
+    metadata: { risk: "low" },
+    phase: "Review",
+    prompt: "Approve release?",
+    schema: { type: "object" },
+  });
+  assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft('{"approved":true,"note":"ship"}'), {
+    hasResponse: true,
+    response: { approved: true, note: "ship" },
+  });
+  assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft("false"), {
+    hasResponse: true,
+    response: false,
+  });
+  assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft("ship it"), {
+    hasResponse: true,
+    response: "ship it",
+  });
+  assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft("  "), {
+    hasResponse: false,
+  });
+});
+
 test("Room Workflow state rows keep durable checkpoint resume state", async () => {
   const {
     workflowRunStateRows,

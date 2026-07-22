@@ -81,6 +81,12 @@ import {
   type WorkflowLaunchDecisionRow,
 } from "./room-workflow-decision-model";
 import {
+  parseWorkflowHumanCheckpointResponseDraft,
+  workflowHumanCheckpointFromRun,
+  type WorkflowHumanCheckpointResponseInput,
+  type WorkflowHumanCheckpointSurface,
+} from "./room-workflow-human-checkpoint-model";
+import {
   workflowCommandCenterMetrics,
   workflowRuntimeContractFromDefinition,
   type WorkflowCommandCenterMetric,
@@ -145,6 +151,7 @@ export function RoomWorkflowSurface({
   const [pausing_run_id, set_pausing_run_id] = useState<string | null>(null);
   const [cancelling_run_id, set_cancelling_run_id] = useState<string | null>(null);
   const [retrying_node_run_id, set_retrying_node_run_id] = useState<string | null>(null);
+  const [human_checkpoint_response_drafts, set_human_checkpoint_response_drafts] = useState<Record<string, string>>({});
   const [error_message, set_error_message] = useState<string | null>(null);
   const resume_scan_key_ref = useRef<string | null>(null);
   const ws_url = getAgentWsUrl();
@@ -460,7 +467,19 @@ export function RoomWorkflowSurface({
     }
   };
 
-  const handle_resume_run = async (run: WorkflowRun) => {
+  const handle_human_checkpoint_response_change = (run_id: string, value: string) => {
+    set_human_checkpoint_response_drafts((current) => {
+      if (current[run_id] === value) {
+        return current;
+      }
+      return { ...current, [run_id]: value };
+    });
+  };
+
+  const handle_resume_run = async (
+    run: WorkflowRun,
+    response_input?: WorkflowHumanCheckpointResponseInput,
+  ) => {
     const recovery_request = workflowRunRecoveryRequestFromSurface(run, "resume");
     if (!recovery_request) {
       set_error_message(t("common.request_failed"));
@@ -469,10 +488,19 @@ export function RoomWorkflowSurface({
     set_resuming_run_id(recovery_request.runId);
     set_error_message(null);
     try {
+      const response = response_input?.hasResponse ? response_input.response : recovery_request.response;
       await resumeWorkflowRunApi(recovery_request.runId, {
         checkpoint_key: recovery_request.checkpointKey,
         reason: recovery_request.reason,
-        response: recovery_request.response,
+        ...(response === undefined ? {} : { response }),
+      });
+      set_human_checkpoint_response_drafts((current) => {
+        if (!Object.prototype.hasOwnProperty.call(current, run.run_id)) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[run.run_id];
+        return next;
       });
       await reload();
       set_selected_workflow_id(run.workflow_id);
@@ -658,7 +686,9 @@ export function RoomWorkflowSurface({
             relatedRuns={runs}
             onRun={() => void handle_run_workflow(selected_definition)}
             onUpdate={(input) => handle_update_workflow(selected_definition, input)}
-            onResumeRun={(run) => void handle_resume_run(run)}
+            onResumeRun={(run, response_input) => void handle_resume_run(run, response_input)}
+            humanCheckpointResponseDrafts={human_checkpoint_response_drafts}
+            onHumanCheckpointResponseChange={handle_human_checkpoint_response_change}
             onPauseRun={(run) => void handle_pause_run(run)}
             onCancelRun={(run) => void handle_cancel_run(run)}
             onRedispatchActiveRun={(run) => void handle_redispatch_active_run(run)}
@@ -893,6 +923,8 @@ function WorkflowDetail({
   onRun,
   onUpdate,
   onResumeRun,
+  humanCheckpointResponseDrafts,
+  onHumanCheckpointResponseChange,
   onPauseRun,
   onCancelRun,
   onRedispatchActiveRun,
@@ -911,7 +943,9 @@ function WorkflowDetail({
   runs: WorkflowRun[];
   onRun: () => void;
   onUpdate: (input: UpdateWorkflowDefinitionInput) => Promise<void>;
-  onResumeRun: (run: WorkflowRun) => void;
+  onResumeRun: (run: WorkflowRun, response_input?: WorkflowHumanCheckpointResponseInput) => void;
+  humanCheckpointResponseDrafts: Record<string, string>;
+  onHumanCheckpointResponseChange: (run_id: string, value: string) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
   onRedispatchActiveRun: (run: WorkflowRun) => void;
@@ -1186,8 +1220,10 @@ function WorkflowDetail({
                 <WorkflowRunItem
                   key={run.run_id}
                   cancellingRunId={cancellingRunId}
+                  humanCheckpointResponseDraft={humanCheckpointResponseDrafts[run.run_id] ?? ""}
                   isFocused={run.run_id === focusedRunId}
                   onCancelRun={onCancelRun}
+                  onHumanCheckpointResponseChange={onHumanCheckpointResponseChange}
                   onPauseRun={onPauseRun}
                   onRedispatchActiveRun={onRedispatchActiveRun}
                   onResumeRun={onResumeRun}
@@ -1772,6 +1808,8 @@ function WorkflowRunItem({
   run,
   isFocused,
   onResumeRun,
+  humanCheckpointResponseDraft,
+  onHumanCheckpointResponseChange,
   onPauseRun,
   onCancelRun,
   onRedispatchActiveRun,
@@ -1785,7 +1823,9 @@ function WorkflowRunItem({
 }: {
   run: WorkflowRun;
   isFocused: boolean;
-  onResumeRun: (run: WorkflowRun) => void;
+  onResumeRun: (run: WorkflowRun, response_input?: WorkflowHumanCheckpointResponseInput) => void;
+  humanCheckpointResponseDraft: string;
+  onHumanCheckpointResponseChange: (run_id: string, value: string) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
   onRedispatchActiveRun: (run: WorkflowRun) => void;
@@ -1823,6 +1863,10 @@ function WorkflowRunItem({
   const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = workflowRunCanPauseFromSurface(run);
   const can_cancel = workflowRunCanCancelFromSurface(run);
+  const human_checkpoint = workflowHumanCheckpointFromRun(run);
+  const human_checkpoint_response_input = human_checkpoint
+    ? parseWorkflowHumanCheckpointResponseDraft(humanCheckpointResponseDraft)
+    : undefined;
   useEffect(() => {
     if (!isFocused) {
       return;
@@ -1894,7 +1938,7 @@ function WorkflowRunItem({
                   <button
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
                     disabled={resumingRunId === run.run_id}
-                    onClick={() => onResumeRun(run)}
+                    onClick={() => onResumeRun(run, human_checkpoint_response_input)}
                     title={resume_label}
                     type="button"
                   >
@@ -1977,8 +2021,179 @@ function WorkflowRunItem({
           </details>
         </>
       ) : null}
+      {human_checkpoint ? (
+        <WorkflowHumanCheckpointPanel
+          checkpoint={human_checkpoint}
+          disabled={resumingRunId === run.run_id}
+          draft={humanCheckpointResponseDraft}
+          onDraftChange={(value) => onHumanCheckpointResponseChange(run.run_id, value)}
+          onResume={() => onResumeRun(run, parseWorkflowHumanCheckpointResponseDraft(humanCheckpointResponseDraft))}
+        />
+      ) : null}
     </div>
   );
+}
+
+function WorkflowHumanCheckpointPanel({
+  checkpoint,
+  disabled,
+  draft,
+  onDraftChange,
+  onResume,
+}: {
+  checkpoint: WorkflowHumanCheckpointSurface;
+  disabled: boolean;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onResume: () => void;
+}) {
+  const { t } = useI18n();
+  const rows = workflow_human_checkpoint_rows(checkpoint, {
+    checkpoint: t("room.workflow_checkpoint"),
+    key: t("room.workflow_call_key"),
+    metadata: t("room.workflow_metadata"),
+    phase: t("room.workflow_phase"),
+    schema: t("room.workflow_schema"),
+  });
+  return (
+    <div className="mt-2 rounded-[7px] border border-[color:color-mix(in_srgb,var(--accent)_34%,var(--divider-subtle-color)_66%)] bg-[color:color-mix(in_srgb,var(--accent)_6%,var(--surface-panel-background)_94%)] px-2 py-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+          <UserCheck className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+          <span className="truncate">{t("room.workflow_human_checkpoint")}</span>
+        </div>
+        {checkpoint.label ? (
+          <span
+            className="max-w-[150px] truncate rounded-[5px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-default)"
+            title={checkpoint.label}
+          >
+            {checkpoint.label}
+          </span>
+        ) : null}
+      </div>
+      {checkpoint.prompt ? (
+        <div className="mt-1.5 whitespace-pre-wrap break-words rounded-[6px] bg-[color:color-mix(in_srgb,#141413_4%,transparent)] px-2 py-1.5 text-[11.5px] leading-5 text-(--text-strong)">
+          {checkpoint.prompt}
+        </div>
+      ) : null}
+      {rows.length > 0 ? (
+        <div className="mt-2 grid min-w-0 grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] max-sm:grid-cols-1">
+          {rows.map((row) => (
+            <div className="min-w-0" key={row.key} title={row.title}>
+              <span className="text-(--text-soft)">{row.label}: </span>
+              <span className="text-(--text-default)">{row.value}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <label className="mt-2 block min-w-0 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+        {t("room.workflow_human_response")}
+        <textarea
+          className="mt-1 min-h-16 w-full resize-y rounded-[7px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5 text-[11.5px] normal-case leading-5 text-(--text-strong) outline-none focus:border-[var(--accent)]"
+          onChange={(event) => onDraftChange(event.target.value)}
+          placeholder={t("room.workflow_human_response_placeholder")}
+          spellCheck={false}
+          value={draft}
+        />
+      </label>
+      <div className="mt-2 flex justify-end">
+        <button
+          className="inline-flex h-6 max-w-[132px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={disabled}
+          onClick={onResume}
+          title={t("room.workflow_resume_checkpoint")}
+          type="button"
+        >
+          {disabled ? (
+            <LoaderCircle className="h-3 w-3 shrink-0 animate-spin" />
+          ) : (
+            <UserCheck className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">{t("room.workflow_resume_checkpoint")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface WorkflowHumanCheckpointRow {
+  key: string;
+  label: string;
+  title: string;
+  value: string;
+}
+
+function workflow_human_checkpoint_rows(
+  checkpoint: WorkflowHumanCheckpointSurface,
+  labels: {
+    checkpoint: string;
+    key: string;
+    metadata: string;
+    phase: string;
+    schema: string;
+  },
+): WorkflowHumanCheckpointRow[] {
+  const rows: WorkflowHumanCheckpointRow[] = [];
+  workflow_push_human_checkpoint_row(rows, "key", labels.key, checkpoint.key);
+  workflow_push_human_checkpoint_row(rows, "checkpoint", labels.checkpoint, checkpoint.checkpoint);
+  workflow_push_human_checkpoint_row(rows, "phase", labels.phase, checkpoint.phase);
+  workflow_push_human_checkpoint_row(rows, "metadata", labels.metadata, checkpoint.metadata);
+  workflow_push_human_checkpoint_row(rows, "schema", labels.schema, checkpoint.schema);
+  return rows;
+}
+
+function workflow_push_human_checkpoint_row(
+  rows: WorkflowHumanCheckpointRow[],
+  key: string,
+  label: string,
+  value: unknown,
+) {
+  const summary = workflow_human_checkpoint_value_summary(value);
+  if (!summary) {
+    return;
+  }
+  rows.push({
+    key,
+    label,
+    title: workflow_human_checkpoint_value_title(value),
+    value: summary,
+  });
+}
+
+function workflow_human_checkpoint_value_summary(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim();
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return `${value.length} items`;
+  }
+  const record = workflow_plain_record(value);
+  if (record) {
+    const keys = Object.keys(record).filter((key) => key.trim());
+    return keys.length > 0 ? keys.slice(0, 4).join(", ") : "{}";
+  }
+  return "";
+}
+
+function workflow_human_checkpoint_value_title(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim();
+  }
+  try {
+    const encoded = JSON.stringify(value);
+    return typeof encoded === "string" ? encoded : workflow_human_checkpoint_value_summary(value);
+  } catch {
+    return workflow_human_checkpoint_value_summary(value);
+  }
+}
+
+function workflow_plain_record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 function WorkflowRunStateList({ rows }: { rows: WorkflowRunStateRow[] }) {
