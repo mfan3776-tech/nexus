@@ -7428,7 +7428,9 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	if command.TemplateID != "tool-preflight" ||
 		command.TemplateTitle != toolTemplate.Title ||
 		!workflowStringSliceContains(command.Capabilities, "tool") ||
-		len(command.Phases) != 3 {
+		len(command.Phases) != 3 ||
+		!workflowCommandRuntimeHelperContains(command.RuntimeHelpers, "tool") ||
+		!workflowCommandRecoveryRuleContains(command.RecoveryRules, "Tool-only yields resume automatically") {
 		t.Fatalf("template command projection = %+v", command)
 	}
 }
@@ -7987,6 +7989,10 @@ func workflowAnySliceContains(values []any, target string) bool {
 }
 
 func workflowTemplateHelperContains(values []protocol.WorkflowTemplateRuntimeHelper, target string) bool {
+	return workflowCommandRuntimeHelperContains(values, target)
+}
+
+func workflowCommandRuntimeHelperContains(values []protocol.WorkflowTemplateRuntimeHelper, target string) bool {
 	for _, value := range values {
 		if value.Name == target {
 			return true
@@ -7996,6 +8002,10 @@ func workflowTemplateHelperContains(values []protocol.WorkflowTemplateRuntimeHel
 }
 
 func workflowTemplateRuleContains(values []protocol.WorkflowTemplateRecoveryRule, target string) bool {
+	return workflowCommandRecoveryRuleContains(values, target)
+}
+
+func workflowCommandRecoveryRuleContains(values []protocol.WorkflowTemplateRecoveryRule, target string) bool {
 	for _, value := range values {
 		if value.Title == target {
 			return true

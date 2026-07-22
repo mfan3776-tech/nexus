@@ -319,24 +319,26 @@ type WorkflowArtifact struct {
 
 // WorkflowCommand 表示 slash command 可发现入口。
 type WorkflowCommand struct {
-	CommandName                  string                 `json:"command_name"`
-	Title                        string                 `json:"title"`
-	Description                  string                 `json:"description,omitempty"`
-	WhenToUse                    string                 `json:"when_to_use,omitempty"`
-	ArgumentHint                 string                 `json:"argument_hint,omitempty"`
-	RequiresCommandOrchestration bool                   `json:"requires_command_orchestration,omitempty"`
-	DefinitionSource             string                 `json:"definition_source,omitempty"`
-	TemplateID                   string                 `json:"template_id,omitempty"`
-	TemplateTitle                string                 `json:"template_title,omitempty"`
-	Capabilities                 []string               `json:"capabilities,omitempty"`
-	FilePath                     string                 `json:"file_path,omitempty"`
-	CommandFilePath              string                 `json:"command_file_path,omitempty"`
-	ArgsTemplate                 map[string]any         `json:"args_template,omitempty"`
-	Phases                       []WorkflowCommandPhase `json:"phases,omitempty"`
-	ClaudeTrace                  *WorkflowClaudeTrace   `json:"claude_trace,omitempty"`
-	Source                       string                 `json:"source"`
-	WorkflowID                   string                 `json:"workflow_id,omitempty"`
-	Enabled                      bool                   `json:"enabled"`
+	CommandName                  string                          `json:"command_name"`
+	Title                        string                          `json:"title"`
+	Description                  string                          `json:"description,omitempty"`
+	WhenToUse                    string                          `json:"when_to_use,omitempty"`
+	ArgumentHint                 string                          `json:"argument_hint,omitempty"`
+	RequiresCommandOrchestration bool                            `json:"requires_command_orchestration,omitempty"`
+	DefinitionSource             string                          `json:"definition_source,omitempty"`
+	TemplateID                   string                          `json:"template_id,omitempty"`
+	TemplateTitle                string                          `json:"template_title,omitempty"`
+	Capabilities                 []string                        `json:"capabilities,omitempty"`
+	FilePath                     string                          `json:"file_path,omitempty"`
+	CommandFilePath              string                          `json:"command_file_path,omitempty"`
+	ArgsTemplate                 map[string]any                  `json:"args_template,omitempty"`
+	Phases                       []WorkflowCommandPhase          `json:"phases,omitempty"`
+	RuntimeHelpers               []WorkflowTemplateRuntimeHelper `json:"runtime_helpers,omitempty"`
+	RecoveryRules                []WorkflowTemplateRecoveryRule  `json:"recovery_rules,omitempty"`
+	ClaudeTrace                  *WorkflowClaudeTrace            `json:"claude_trace,omitempty"`
+	Source                       string                          `json:"source"`
+	WorkflowID                   string                          `json:"workflow_id,omitempty"`
+	Enabled                      bool                            `json:"enabled"`
 }
 
 // WorkflowCommandPhase 表示模型在启动前可见的 workflow 阶段摘要。

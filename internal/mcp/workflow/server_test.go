@@ -1244,9 +1244,16 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 				Description:      "Run launch",
 				WhenToUse:        "Use when launching a coordinated Room workflow.",
 				DefinitionSource: "file",
+				Capabilities:     []string{"agent", "parallel", "retry"},
 				FilePath:         "/workspace/.claude/workflows/launch-flow.js",
 				Phases: []protocol.WorkflowCommandPhase{
 					{Title: "Plan", Detail: "Shape the launch plan"},
+				},
+				RuntimeHelpers: []protocol.WorkflowTemplateRuntimeHelper{
+					{Name: "parallel", Signature: "parallel(tasks, { concurrency?, failFast? })"},
+				},
+				RecoveryRules: []protocol.WorkflowTemplateRecoveryRule{
+					{Title: "Parallel fan-in preserves failed node evidence"},
 				},
 				Source:     "workflow",
 				WorkflowID: "wf-1",
@@ -1270,10 +1277,29 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 				{NodeID: "node-1", NodeKey: "plan", Title: "Plan", ExecutorType: protocol.WorkflowExecutorTypeAgent},
 			},
 			Metadata: map[string]any{
-				"source":    "file",
-				"file_path": "/workspace/.claude/workflows/launch-flow.js",
+				"source":      "file",
+				"file_path":   "/workspace/.claude/workflows/launch-flow.js",
+				"when_to_use": "Use when launching a coordinated Room workflow.",
+				"capabilities": []any{
+					"agent",
+					"parallel",
+					"retry",
+				},
 				"phases": []any{
 					map[string]any{"title": "Plan", "detail": "Shape the launch plan"},
+				},
+				"runtime_helpers": []any{
+					map[string]any{
+						"name":              "parallel",
+						"signature":         "parallel(tasks, { concurrency?, failFast? })",
+						"recovery_behavior": "Replay completed node result.",
+					},
+				},
+				"recovery_rules": []any{
+					map[string]any{
+						"title":  "Parallel fan-in preserves failed node evidence",
+						"detail": "Keep failed nodes targetable.",
+					},
 				},
 				"command_aliases": []any{
 					map[string]any{
@@ -1320,6 +1346,21 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 		definition["script_available"] != true {
 		t.Fatalf("definition output = %+v", definition)
 	}
+	capabilities := definition["capabilities"].([]any)
+	phases := definition["phases"].([]any)
+	runtimeHelpers := definition["runtime_helpers"].([]any)
+	recoveryRules := definition["recovery_rules"].([]any)
+	if definition["when_to_use"] != "Use when launching a coordinated Room workflow." ||
+		len(capabilities) != 3 ||
+		capabilities[1] != "parallel" ||
+		len(phases) != 1 ||
+		phases[0].(map[string]any)["title"] != "Plan" ||
+		len(runtimeHelpers) != 1 ||
+		runtimeHelpers[0].(map[string]any)["name"] != "parallel" ||
+		len(recoveryRules) != 1 ||
+		recoveryRules[0].(map[string]any)["title"] != "Parallel fan-in preserves failed node evidence" {
+		t.Fatalf("definition runtime contract = %+v", definition)
+	}
 	claudeTrace := definition["claude_trace"].(map[string]any)
 	subagents := claudeTrace["subagents"].(map[string]any)
 	agentTypes := subagents["agent_types"].(map[string]any)
@@ -1345,7 +1386,14 @@ func TestGetWorkflowDefinitionReturnsVisibleScriptAndAliases(t *testing.T) {
 		t.Fatalf("command_body should be hidden by default: %+v", firstAlias)
 	}
 	matched := payload["matched_command"].(map[string]any)
-	if matched["name"] != "launch-flow" || matched["workflow_id"] != "wf-1" {
+	matchedHelpers := matched["runtime_helpers"].([]any)
+	matchedRules := matched["recovery_rules"].([]any)
+	if matched["name"] != "launch-flow" ||
+		matched["workflow_id"] != "wf-1" ||
+		len(matchedHelpers) != 1 ||
+		matchedHelpers[0].(map[string]any)["name"] != "parallel" ||
+		len(matchedRules) != 1 ||
+		matchedRules[0].(map[string]any)["title"] != "Parallel fan-in preserves failed node evidence" {
 		t.Fatalf("matched command = %+v", matched)
 	}
 }
@@ -1438,6 +1486,12 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 				{Title: "Plan", Detail: "Shape the launch plan"},
 				{Title: "Execute"},
 			},
+			RuntimeHelpers: []protocol.WorkflowTemplateRuntimeHelper{
+				{Name: "parallel", Signature: "parallel(tasks, { concurrency?, failFast? })"},
+			},
+			RecoveryRules: []protocol.WorkflowTemplateRecoveryRule{
+				{Title: "Parallel fan-in preserves failed node evidence"},
+			},
 			ClaudeTrace: &protocol.WorkflowClaudeTrace{
 				RunID:          "wf_123",
 				Status:         "completed",
@@ -1499,6 +1553,15 @@ func TestListWorkflowsReturnsOnlyEnabledWorkflowCommands(t *testing.T) {
 		phases[0].(map[string]any)["detail"] != "Shape the launch plan" ||
 		phases[1].(map[string]any)["title"] != "Execute" {
 		t.Fatalf("workflow phases 未输出: %+v", items[0])
+	}
+	runtimeHelpers, _ := items[0].(map[string]any)["runtime_helpers"].([]any)
+	recoveryRules, _ := items[0].(map[string]any)["recovery_rules"].([]any)
+	if len(runtimeHelpers) != 1 ||
+		runtimeHelpers[0].(map[string]any)["name"] != "parallel" ||
+		runtimeHelpers[0].(map[string]any)["signature"] != "parallel(tasks, { concurrency?, failFast? })" ||
+		len(recoveryRules) != 1 ||
+		recoveryRules[0].(map[string]any)["title"] != "Parallel fan-in preserves failed node evidence" {
+		t.Fatalf("workflow runtime contract 未输出: %+v", items[0])
 	}
 	claudeTrace := items[0].(map[string]any)["claude_trace"].(map[string]any)
 	subagents := claudeTrace["subagents"].(map[string]any)

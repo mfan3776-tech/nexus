@@ -778,6 +778,12 @@ func workflowCommandOutput(item protocol.WorkflowCommand) map[string]any {
 	if len(item.Phases) > 0 {
 		output["phases"] = item.Phases
 	}
+	if len(item.RuntimeHelpers) > 0 {
+		output["runtime_helpers"] = item.RuntimeHelpers
+	}
+	if len(item.RecoveryRules) > 0 {
+		output["recovery_rules"] = item.RecoveryRules
+	}
 	if item.ClaudeTrace != nil {
 		output["claude_trace"] = item.ClaudeTrace
 	}
@@ -872,6 +878,7 @@ func workflowDefinitionOutput(definition *protocol.WorkflowDefinition, includeSc
 	if metadata := workflowDefinitionMetadataOutput(definition.Metadata, includeCommandBody); len(metadata) > 0 {
 		output["metadata"] = metadata
 	}
+	workflowDefinitionContractOutput(output, definition.Metadata)
 	if definition.ClaudeTrace != nil {
 		output["claude_trace"] = definition.ClaudeTrace
 	}
@@ -883,6 +890,52 @@ func workflowDefinitionOutput(definition *protocol.WorkflowDefinition, includeSc
 		}
 	}
 	return output
+}
+
+func workflowDefinitionContractOutput(output map[string]any, metadata map[string]any) {
+	if len(metadata) == 0 {
+		return
+	}
+	if whenToUse := strings.TrimSpace(workflowStringValue(metadata["when_to_use"])); whenToUse != "" {
+		output["when_to_use"] = whenToUse
+	}
+	if capabilities := workflowStringSlice(metadata["capabilities"]); len(capabilities) > 0 {
+		output["capabilities"] = capabilities
+	}
+	if phases, ok := workflowDefinitionListMetadataOutput(metadata["phases"]); ok {
+		output["phases"] = phases
+	}
+	if helpers, ok := workflowDefinitionListMetadataOutput(metadata["runtime_helpers"]); ok {
+		output["runtime_helpers"] = helpers
+	}
+	if rules, ok := workflowDefinitionListMetadataOutput(metadata["recovery_rules"]); ok {
+		output["recovery_rules"] = rules
+	}
+}
+
+func workflowDefinitionListMetadataOutput(value any) (any, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, false
+	case []any:
+		return typed, len(typed) > 0
+	case []map[string]any:
+		items := make([]any, 0, len(typed))
+		for _, item := range typed {
+			if len(item) > 0 {
+				items = append(items, item)
+			}
+		}
+		return items, len(items) > 0
+	case []protocol.WorkflowCommandPhase:
+		return typed, len(typed) > 0
+	case []protocol.WorkflowTemplateRuntimeHelper:
+		return typed, len(typed) > 0
+	case []protocol.WorkflowTemplateRecoveryRule:
+		return typed, len(typed) > 0
+	default:
+		return nil, false
+	}
 }
 
 func workflowDefinitionCommandOutput(definition *protocol.WorkflowDefinition) map[string]any {

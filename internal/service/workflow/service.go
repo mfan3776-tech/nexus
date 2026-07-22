@@ -564,6 +564,8 @@ func appendWorkflowCommandItem(items []protocol.WorkflowCommand, seen map[string
 		CommandFilePath:              alias.CommandFilePath,
 		ArgsTemplate:                 cloneMap(alias.ArgsTemplate),
 		Phases:                       workflowCommandPhaseSummaries(definition.Metadata["phases"]),
+		RuntimeHelpers:               workflowCommandRuntimeHelpers(definition.Metadata["runtime_helpers"]),
+		RecoveryRules:                workflowCommandRecoveryRules(definition.Metadata["recovery_rules"]),
 		ClaudeTrace:                  workflowClaudeTraceSummary(definition.Metadata),
 		Source:                       "workflow",
 		WorkflowID:                   definition.WorkflowID,
@@ -655,6 +657,114 @@ func workflowCommandPhaseFromMap(item map[string]any) protocol.WorkflowCommandPh
 
 func compactWorkflowCommandPhases(input []protocol.WorkflowCommandPhase) []protocol.WorkflowCommandPhase {
 	result := make([]protocol.WorkflowCommandPhase, 0, len(input))
+	for _, item := range input {
+		item.Title = strings.TrimSpace(item.Title)
+		item.Detail = strings.TrimSpace(item.Detail)
+		if item.Title == "" {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func workflowCommandRuntimeHelpers(value any) []protocol.WorkflowTemplateRuntimeHelper {
+	switch typed := value.(type) {
+	case []protocol.WorkflowTemplateRuntimeHelper:
+		return compactWorkflowRuntimeHelpers(typed)
+	case []map[string]any:
+		helpers := make([]protocol.WorkflowTemplateRuntimeHelper, 0, len(typed))
+		for _, item := range typed {
+			helpers = append(helpers, workflowCommandRuntimeHelperFromMap(item))
+		}
+		return compactWorkflowRuntimeHelpers(helpers)
+	case []any:
+		helpers := make([]protocol.WorkflowTemplateRuntimeHelper, 0, len(typed))
+		for _, item := range typed {
+			switch helper := item.(type) {
+			case string:
+				helpers = append(helpers, protocol.WorkflowTemplateRuntimeHelper{Name: strings.TrimSpace(helper)})
+			case map[string]any:
+				helpers = append(helpers, workflowCommandRuntimeHelperFromMap(helper))
+			}
+		}
+		return compactWorkflowRuntimeHelpers(helpers)
+	case []string:
+		helpers := make([]protocol.WorkflowTemplateRuntimeHelper, 0, len(typed))
+		for _, item := range typed {
+			helpers = append(helpers, protocol.WorkflowTemplateRuntimeHelper{Name: strings.TrimSpace(item)})
+		}
+		return compactWorkflowRuntimeHelpers(helpers)
+	default:
+		return nil
+	}
+}
+
+func workflowCommandRuntimeHelperFromMap(item map[string]any) protocol.WorkflowTemplateRuntimeHelper {
+	return protocol.WorkflowTemplateRuntimeHelper{
+		Name:             strings.TrimSpace(workflowString(item["name"])),
+		Signature:        strings.TrimSpace(workflowString(item["signature"])),
+		Description:      strings.TrimSpace(workflowString(item["description"])),
+		RecoveryBehavior: strings.TrimSpace(workflowString(item["recovery_behavior"])),
+	}
+}
+
+func compactWorkflowRuntimeHelpers(input []protocol.WorkflowTemplateRuntimeHelper) []protocol.WorkflowTemplateRuntimeHelper {
+	result := make([]protocol.WorkflowTemplateRuntimeHelper, 0, len(input))
+	for _, item := range input {
+		item.Name = strings.TrimSpace(item.Name)
+		item.Signature = strings.TrimSpace(item.Signature)
+		item.Description = strings.TrimSpace(item.Description)
+		item.RecoveryBehavior = strings.TrimSpace(item.RecoveryBehavior)
+		if item.Name == "" {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func workflowCommandRecoveryRules(value any) []protocol.WorkflowTemplateRecoveryRule {
+	switch typed := value.(type) {
+	case []protocol.WorkflowTemplateRecoveryRule:
+		return compactWorkflowRecoveryRules(typed)
+	case []map[string]any:
+		rules := make([]protocol.WorkflowTemplateRecoveryRule, 0, len(typed))
+		for _, item := range typed {
+			rules = append(rules, workflowCommandRecoveryRuleFromMap(item))
+		}
+		return compactWorkflowRecoveryRules(rules)
+	case []any:
+		rules := make([]protocol.WorkflowTemplateRecoveryRule, 0, len(typed))
+		for _, item := range typed {
+			switch rule := item.(type) {
+			case string:
+				rules = append(rules, protocol.WorkflowTemplateRecoveryRule{Title: strings.TrimSpace(rule)})
+			case map[string]any:
+				rules = append(rules, workflowCommandRecoveryRuleFromMap(rule))
+			}
+		}
+		return compactWorkflowRecoveryRules(rules)
+	case []string:
+		rules := make([]protocol.WorkflowTemplateRecoveryRule, 0, len(typed))
+		for _, item := range typed {
+			rules = append(rules, protocol.WorkflowTemplateRecoveryRule{Title: strings.TrimSpace(item)})
+		}
+		return compactWorkflowRecoveryRules(rules)
+	default:
+		return nil
+	}
+}
+
+func workflowCommandRecoveryRuleFromMap(item map[string]any) protocol.WorkflowTemplateRecoveryRule {
+	return protocol.WorkflowTemplateRecoveryRule{
+		Title:  strings.TrimSpace(workflowString(item["title"])),
+		Detail: strings.TrimSpace(workflowString(item["detail"])),
+	}
+}
+
+func compactWorkflowRecoveryRules(input []protocol.WorkflowTemplateRecoveryRule) []protocol.WorkflowTemplateRecoveryRule {
+	result := make([]protocol.WorkflowTemplateRecoveryRule, 0, len(input))
 	for _, item := range input {
 		item.Title = strings.TrimSpace(item.Title)
 		item.Detail = strings.TrimSpace(item.Detail)

@@ -289,6 +289,8 @@ export interface WorkflowCommand {
   command_file_path?: string;
   args_template?: Record<string, unknown>;
   phases?: WorkflowCommandPhase[];
+  runtime_helpers?: WorkflowTemplateRuntimeHelper[];
+  recovery_rules?: WorkflowTemplateRecoveryRule[];
   claude_trace?: WorkflowClaudeTrace;
   source: string;
   workflow_id?: string;
