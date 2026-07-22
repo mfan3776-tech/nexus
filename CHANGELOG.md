@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.
+- Added idempotent child Workflow run recovery so explicit redispatch or startup recovery reuses the child run already created for a parent node attempt instead of starting a duplicate.
 - Added explicit stable JS Workflow call keys through `agent(..., { key })` and `Workflow({ key, name, args })` so long-running reusable scripts can resume without depending on prompt or metadata hashes.
 - Added retry policies for JS `Workflow({ retry })` child calls so failed child workflow nodes can automatically create a new child run attempt before the parent script resumes.
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.

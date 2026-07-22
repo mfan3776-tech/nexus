@@ -1086,7 +1086,7 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 			nodeRun = persistedNodeRun
 		}
 	}
-	childRun, childErr := s.createWorkflowChildRun(ctx, run, nodeRun, call)
+	childRun, childReused, childErr := s.createWorkflowChildRun(ctx, run, nodeRun, call)
 	if childRun == nil {
 		return s.recordWorkflowChildDispatchFailure(ctx, run, nodeRun, call, childErr)
 	}
@@ -1133,6 +1133,10 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 	}
 	if redispatchSource != "" {
 		payload["redispatch_source"] = redispatchSource
+	}
+	if childReused {
+		payload["child_run_reused"] = true
+		payload["child_run_reuse_reason"] = "parent_node_run_identity"
 	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
@@ -1253,7 +1257,15 @@ func (s *Service) createWorkflowChildRun(
 	parentRun protocol.WorkflowRun,
 	parentNodeRun protocol.WorkflowNodeRun,
 	call workflowScriptWorkflowCall,
-) (*protocol.WorkflowRun, error) {
+) (*protocol.WorkflowRun, bool, error) {
+	existingRun, err := s.findExistingWorkflowChildRun(ctx, parentRun, parentNodeRun, call)
+	if err != nil {
+		return nil, false, err
+	}
+	if existingRun != nil {
+		return existingRun, true, nil
+	}
+
 	request := protocol.CreateWorkflowRunRequest{
 		OwnerUserID:    parentRun.OwnerUserID,
 		RoomID:         parentRun.RoomID,
@@ -1264,12 +1276,26 @@ func (s *Service) createWorkflowChildRun(
 		Input:          workflowChildRunInput(parentRun, parentNodeRun, call),
 	}
 	if workflowID := strings.TrimSpace(call.WorkflowID); workflowID != "" {
-		return s.CreateRun(ctx, workflowID, request)
+		run, err := s.CreateRun(ctx, workflowID, request)
+		return run, false, err
 	}
 	if name := normalizeCommandName(call.Name); name != "" {
-		return s.CreateRunFromCommand(ctx, name, request)
+		run, err := s.CreateRunFromCommand(ctx, name, request)
+		return run, false, err
 	}
-	return nil, newInvalidInputError("workflow child call 缺少 workflow_id 或 name")
+	return nil, false, newInvalidInputError("workflow child call 缺少 workflow_id 或 name")
+}
+
+func (s *Service) findExistingWorkflowChildRun(
+	ctx context.Context,
+	parentRun protocol.WorkflowRun,
+	parentNodeRun protocol.WorkflowNodeRun,
+	call workflowScriptWorkflowCall,
+) (*protocol.WorkflowRun, error) {
+	if s == nil || s.repo == nil {
+		return nil, nil
+	}
+	return s.repo.FindChildRun(ctx, parentRun.OwnerUserID, parentRun.RunID, parentNodeRun.NodeRunID, call.Key)
 }
 
 func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protocol.WorkflowNodeRun, call workflowScriptWorkflowCall) map[string]any {

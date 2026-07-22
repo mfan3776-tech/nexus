@@ -5265,6 +5265,154 @@ return {
 	}
 }
 
+func TestResumeWorkflowChildCallReusesExistingChildRun(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	service.nowFn = func() time.Time { return now }
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	child, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "reuse-child-flow",
+		Title:       "Reuse child flow",
+		Script: `return {
+  status: "succeeded",
+  summary: "duplicate child should not run",
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-reuses-child-flow",
+		Title:       "Parent reuses child flow",
+		Script:      `return await Workflow({ name: "/reuse-child-flow" });`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childCall := workflowScriptWorkflowCall{
+		Key:        "workflow:reuse-child",
+		Name:       "/reuse-child-flow",
+		Label:      "reuse-child",
+		Checkpoint: "child:reuse",
+		Phase:      "Delegate",
+	}
+	parentRun := protocol.WorkflowRun{
+		RunID:          "parent-run-reuse",
+		WorkflowID:     parent.WorkflowID,
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		Status:         protocol.WorkflowRunStatusRunning,
+		Input:          map[string]any{"prompt": "recover existing child"},
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	parentNodeRun := workflowNodeRunWithWorkflowCallInput(protocol.WorkflowNodeRun{
+		NodeRunID: "parent-node-run-reuse",
+		RunID:     parentRun.RunID,
+		NodeKey:   "reuse-child",
+		Attempt:   1,
+		Status:    protocol.WorkflowNodeRunStatusRunning,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, childCall)
+	if _, err := service.repo.CreateRun(ctx, parentRun, protocol.WorkflowEvent{
+		EventID:   "event-parent-created",
+		RunID:     parentRun.RunID,
+		EventType: "run_created",
+		Message:   "parent run created",
+		CreatedAt: now,
+	}, []protocol.WorkflowNodeRun{parentNodeRun}); err != nil {
+		t.Fatal(err)
+	}
+	existingChildRun := protocol.WorkflowRun{
+		RunID:          "existing-child-run",
+		WorkflowID:     child.WorkflowID,
+		OwnerUserID:    "owner-1",
+		RoomID:         parentRun.RoomID,
+		ConversationID: parentRun.ConversationID,
+		SessionKey:     parentRun.SessionKey,
+		Status:         protocol.WorkflowRunStatusRunning,
+		Input:          workflowChildRunInput(parentRun, parentNodeRun, childCall),
+		CreatedAt:      now.Add(time.Second),
+		UpdatedAt:      now.Add(time.Second),
+	}
+	if _, err := service.repo.CreateRun(ctx, existingChildRun, protocol.WorkflowEvent{
+		EventID:   "event-child-created",
+		RunID:     existingChildRun.RunID,
+		EventType: "run_created",
+		Message:   "existing child run created",
+		CreatedAt: existingChildRun.CreatedAt,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, _ protocol.WorkflowRun) (workflowScriptResult, error) {
+		if definition.WorkflowID != parent.WorkflowID {
+			return workflowScriptResult{
+				Value: map[string]any{"status": "succeeded", "summary": "duplicate child should not run"},
+			}, nil
+		}
+		return workflowScriptResult{
+			Pending:       true,
+			WorkflowCalls: []workflowScriptWorkflowCall{childCall},
+		}, nil
+	}
+
+	resumed, err := service.ResumeRun(ctx, parentRun.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:      "owner-1",
+		Reason:           "recover child startup after lost parent write",
+		RedispatchActive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed == nil {
+		t.Fatal("resumed run is nil")
+	}
+	childRuns, err := service.ListRuns(ctx, "owner-1", workflowstore.RunFilter{
+		WorkflowID:     child.WorkflowID,
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(childRuns.Items) != 1 || childRuns.Items[0].RunID != existingChildRun.RunID {
+		t.Fatalf("child runs after redispatch = %+v", childRuns.Items)
+	}
+	updatedNodeRun, ok := findWorkflowNodeRunByID(resumed.NodeRuns, parentNodeRun.NodeRunID)
+	if !ok ||
+		updatedNodeRun.Status != protocol.WorkflowNodeRunStatusRunning ||
+		workflowString(updatedNodeRun.Output["child_run_id"]) != existingChildRun.RunID ||
+		workflowString(updatedNodeRun.Output["child_workflow_id"]) != child.WorkflowID {
+		t.Fatalf("updated parent node run = %+v", updatedNodeRun)
+	}
+	startedEvent, ok := workflowRunEventByType(resumed.Events, "workflow_child_run_started")
+	if !ok ||
+		workflowString(startedEvent.Payload["child_run_id"]) != existingChildRun.RunID ||
+		startedEvent.Payload["child_run_reused"] != true ||
+		workflowString(startedEvent.Payload["child_run_reuse_reason"]) != "parent_node_run_identity" {
+		t.Fatalf("reused child start event = %+v ok=%v", startedEvent, ok)
+	}
+}
+
 func TestCreateRunExecutesToolCallAndResumesParent(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

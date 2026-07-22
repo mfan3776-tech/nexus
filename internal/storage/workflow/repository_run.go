@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -276,6 +277,62 @@ func (r *Repository) ListRuns(ctx context.Context, filter RunFilter) ([]protocol
 	return r.hydrateRunList(ctx, items, 50)
 }
 
+// FindChildRun returns the child workflow run already created for a parent node attempt.
+func (r *Repository) FindChildRun(ctx context.Context, ownerUserID string, parentRunID string, parentNodeRunID string, workflowCallKey string) (*protocol.WorkflowRun, error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	parentRunID = strings.TrimSpace(parentRunID)
+	parentNodeRunID = strings.TrimSpace(parentNodeRunID)
+	workflowCallKey = strings.TrimSpace(workflowCallKey)
+	if ownerUserID == "" || parentRunID == "" || parentNodeRunID == "" {
+		return nil, nil
+	}
+
+	where := "owner_user_id = " + r.bind(1) +
+		" AND input_json LIKE " + r.bind(2) +
+		" AND input_json LIKE " + r.bind(3)
+	args := []any{
+		ownerUserID,
+		workflowRunInputJSONPairPattern("parent_run_id", parentRunID),
+		workflowRunInputJSONPairPattern("parent_node_run_id", parentNodeRunID),
+	}
+	nextBind := 4
+	if workflowCallKey != "" {
+		where += " AND input_json LIKE " + r.bind(nextBind)
+		args = append(args, workflowRunInputJSONPairPattern("workflow_call_key", workflowCallKey))
+		nextBind++
+	}
+	where += " ORDER BY created_at ASC, run_id ASC LIMIT " + r.bind(nextBind)
+	args = append(args, 20)
+
+	rows, err := r.db.QueryContext(ctx, runSelectQuery(where), args...)
+	if err != nil {
+		return nil, err
+	}
+	var selectedRunID string
+	for rows.Next() {
+		item, scanErr := scanRun(rows)
+		if scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		if workflowRunInputMatchesChildCall(item.Input, parentRunID, parentNodeRunID, workflowCallKey) {
+			selectedRunID = item.RunID
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if selectedRunID == "" {
+		return nil, nil
+	}
+	return r.GetRun(ctx, ownerUserID, selectedRunID)
+}
+
 // ListResumableRuns 返回仍可能继续推进的 workflow runs。
 func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protocol.WorkflowRun, error) {
 	if limit <= 0 || limit > 100 {
@@ -309,6 +366,26 @@ func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protoc
 		return nil, err
 	}
 	return r.hydrateRunList(ctx, items, 50)
+}
+
+func workflowRunInputJSONPairPattern(key string, value string) string {
+	encodedKey, _ := json.Marshal(strings.TrimSpace(key))
+	encodedValue, _ := json.Marshal(strings.TrimSpace(value))
+	return "%" + string(encodedKey) + ":" + string(encodedValue) + "%"
+}
+
+func workflowRunInputMatchesChildCall(input map[string]any, parentRunID string, parentNodeRunID string, workflowCallKey string) bool {
+	if workflowStoreString(input["trigger"]) != "workflow_child" {
+		return false
+	}
+	if workflowStoreString(input["parent_run_id"]) != strings.TrimSpace(parentRunID) {
+		return false
+	}
+	if workflowStoreString(input["parent_node_run_id"]) != strings.TrimSpace(parentNodeRunID) {
+		return false
+	}
+	workflowCallKey = strings.TrimSpace(workflowCallKey)
+	return workflowCallKey == "" || workflowStoreString(input["workflow_call_key"]) == workflowCallKey
 }
 
 func (r *Repository) hydrateRunList(ctx context.Context, items []protocol.WorkflowRun, eventLimit int) ([]protocol.WorkflowRun, error) {

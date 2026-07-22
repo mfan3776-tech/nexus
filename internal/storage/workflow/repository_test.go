@@ -222,6 +222,50 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	if len(unboundRuns) != 1 || unboundRuns[0].RunID != "run-3" || unboundRuns[0].GoalID != "" {
 		t.Fatalf("unbound filtered runs = %+v", unboundRuns)
 	}
+
+	childRun := protocol.WorkflowRun{
+		RunID:          "run-child",
+		WorkflowID:     "workflow-child",
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     "room:group:conversation-1",
+		GoalID:         "goal-1",
+		Status:         protocol.WorkflowRunStatusRunning,
+		Input: map[string]any{
+			"trigger":             "workflow_child",
+			"parent_run_id":       "run-1",
+			"parent_node_run_id":  "node-run-1",
+			"workflow_call_key":   "workflow:child",
+			"workflow_call_label": "child",
+		},
+		CreatedAt: now.Add(4 * time.Minute),
+		UpdatedAt: now.Add(4 * time.Minute),
+	}
+	childEvent := event
+	childEvent.EventID = "event-child"
+	childEvent.RunID = childRun.RunID
+	childEvent.CreatedAt = childRun.CreatedAt
+	if _, err := repository.CreateRun(ctx, childRun, childEvent, nil); err != nil {
+		t.Fatal(err)
+	}
+	foundChildRun, err := repository.FindChildRun(ctx, "owner-1", "run-1", "node-run-1", "workflow:child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if foundChildRun == nil ||
+		foundChildRun.RunID != "run-child" ||
+		workflowStoreString(foundChildRun.Input["parent_run_id"]) != "run-1" ||
+		workflowStoreString(foundChildRun.Input["workflow_call_key"]) != "workflow:child" {
+		t.Fatalf("found child run = %+v", foundChildRun)
+	}
+	missingChildRun, err := repository.FindChildRun(ctx, "owner-1", "run-1", "node-run-1", "workflow:other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missingChildRun != nil {
+		t.Fatalf("unexpected child run for wrong call key = %+v", missingChildRun)
+	}
 }
 
 func newTestRepository(t *testing.T) *Repository {
