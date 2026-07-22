@@ -164,7 +164,7 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	return sdktool.Tool{
 		Name: "start_workflow",
 		Description: "Start a reusable Nexus workflow from this Room. This is the model-visible equivalent of Claude Code " +
-			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
+			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. Prefer recommend_workflows first when choosing or recovering a workflow; direct starts persist launch evidence but do not prove duplicate-run preflight. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
 		SearchHint:  "Workflow({name,args}) start workflow workflow_id dynamic workflows slash command subagent checkpoint room goal",
 		AlwaysLoad:  true,
 		InputSchema: startWorkflowSchema(),
@@ -189,12 +189,14 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			var run *protocol.WorkflowRun
 			if workflowID != "" {
 				request.Input = workflowRunInputForWorkflowID(workflowID, commandName, args, sctx)
+				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, sctx)
 				run, err = svc.CreateRun(scopedToolContext(ctx, sctx), workflowID, request)
 			} else {
 				if commandName == "" {
 					return errorResult(errors.New("missing workflow name or workflow_id")), nil
 				}
 				request.Input = workflowRunInput(commandName, args, sctx)
+				request.Decision = workflowStartWorkflowDecision("", commandName, sctx)
 				run, err = svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, request)
 			}
 			if err != nil {
@@ -467,6 +469,59 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 		input["goal_budget"] = sctx.GoalBudget
 	}
 	return input
+}
+
+func workflowStartWorkflowDecision(workflowID string, commandName string, sctx contract.ServerContext) map[string]any {
+	goalScope := "unbound"
+	goalID := strings.TrimSpace(sctx.CurrentGoalID)
+	if goalID != "" {
+		goalScope = "current_goal"
+	}
+	selected := map[string]any{
+		"suggested_next_tools": []map[string]any{
+			{
+				"name":   "start_workflow",
+				"args":   workflowStartWorkflowDecisionStartArgs(workflowID, commandName),
+				"reason": "Already launched through model-visible start_workflow.",
+			},
+		},
+	}
+	if workflowID != "" {
+		selected["workflow_id"] = workflowID
+	}
+	if commandName != "" {
+		selected["name"] = commandName
+	}
+	return map[string]any{
+		"workflow_recommendation": map[string]any{
+			"trigger": "mcp_start_workflow",
+			"scope": map[string]any{
+				"room_id":         strings.TrimSpace(sctx.RoomID),
+				"conversation_id": strings.TrimSpace(sctx.ConversationID),
+				"session_key":     strings.TrimSpace(sctx.CurrentSessionKey),
+				"goal_id":         goalID,
+				"goal_scope":      goalScope,
+			},
+			"preflight": map[string]any{
+				"checked":          false,
+				"recommended_tool": "recommend_workflows",
+				"goal_scope":       goalScope,
+				"reason":           "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight.",
+			},
+			"selected": selected,
+		},
+	}
+}
+
+func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName string) map[string]any {
+	args := map[string]any{}
+	if workflowID != "" {
+		args["workflow_id"] = workflowID
+	}
+	if commandName != "" {
+		args["name"] = commandName
+	}
+	return args
 }
 
 func workflowRunInputForWorkflowID(workflowID string, commandName string, args map[string]any, sctx contract.ServerContext) map[string]any {

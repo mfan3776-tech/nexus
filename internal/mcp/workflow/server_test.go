@@ -239,6 +239,7 @@ func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, comma
 		SessionKey:     request.SessionKey,
 		GoalID:         request.GoalID,
 		Status:         protocol.WorkflowRunStatusRunning,
+		Decision:       request.Decision,
 		Events: []protocol.WorkflowEvent{
 			{
 				EventID:   "event-start-phase",
@@ -271,6 +272,7 @@ func (s *stubWorkflowMCPService) CreateRun(ctx context.Context, workflowID strin
 		SessionKey:     request.SessionKey,
 		GoalID:         request.GoalID,
 		Status:         protocol.WorkflowRunStatusRunning,
+		Decision:       request.Decision,
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
 				NodeRunID: "node-active",
@@ -1520,6 +1522,18 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	if budget["total"] != 1000 || budget["used"] != 250 || budget["remaining"] != 750 {
 		t.Fatalf("goal budget 未注入: %+v", budget)
 	}
+	decision := request.Decision["workflow_recommendation"].(map[string]any)
+	decisionScope := decision["scope"].(map[string]any)
+	decisionSelected := decision["selected"].(map[string]any)
+	decisionPreflight := decision["preflight"].(map[string]any)
+	if decision["trigger"] != "mcp_start_workflow" ||
+		decisionScope["goal_scope"] != "current_goal" ||
+		decisionScope["goal_id"] != "goal-1" ||
+		decisionSelected["name"] != "launch-flow" ||
+		decisionPreflight["checked"] != false ||
+		decisionPreflight["recommended_tool"] != "recommend_workflows" {
+		t.Fatalf("start_workflow launch decision 不正确: %+v", request.Decision)
+	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
 		t.Fatalf("工具输出不是 JSON: %v", err)
@@ -1527,6 +1541,11 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["run_id"] != "run-1" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+	launchDecision := run["launch_decision"].(map[string]any)
+	launchRecommendation := launchDecision["workflow_recommendation"].(map[string]any)
+	if launchRecommendation["trigger"] != "mcp_start_workflow" {
+		t.Fatalf("start_workflow run detail 未输出 launch decision: %+v", launchDecision)
 	}
 	if run["latest_phase"] != "Dispatch" {
 		t.Fatalf("start_workflow 应输出当前 phase: %+v", run)
@@ -1587,6 +1606,14 @@ func TestStartWorkflowCanUseWorkflowIDFromListWorkflows(t *testing.T) {
 		request.Input["correlation_id"] != "corr-id" {
 		t.Fatalf("workflow_id input 基础字段不正确: %+v", request.Input)
 	}
+	decision := request.Decision["workflow_recommendation"].(map[string]any)
+	decisionScope := decision["scope"].(map[string]any)
+	decisionSelected := decision["selected"].(map[string]any)
+	if decision["trigger"] != "mcp_start_workflow" ||
+		decisionScope["goal_scope"] != "current_goal" ||
+		decisionSelected["workflow_id"] != "wf-listed" {
+		t.Fatalf("workflow_id start_workflow launch decision 不正确: %+v", request.Decision)
+	}
 	args := request.Input["args"].(map[string]any)
 	if args["topic"] != "workflow recovery" {
 		t.Fatalf("structured args 未保留: %+v", request.Input["args"])
@@ -1603,6 +1630,44 @@ func TestStartWorkflowCanUseWorkflowIDFromListWorkflows(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["workflow_id"] != "wf-listed" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+}
+
+func TestStartWorkflowRecordsUnboundLaunchDecisionWithoutGoal(t *testing.T) {
+	svc := &stubWorkflowMCPService{}
+	scope := workflowScope()
+	scope.CurrentGoalID = ""
+	scope.GoalBudget = nil
+	result, isError := callWorkflowTool(t, svc, scope, "start_workflow", map[string]any{
+		"name":   "launch-flow",
+		"prompt": "research workflow recovery",
+	})
+	if isError {
+		t.Fatalf("unbound start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	request := svc.createRequest
+	if request.GoalID != "" {
+		t.Fatalf("unbound start_workflow 不应绑定 Goal: %+v", request)
+	}
+	decision := request.Decision["workflow_recommendation"].(map[string]any)
+	decisionScope := decision["scope"].(map[string]any)
+	decisionSelected := decision["selected"].(map[string]any)
+	if decision["trigger"] != "mcp_start_workflow" ||
+		decisionScope["goal_scope"] != "unbound" ||
+		decisionScope["goal_id"] != "" ||
+		decisionSelected["name"] != "launch-flow" {
+		t.Fatalf("unbound start_workflow launch decision 不正确: %+v", request.Decision)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	run := payload["run"].(map[string]any)
+	launchDecision := run["launch_decision"].(map[string]any)
+	recommendation := launchDecision["workflow_recommendation"].(map[string]any)
+	outputScope := recommendation["scope"].(map[string]any)
+	if outputScope["goal_scope"] != "unbound" {
+		t.Fatalf("unbound start_workflow run detail 未输出作用域: %+v", launchDecision)
 	}
 }
 
