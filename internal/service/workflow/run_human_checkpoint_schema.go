@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -26,6 +27,113 @@ func workflowValidateHumanCheckpointResponseSchema(run protocol.WorkflowRun, res
 		return nil
 	}
 	return newInvalidInputError("human checkpoint response 不符合 schema: " + strings.Join(issues, ", "))
+}
+
+func workflowHumanCheckpointResponseSchema(value any) map[string]any {
+	schema, ok := workflowMap(value)
+	if !ok || len(schema) == 0 {
+		return nil
+	}
+	return cloneMap(schema)
+}
+
+func workflowHumanCheckpointResponseFields(schema map[string]any) []protocol.WorkflowRunSuggestedResponseField {
+	if len(schema) == 0 {
+		return nil
+	}
+	properties := workflowHumanCheckpointSchemaProperties(schema)
+	if len(properties) == 0 {
+		field := workflowHumanCheckpointResponseField("response", schema, false)
+		if workflowHumanCheckpointResponseFieldEmpty(field) {
+			return nil
+		}
+		return []protocol.WorkflowRunSuggestedResponseField{field}
+	}
+	required := workflowHumanCheckpointRequiredKeySet(schema)
+	keys := make([]string, 0, len(properties))
+	for key := range properties {
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	result := make([]protocol.WorkflowRunSuggestedResponseField, 0, len(keys))
+	for _, key := range keys {
+		property, ok := workflowMap(properties[key])
+		if !ok || len(property) == 0 {
+			continue
+		}
+		_, isRequired := required[key]
+		field := workflowHumanCheckpointResponseField(key, property, isRequired)
+		if workflowHumanCheckpointResponseFieldEmpty(field) {
+			continue
+		}
+		result = append(result, field)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowHumanCheckpointRequiredKeySet(schema map[string]any) map[string]struct{} {
+	result := map[string]struct{}{}
+	for _, key := range workflowHumanCheckpointRequiredKeys(schema) {
+		result[key] = struct{}{}
+	}
+	return result
+}
+
+func workflowHumanCheckpointResponseField(
+	key string,
+	schema map[string]any,
+	required bool,
+) protocol.WorkflowRunSuggestedResponseField {
+	fieldType := workflowHumanCheckpointSchemaType(schema)
+	enumValues := workflowHumanCheckpointResponseFieldEnum(schema)
+	if fieldType == "" && len(enumValues) > 0 {
+		fieldType = "string"
+	}
+	return protocol.WorkflowRunSuggestedResponseField{
+		Key:         strings.TrimSpace(key),
+		Type:        fieldType,
+		Required:    required,
+		Title:       workflowString(schema["title"]),
+		Description: workflowString(schema["description"]),
+		Enum:        enumValues,
+	}
+}
+
+func workflowHumanCheckpointResponseFieldEnum(schema map[string]any) []string {
+	values, ok := schema["enum"].([]any)
+	if !ok || len(values) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		item := strings.TrimSpace(workflowString(value))
+		if item == "" {
+			continue
+		}
+		if _, exists := seen[item]; exists {
+			continue
+		}
+		seen[item] = struct{}{}
+		result = append(result, item)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowHumanCheckpointResponseFieldEmpty(field protocol.WorkflowRunSuggestedResponseField) bool {
+	return field.Key == "" &&
+		field.Type == "" &&
+		field.Title == "" &&
+		field.Description == "" &&
+		len(field.Enum) == 0
 }
 
 func workflowWaitingHumanCheckpoint(run protocol.WorkflowRun, requestedKey string) (string, map[string]any) {

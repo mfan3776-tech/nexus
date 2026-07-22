@@ -1366,6 +1366,19 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
         checkpoint_key: "approval",
         checkpoint: "Release approval",
         phase: "Approval",
+        response_schema: {
+          type: "object",
+          required: ["approved"],
+          properties: {
+            approved: { type: "boolean", title: "Approved" },
+          },
+        },
+        response_fields: [{
+          key: "approved",
+          type: "boolean",
+          required: true,
+          title: "Approved",
+        }],
       }],
     }),
     event("tool-started", "2026-07-04T12:03:00Z", {
@@ -1434,14 +1447,18 @@ test("Goal Workflow rail tracks child workflow and human checkpoint attention", 
   assert.ok(review, "human checkpoint run should stay visible");
   assert.equal(review.needsAttention, true);
   assert.equal(review.latestPhase, "Approval");
-  assert.equal(goalWorkflowRecoveryAction(review), "resume");
+  assert.equal(review.recoverySuggestion.responseSchema.type, "object");
+  assert.deepEqual(review.recoverySuggestion.responseFields, [{
+    description: "",
+    enum: [],
+    key: "approved",
+    required: true,
+    title: "Approved",
+    type: "boolean",
+  }]);
+  assert.equal(goalWorkflowRecoveryAction(review), null);
   assert.deepEqual(goalWorkflowControlActions(review), []);
-  assert.deepEqual(goalWorkflowRecoveryRequest("resume", review), {
-    action: "resume",
-    checkpointKey: "approval",
-    reason: "Goal rail suggested checkpoint resume.",
-    runId: "run-review",
-  });
+  assert.equal(goalWorkflowRecoveryRequest("resume", review), null);
 
   const parent = activities.find((activity) => activity.runId === "run-parent");
   assert.ok(parent, "parent workflow run should stay visible");

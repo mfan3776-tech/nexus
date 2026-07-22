@@ -153,6 +153,8 @@ func cloneWorkflowRunSuggestedActions(items []protocol.WorkflowRunSuggestedActio
 	for _, item := range items {
 		next := item
 		next.Args = cloneMap(item.Args)
+		next.ResponseSchema = cloneMap(item.ResponseSchema)
+		next.ResponseFields = append([]protocol.WorkflowRunSuggestedResponseField(nil), item.ResponseFields...)
 		next.ActiveNodeRunIDs = append([]string(nil), item.ActiveNodeRunIDs...)
 		next.NodeRunIDs = append([]string(nil), item.NodeRunIDs...)
 		next.NodeContexts = append([]protocol.WorkflowRunSuggestedNodeContext(nil), item.NodeContexts...)

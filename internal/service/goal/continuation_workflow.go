@@ -18,6 +18,7 @@ const (
 	goalContinuationWorkflowSummaryLimit = 3
 	workflowSuggestedActionSummaryLimit  = 3
 	workflowSuggestedContextSummaryLimit = 2
+	workflowSuggestedResponseFieldLimit  = 4
 )
 
 func (s *Service) continuationWorkflowRecoveryNote(ctx context.Context, goalID string) (string, error) {
@@ -71,7 +72,7 @@ func workflowRecoverySteeringActionable(payload map[string]any) bool {
 }
 
 func workflowRecoveryToolGuidanceLine() string {
-	return "Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, or explicit active-node redispatch."
+	return "Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, or explicit active-node redispatch. For human checkpoints, include a `response` matching `response_fields`/`response_schema`; wait or ask if the answer is not available."
 }
 
 func workflowContinuationSummaries(events []protocol.GoalEvent, limit int) []string {
@@ -255,6 +256,9 @@ func workflowContinuationSuggestedAction(action map[string]any) string {
 	}
 	workflowContinuationAppendPart(&parts, "phase", workflowContinuationString(action, "phase"))
 	workflowContinuationAppendPart(&parts, "agent_type", workflowContinuationString(action, "agent_type"))
+	if fields := workflowContinuationSuggestedResponseFields(action); fields != "" {
+		parts = append(parts, "response_fields "+fields)
+	}
 	if args := workflowContinuationMap(action, "args"); len(args) > 0 {
 		parts = append(parts, "args "+workflowContinuationCompactJSON(args))
 	}
@@ -262,6 +266,46 @@ func workflowContinuationSuggestedAction(action map[string]any) string {
 		parts = append(parts, contexts)
 	}
 	return strings.Join(parts, " ")
+}
+
+func workflowContinuationSuggestedResponseFields(action map[string]any) string {
+	fields := workflowContinuationMaps(action, "response_fields")
+	if len(fields) == 0 {
+		return ""
+	}
+	limit := len(fields)
+	if limit > workflowSuggestedResponseFieldLimit {
+		limit = workflowSuggestedResponseFieldLimit
+	}
+	items := make([]string, 0, limit+1)
+	for _, field := range fields[:limit] {
+		if item := workflowContinuationSuggestedResponseField(field); item != "" {
+			items = append(items, item)
+		}
+	}
+	if len(fields) > limit {
+		items = append(items, fmt.Sprintf("+%d more", len(fields)-limit))
+	}
+	return strings.Join(items, ",")
+}
+
+func workflowContinuationSuggestedResponseField(field map[string]any) string {
+	key := workflowContinuationString(field, "key")
+	if key == "" {
+		return ""
+	}
+	fieldType := workflowContinuationString(field, "type")
+	if fieldType == "" {
+		fieldType = "unknown"
+	}
+	item := key + ":" + fieldType
+	if values := workflowContinuationStringList(field, "enum"); len(values) > 0 {
+		item += "[" + strings.Join(values, "|") + "]"
+	}
+	if workflowContinuationBool(field, "required") {
+		item += "(required)"
+	}
+	return item
 }
 
 func workflowContinuationSuggestedActionNodeIDs(action map[string]any) []string {

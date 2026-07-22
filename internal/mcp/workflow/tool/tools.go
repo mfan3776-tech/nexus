@@ -1372,6 +1372,12 @@ func workflowRecoverySuggestedTools(actions []protocol.WorkflowRunSuggestedActio
 		if len(action.Args) > 0 {
 			item["args"] = action.Args
 		}
+		if len(action.ResponseSchema) > 0 {
+			item["response_schema"] = cloneWorkflowPayloadMap(action.ResponseSchema)
+		}
+		if fields := workflowRecoverySuggestedResponseFieldOutputs(action.ResponseFields); len(fields) > 0 {
+			item["response_fields"] = fields
+		}
 		if action.Action == "redispatch_active_nodes" {
 			item["when"] = "Only use when the listed active node task or child workflow startup is known stale, disconnected, or lost."
 		}
@@ -1399,6 +1405,12 @@ func workflowRecoverySuggestedActionOutputs(actions []protocol.WorkflowRunSugges
 		workflowRecoveryOutputSetString(item, "checkpoint_key", action.CheckpointKey)
 		workflowRecoveryOutputSetString(item, "checkpoint", action.Checkpoint)
 		workflowRecoveryOutputSetString(item, "phase", action.Phase)
+		if len(action.ResponseSchema) > 0 {
+			item["response_schema"] = cloneWorkflowPayloadMap(action.ResponseSchema)
+		}
+		if fields := workflowRecoverySuggestedResponseFieldOutputs(action.ResponseFields); len(fields) > 0 {
+			item["response_fields"] = fields
+		}
 		workflowRecoveryOutputSetString(item, "agent_type", action.AgentType)
 		if len(action.ActiveNodeRunIDs) > 0 {
 			item["active_node_run_ids"] = action.ActiveNodeRunIDs
@@ -1410,6 +1422,30 @@ func workflowRecoverySuggestedActionOutputs(actions []protocol.WorkflowRunSugges
 			item["node_contexts"] = contexts
 		}
 		result = append(result, item)
+	}
+	return result
+}
+
+func workflowRecoverySuggestedResponseFieldOutputs(fields []protocol.WorkflowRunSuggestedResponseField) []map[string]any {
+	result := make([]map[string]any, 0, len(fields))
+	for _, field := range fields {
+		item := map[string]any{}
+		workflowRecoveryOutputSetString(item, "key", field.Key)
+		workflowRecoveryOutputSetString(item, "type", field.Type)
+		if field.Required {
+			item["required"] = true
+		}
+		workflowRecoveryOutputSetString(item, "title", field.Title)
+		workflowRecoveryOutputSetString(item, "description", field.Description)
+		if len(field.Enum) > 0 {
+			item["enum"] = field.Enum
+		}
+		if len(item) > 0 {
+			result = append(result, item)
+		}
+	}
+	if len(result) == 0 {
+		return nil
 	}
 	return result
 }

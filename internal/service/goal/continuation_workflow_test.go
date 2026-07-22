@@ -100,8 +100,33 @@ func TestWorkflowContinuationSummaryIncludesReadyToCallToolHints(t *testing.T) {
 				"recovery_state":       "waiting_for_human",
 				"recovery_next_action": "resume_workflow",
 				"recovery_can_resume":  true,
+				"recovery_suggested_actions": []map[string]any{
+					{
+						"action":         "resume_human_checkpoint",
+						"tool":           "resume_workflow",
+						"priority":       10,
+						"kind":           "primary",
+						"checkpoint_key": "approval",
+						"checkpoint":     "Release approval",
+						"phase":          "Review",
+						"response_fields": []map[string]any{
+							{
+								"key":      "approved",
+								"type":     "boolean",
+								"required": true,
+							},
+							{
+								"key":  "mode",
+								"type": "string",
+								"enum": []string{"ship", "hold"},
+							},
+						},
+						"args": map[string]any{"run_id": "run-human", "checkpoint_key": "approval"},
+					},
+				},
 			},
 			want: []string{
+				"suggested_actions resume_human_checkpoint tool resume_workflow priority 10 kind primary phase Review response_fields approved:boolean(required),mode:string[ship|hold] args {\"checkpoint_key\":\"approval\",\"run_id\":\"run-human\"}",
 				"inspect_tool mcp__nexus_workflow__get_workflow_run args {\"run_id\":\"run-human\"}",
 				"next_tool mcp__nexus_workflow__resume_workflow args",
 				"\"reason\":\"Goal workflow recovery: resume workflow run\"",

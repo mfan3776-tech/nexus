@@ -631,15 +631,18 @@ func workflowTestRecoveryActions(run protocol.WorkflowRun, recovery *protocol.Wo
 		if checkpointKey != "" {
 			args["checkpoint_key"] = checkpointKey
 		}
+		responseSchema, _ := recovery.WaitingHumanCheckpoint["schema"].(map[string]any)
 		actions = append(actions, protocol.WorkflowRunSuggestedAction{
-			Action:        "resume_human_checkpoint",
-			Tool:          "resume_workflow",
-			Priority:      10,
-			Kind:          "primary",
-			Args:          args,
-			CheckpointKey: checkpointKey,
-			Checkpoint:    stringValueForTest(recovery.WaitingHumanCheckpoint["checkpoint"]),
-			Phase:         stringValueForTest(recovery.WaitingHumanCheckpoint["phase"]),
+			Action:         "resume_human_checkpoint",
+			Tool:           "resume_workflow",
+			Priority:       10,
+			Kind:           "primary",
+			Args:           args,
+			CheckpointKey:  checkpointKey,
+			Checkpoint:     stringValueForTest(recovery.WaitingHumanCheckpoint["checkpoint"]),
+			Phase:          stringValueForTest(recovery.WaitingHumanCheckpoint["phase"]),
+			ResponseSchema: responseSchema,
+			ResponseFields: workflowTestResponseFields(responseSchema),
 		})
 	} else if recovery.CanResume {
 		actions = append(actions, protocol.WorkflowRunSuggestedAction{
@@ -689,6 +692,36 @@ func workflowTestRecoveryActions(run protocol.WorkflowRun, recovery *protocol.Wo
 		})
 	}
 	return actions
+}
+
+func workflowTestResponseFields(schema map[string]any) []protocol.WorkflowRunSuggestedResponseField {
+	properties, _ := schema["properties"].(map[string]any)
+	if len(properties) == 0 {
+		return nil
+	}
+	required := map[string]struct{}{}
+	if requiredValues, ok := schema["required"].([]any); ok {
+		for _, value := range requiredValues {
+			if key := stringValueForTest(value); key != "" {
+				required[key] = struct{}{}
+			}
+		}
+	}
+	result := make([]protocol.WorkflowRunSuggestedResponseField, 0, len(properties))
+	for key, rawProperty := range properties {
+		property, ok := rawProperty.(map[string]any)
+		if !ok {
+			continue
+		}
+		_, isRequired := required[key]
+		result = append(result, protocol.WorkflowRunSuggestedResponseField{
+			Key:      key,
+			Type:     stringValueForTest(property["type"]),
+			Required: isRequired,
+			Title:    stringValueForTest(property["title"]),
+		})
+	}
+	return result
 }
 
 func workflowTestNodeContexts(ids []string, latestByID map[string]protocol.WorkflowNodeRun) []protocol.WorkflowRunSuggestedNodeContext {
@@ -1880,14 +1913,26 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 							"checkpoint": "approval",
 							"phase":      "Review",
 							"prompt":     "Approve continuation",
-							"schema":     map[string]any{"type": "object"},
+							"schema": map[string]any{
+								"type":     "object",
+								"required": []any{"approved"},
+								"properties": map[string]any{
+									"approved": map[string]any{"type": "boolean", "title": "Approved"},
+								},
+							},
 						}},
 						"state": map[string]any{
 							"__human_checkpoints": map[string]any{
 								"human:approval": map[string]any{
 									"status": "waiting",
 									"prompt": "Approve continuation",
-									"schema": map[string]any{"type": "object"},
+									"schema": map[string]any{
+										"type":     "object",
+										"required": []any{"approved"},
+										"properties": map[string]any{
+											"approved": map[string]any{"type": "boolean", "title": "Approved"},
+										},
+									},
 								},
 							},
 						},
@@ -2112,21 +2157,38 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	waitingHuman := humanRecovery["waiting_human_checkpoint"].(map[string]any)
 	waitingHumanSchema := waitingHuman["schema"].(map[string]any)
 	humanSuggestedTools := humanRecovery["suggested_tools"].([]any)
-	resumeArgs := humanSuggestedTools[0].(map[string]any)["args"].(map[string]any)
+	resumeTool := humanSuggestedTools[0].(map[string]any)
+	resumeArgs := resumeTool["args"].(map[string]any)
+	resumeToolSchema := resumeTool["response_schema"].(map[string]any)
+	resumeToolFields := resumeTool["response_fields"].([]any)
+	resumeToolField := resumeToolFields[0].(map[string]any)
 	if humanRecovery["state"] != "waiting_for_human" ||
 		humanRecovery["next_action"] != "resume_workflow" ||
 		waitingHuman["key"] != "human:approval" ||
 		waitingHuman["prompt"] != "Approve continuation" ||
 		waitingHumanSchema["type"] != "object" ||
-		resumeArgs["checkpoint_key"] != "human:approval" {
+		resumeArgs["checkpoint_key"] != "human:approval" ||
+		resumeToolSchema["type"] != "object" ||
+		resumeToolField["key"] != "approved" ||
+		resumeToolField["type"] != "boolean" ||
+		resumeToolField["required"] != true ||
+		resumeToolField["title"] != "Approved" {
 		t.Fatalf("human checkpoint recovery 摘要不正确: recovery=%+v suggested=%+v", humanRecovery, humanSuggestedTools)
 	}
 	humanAction := workflowSuggestedActionByName(t, humanRecovery["suggested_actions"].([]any), "resume_human_checkpoint")
+	humanActionSchema := humanAction["response_schema"].(map[string]any)
+	humanActionFields := humanAction["response_fields"].([]any)
+	humanActionField := humanActionFields[0].(map[string]any)
 	if humanAction["tool"] != "resume_workflow" ||
 		humanAction["checkpoint_key"] != "human:approval" ||
 		humanAction["checkpoint"] != "approval" ||
 		humanAction["phase"] != "Review" ||
-		humanAction["args"].(map[string]any)["checkpoint_key"] != "human:approval" {
+		humanAction["args"].(map[string]any)["checkpoint_key"] != "human:approval" ||
+		humanActionSchema["type"] != "object" ||
+		humanActionField["key"] != "approved" ||
+		humanActionField["type"] != "boolean" ||
+		humanActionField["required"] != true ||
+		humanActionField["title"] != "Approved" {
 		t.Fatalf("human checkpoint action 不正确: %+v", humanAction)
 	}
 

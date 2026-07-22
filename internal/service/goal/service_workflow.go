@@ -178,11 +178,42 @@ func workflowGoalEventPayloadSuggestedAction(action protocol.WorkflowRunSuggeste
 	workflowGoalEventPayloadString(item, "checkpoint_key", action.CheckpointKey)
 	workflowGoalEventPayloadString(item, "checkpoint", action.Checkpoint)
 	workflowGoalEventPayloadString(item, "phase", action.Phase)
+	if len(action.ResponseSchema) > 0 {
+		item["response_schema"] = cloneMap(action.ResponseSchema)
+	}
+	workflowGoalEventPayloadSuggestedResponseFields(item, action.ResponseFields)
 	workflowGoalEventPayloadString(item, "agent_type", action.AgentType)
 	workflowGoalEventPayloadStringList(item, "active_node_run_ids", action.ActiveNodeRunIDs)
 	workflowGoalEventPayloadStringList(item, "node_run_ids", action.NodeRunIDs)
 	workflowGoalEventPayloadSuggestedNodeContexts(item, action.NodeContexts)
 	return item
+}
+
+func workflowGoalEventPayloadSuggestedResponseFields(
+	payload map[string]any,
+	fields []protocol.WorkflowRunSuggestedResponseField,
+) {
+	if len(fields) == 0 {
+		return
+	}
+	items := make([]map[string]any, 0, len(fields))
+	for _, field := range fields {
+		item := map[string]any{}
+		workflowGoalEventPayloadString(item, "key", field.Key)
+		workflowGoalEventPayloadString(item, "type", field.Type)
+		if field.Required {
+			item["required"] = true
+		}
+		workflowGoalEventPayloadString(item, "title", field.Title)
+		workflowGoalEventPayloadString(item, "description", field.Description)
+		workflowGoalEventPayloadStringList(item, "enum", field.Enum)
+		if len(item) > 0 {
+			items = append(items, item)
+		}
+	}
+	if len(items) > 0 {
+		payload["response_fields"] = items
+	}
 }
 
 func workflowGoalEventPayloadSuggestedNodeContexts(payload map[string]any, contexts []protocol.WorkflowRunSuggestedNodeContext) {

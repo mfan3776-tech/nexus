@@ -191,10 +191,21 @@ export interface WorkflowRunSuggestedAction {
   checkpoint_key?: string;
   checkpoint?: string;
   phase?: string;
+  response_schema?: Record<string, unknown>;
+  response_fields?: WorkflowRunSuggestedResponseField[];
   agent_type?: string;
   active_node_run_ids?: string[];
   node_run_ids?: string[];
   node_contexts?: WorkflowRunSuggestedNodeContext[];
+}
+
+export interface WorkflowRunSuggestedResponseField {
+  key?: string;
+  type?: string;
+  required?: boolean;
+  title?: string;
+  description?: string;
+  enum?: string[];
 }
 
 export interface WorkflowRunSuggestedNodeContext {

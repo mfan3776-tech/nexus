@@ -263,16 +263,19 @@ func workflowRunSuggestedActions(
 		if checkpointKey != "" {
 			args["checkpoint_key"] = checkpointKey
 		}
+		responseSchema := workflowHumanCheckpointResponseSchema(waitingHuman["schema"])
 		result = append(result, protocol.WorkflowRunSuggestedAction{
-			Action:        "resume_human_checkpoint",
-			Tool:          "resume_workflow",
-			Priority:      10,
-			Kind:          "primary",
-			Reason:        "Resume the workflow by answering the waiting human checkpoint.",
-			Args:          args,
-			CheckpointKey: checkpointKey,
-			Checkpoint:    workflowString(waitingHuman["checkpoint"]),
-			Phase:         workflowString(waitingHuman["phase"]),
+			Action:         "resume_human_checkpoint",
+			Tool:           "resume_workflow",
+			Priority:       10,
+			Kind:           "primary",
+			Reason:         "Resume the workflow by answering the waiting human checkpoint.",
+			Args:           args,
+			CheckpointKey:  checkpointKey,
+			Checkpoint:     workflowString(waitingHuman["checkpoint"]),
+			Phase:          workflowString(waitingHuman["phase"]),
+			ResponseSchema: responseSchema,
+			ResponseFields: workflowHumanCheckpointResponseFields(responseSchema),
 		})
 	} else if canResume {
 		result = append(result, protocol.WorkflowRunSuggestedAction{

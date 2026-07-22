@@ -345,6 +345,28 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 					},
 				},
 			},
+			{
+				Action:        "resume_human_checkpoint",
+				Tool:          "resume_workflow",
+				Priority:      30,
+				Kind:          "primary",
+				Args:          map[string]any{"run_id": "run-1", "checkpoint_key": "approval"},
+				CheckpointKey: "approval",
+				Checkpoint:    "Release approval",
+				Phase:         "Approval",
+				ResponseSchema: map[string]any{
+					"type":     "object",
+					"required": []any{"approved"},
+				},
+				ResponseFields: []protocol.WorkflowRunSuggestedResponseField{
+					{
+						Key:      "approved",
+						Type:     "boolean",
+						Required: true,
+						Title:    "Approved",
+					},
+				},
+			},
 		},
 		NodeCount:                 4,
 		ActiveNodeCount:           1,
@@ -397,7 +419,7 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
 	}
 	suggestedActions, ok := events[1].Payload["recovery_suggested_actions"].([]map[string]any)
-	if !ok || len(suggestedActions) != 2 {
+	if !ok || len(suggestedActions) != 3 {
 		t.Fatalf("suggested actions = %#v", events[1].Payload["recovery_suggested_actions"])
 	}
 	retryArgs, _ := suggestedActions[0]["args"].(map[string]any)
@@ -416,6 +438,18 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		nodeContexts[0]["phase"] != "Research" ||
 		nodeContexts[0]["agent_type"] != "general-purpose" {
 		t.Fatalf("wait suggested action = %+v", suggestedActions[1])
+	}
+	responseSchema, _ := suggestedActions[2]["response_schema"].(map[string]any)
+	responseFields, ok := suggestedActions[2]["response_fields"].([]map[string]any)
+	if suggestedActions[2]["action"] != "resume_human_checkpoint" ||
+		responseSchema["type"] != "object" ||
+		!ok ||
+		len(responseFields) != 1 ||
+		responseFields[0]["key"] != "approved" ||
+		responseFields[0]["type"] != "boolean" ||
+		responseFields[0]["required"] != true ||
+		responseFields[0]["title"] != "Approved" {
+		t.Fatalf("human suggested action = %+v", suggestedActions[2])
 	}
 	if len(broadcaster.events) != 2 ||
 		broadcaster.events[1].EventType != protocol.EventTypeGoalProgress ||

@@ -59,10 +59,21 @@ export interface GoalWorkflowRecoverySuggestion {
   checkpointKey: string;
   checkpoint: string;
   phase: string;
+  responseSchema: unknown;
+  responseFields: GoalWorkflowRecoveryResponseField[];
   agentType: string;
   activeNodeRunIds: string[];
   nodeRunIds: string[];
   nodeContexts: GoalWorkflowRecoveryNodeContext[];
+}
+
+export interface GoalWorkflowRecoveryResponseField {
+  key: string;
+  type: string;
+  required: boolean;
+  title: string;
+  description: string;
+  enum: string[];
 }
 
 export interface GoalWorkflowRecoveryNodeContext {
@@ -348,7 +359,10 @@ export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): Goal
   if (!activity.runId) {
     return null;
   }
-  if (activity.recoverySuggestion?.recoveryAction) {
+  if (
+    activity.recoverySuggestion?.recoveryAction &&
+    !workflowRecoverySuggestionRequiresHumanResponse(activity.recoverySuggestion)
+  ) {
     return activity.recoverySuggestion.recoveryAction;
   }
   if (
@@ -367,6 +381,9 @@ export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): Goal
     activity.recoveryNextAction === "redispatch_active_nodes"
   ) {
     return "redispatch_active";
+  }
+  if (workflowActivityHasHumanResponseRequirement(activity)) {
+    return null;
   }
   if (
     activity.recoveryCanResume ||
@@ -442,6 +459,14 @@ export function goalWorkflowRecoveryRequest(
     };
   }
   const response = recordValue(args, "response");
+  if (
+    action === "resume" &&
+    suggestion &&
+    workflowRecoverySuggestionRequiresHumanResponse(suggestion) &&
+    response === undefined
+  ) {
+    return null;
+  }
   return {
     action,
     checkpointKey: suggestion?.checkpointKey || recordString(args, "checkpoint_key") || undefined,
@@ -472,6 +497,15 @@ function recoverySuggestionTargetId(
     return suggestion.nodeRunIds[0] || suggestion.activeNodeRunIds[0] || recordString(suggestion.args, "node_run_id");
   }
   return suggestion.checkpointKey || recordString(suggestion.args, "checkpoint_key") || recordString(suggestion.args, "run_id");
+}
+
+function workflowActivityHasHumanResponseRequirement(activity: GoalWorkflowActivity): boolean {
+  return activity.recoverySuggestedActions.some(workflowRecoverySuggestionRequiresHumanResponse);
+}
+
+function workflowRecoverySuggestionRequiresHumanResponse(suggestion: GoalWorkflowRecoverySuggestion): boolean {
+  return suggestion.sourceAction === "resume_human_checkpoint" &&
+    (suggestion.responseFields.length > 0 || recordIsPlain(suggestion.responseSchema));
 }
 
 function preferredGoalWorkflowRecoverySuggestion(
@@ -660,6 +694,8 @@ function recoverySuggestionFromPayload(
     priority: recordNumber(item, "priority") ?? 0,
     reason: recordString(item, "reason"),
     recoveryAction: recoveryActionFromSuggestion(sourceAction, tool),
+    responseFields: recordResponseFields(item, "response_fields"),
+    responseSchema: recordValue(item, "response_schema"),
     sourceAction,
     status: recordString(item, "status"),
     tool,
@@ -786,6 +822,28 @@ function recordNodeContexts(
       status: recordString(item, "status"),
     }))
     .filter((item) => item.nodeRunId || item.nodeKey || item.status || item.phase || item.agentType);
+}
+
+function recordResponseFields(
+  input: Record<string, unknown> | null | undefined,
+  key: string,
+): GoalWorkflowRecoveryResponseField[] {
+  const value = input?.[key];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((item) => recordFromValue(item))
+    .filter((item): item is Record<string, unknown> => Boolean(item))
+    .map((item) => ({
+      description: recordString(item, "description"),
+      enum: recordStringList(item, "enum"),
+      key: recordString(item, "key"),
+      required: recordBoolean(item, "required") ?? false,
+      title: recordString(item, "title"),
+      type: recordString(item, "type"),
+    }))
+    .filter((item) => item.key || item.type || item.title || item.description || item.enum.length > 0);
 }
 
 function recordValue(input: Record<string, unknown> | null | undefined, key: string): unknown {

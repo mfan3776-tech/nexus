@@ -4236,8 +4236,18 @@ func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 							"checkpoint": "Approval",
 							"phase":      "Review",
 							"schema": map[string]any{
-								"type":       "object",
-								"properties": map[string]any{"approved": map[string]any{"type": "boolean"}},
+								"type":     "object",
+								"required": []any{"approved"},
+								"properties": map[string]any{
+									"approved": map[string]any{
+										"type":        "boolean",
+										"title":       "Approved",
+										"description": "Approve continuation",
+									},
+									"mode": map[string]any{
+										"enum": []any{"ship", "hold"},
+									},
+								},
 							},
 						},
 					},
@@ -4246,8 +4256,18 @@ func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 							"approve": map[string]any{
 								"status": "waiting",
 								"schema": map[string]any{
-									"type":       "object",
-									"properties": map[string]any{"approved": map[string]any{"type": "boolean"}},
+									"type":     "object",
+									"required": []any{"approved"},
+									"properties": map[string]any{
+										"approved": map[string]any{
+											"type":        "boolean",
+											"title":       "Approved",
+											"description": "Approve continuation",
+										},
+										"mode": map[string]any{
+											"enum": []any{"ship", "hold"},
+										},
+									},
 								},
 							},
 						},
@@ -4278,6 +4298,18 @@ func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 		action.Phase != "Review" ||
 		workflowString(action.Args["checkpoint_key"]) != "approve" {
 		t.Fatalf("human action = %+v", action)
+	}
+	if workflowString(action.ResponseSchema["type"]) != "object" ||
+		len(action.ResponseFields) != 2 ||
+		action.ResponseFields[0].Key != "approved" ||
+		action.ResponseFields[0].Type != "boolean" ||
+		!action.ResponseFields[0].Required ||
+		action.ResponseFields[0].Title != "Approved" ||
+		action.ResponseFields[0].Description != "Approve continuation" ||
+		action.ResponseFields[1].Key != "mode" ||
+		action.ResponseFields[1].Type != "string" ||
+		strings.Join(action.ResponseFields[1].Enum, ",") != "ship,hold" {
+		t.Fatalf("human action response fields = schema=%+v fields=%+v", action.ResponseSchema, action.ResponseFields)
 	}
 }
 

@@ -234,22 +234,34 @@ type WorkflowRunRecovery struct {
 
 // WorkflowRunSuggestedAction 表示 UI 和模型可共用的 workflow 恢复动作建议。
 type WorkflowRunSuggestedAction struct {
-	Action           string                            `json:"action"`
-	Tool             string                            `json:"tool,omitempty"`
-	Priority         int                               `json:"priority"`
-	Kind             string                            `json:"kind,omitempty"`
-	Reason           string                            `json:"reason,omitempty"`
-	Args             map[string]any                    `json:"args,omitempty"`
-	NodeRunID        string                            `json:"node_run_id,omitempty"`
-	NodeKey          string                            `json:"node_key,omitempty"`
-	Status           string                            `json:"status,omitempty"`
-	CheckpointKey    string                            `json:"checkpoint_key,omitempty"`
-	Checkpoint       string                            `json:"checkpoint,omitempty"`
-	Phase            string                            `json:"phase,omitempty"`
-	AgentType        string                            `json:"agent_type,omitempty"`
-	ActiveNodeRunIDs []string                          `json:"active_node_run_ids,omitempty"`
-	NodeRunIDs       []string                          `json:"node_run_ids,omitempty"`
-	NodeContexts     []WorkflowRunSuggestedNodeContext `json:"node_contexts,omitempty"`
+	Action           string                              `json:"action"`
+	Tool             string                              `json:"tool,omitempty"`
+	Priority         int                                 `json:"priority"`
+	Kind             string                              `json:"kind,omitempty"`
+	Reason           string                              `json:"reason,omitempty"`
+	Args             map[string]any                      `json:"args,omitempty"`
+	NodeRunID        string                              `json:"node_run_id,omitempty"`
+	NodeKey          string                              `json:"node_key,omitempty"`
+	Status           string                              `json:"status,omitempty"`
+	CheckpointKey    string                              `json:"checkpoint_key,omitempty"`
+	Checkpoint       string                              `json:"checkpoint,omitempty"`
+	Phase            string                              `json:"phase,omitempty"`
+	ResponseSchema   map[string]any                      `json:"response_schema,omitempty"`
+	ResponseFields   []WorkflowRunSuggestedResponseField `json:"response_fields,omitempty"`
+	AgentType        string                              `json:"agent_type,omitempty"`
+	ActiveNodeRunIDs []string                            `json:"active_node_run_ids,omitempty"`
+	NodeRunIDs       []string                            `json:"node_run_ids,omitempty"`
+	NodeContexts     []WorkflowRunSuggestedNodeContext   `json:"node_contexts,omitempty"`
+}
+
+// WorkflowRunSuggestedResponseField 表示人工 checkpoint 恢复动作需要填写的响应字段。
+type WorkflowRunSuggestedResponseField struct {
+	Key         string   `json:"key,omitempty"`
+	Type        string   `json:"type,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
 }
 
 // WorkflowRunSuggestedNodeContext 表示恢复动作关联节点的路由上下文。
