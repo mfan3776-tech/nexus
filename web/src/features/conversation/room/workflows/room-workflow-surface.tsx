@@ -99,6 +99,10 @@ import {
   type WorkflowRuntimeContract,
 } from "./room-workflow-command-center-model";
 import {
+  workflowCompletedResultRows,
+  type WorkflowCompletedResultRow,
+} from "./room-workflow-completed-result-model";
+import {
   workflowNodeRunField as workflow_node_run_field,
   workflowNodeRunFlag as workflow_node_run_flag,
 } from "./room-workflow-node-run-model";
@@ -1863,6 +1867,7 @@ function WorkflowRunItem({
   const recent_events = (run.events ?? []).slice(-3).reverse();
   const progress = workflowRunProgressFromSurface(run);
   const state_rows = workflowRunStateRows(run);
+  const completed_result_rows = workflowCompletedResultRows(run);
   const launch_decision_rows = workflowRunLaunchDecisionRows(run, {
     checked: t("room.workflow_launch_decision_checked"),
     currentGoalRuns: t("room.workflow_launch_decision_current_goal_runs"),
@@ -2034,6 +2039,7 @@ function WorkflowRunItem({
               {t("room.workflow_run_detail")}
             </summary>
             <WorkflowNodeRunDetailList nodeRuns={node_runs} relatedRuns={relatedRuns} />
+            <WorkflowCompletedResultList rows={completed_result_rows} />
             <WorkflowRunStateList rows={state_rows} />
             <WorkflowLaunchDecisionList rows={launch_decision_rows} />
             {artifacts.length > 0 ? <WorkflowArtifactList artifacts={artifacts} /> : null}
@@ -2362,6 +2368,54 @@ function WorkflowRunStateList({ rows }: { rows: WorkflowRunStateRow[] }) {
           <div className="min-w-0" key={row.key} title={row.title}>
             <span className="font-semibold text-(--text-default)">{row.label}: </span>
             <span className="break-words">{row.value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WorkflowCompletedResultList({ rows }: { rows: WorkflowCompletedResultRow[] }) {
+  const { t } = useI18n();
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
+      <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+        {t("room.workflow_completed_results")}
+      </div>
+      <div className="space-y-1.5">
+        {rows.map((row) => (
+          <div
+            className="rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5"
+            key={row.key}
+            title={row.title}
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-[11.5px] font-semibold text-(--text-strong)">
+                  {row.label}
+                </span>
+                <span className="truncate text-[10.5px] text-(--text-soft)">
+                  {row.callKey}
+                </span>
+              </div>
+              <WorkflowStatusPill status={row.status} />
+            </div>
+            <p
+              className={cn(
+                "mt-1 line-clamp-2 text-[10.5px] leading-4",
+                row.tone === "danger" ? "text-[#b45f48]" : "text-(--text-default)",
+              )}
+            >
+              {row.summary}
+            </p>
+            {row.detail ? (
+              <p className="mt-0.5 truncate text-[10px] text-(--text-soft)">
+                {row.detail}
+              </p>
+            ) : null}
           </div>
         ))}
       </div>

@@ -1007,6 +1007,53 @@ test("Room Workflow state rows keep durable checkpoint resume state", async () =
   );
 });
 
+test("Room Workflow completed result rows summarize helper snapshots", async () => {
+  const { workflowCompletedResultRows } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-completed-result-model.ts",
+  );
+
+  const rows = workflowCompletedResultRows({
+    completed_results: {
+      "agent:verify": {
+        attempt: 2,
+        call_key: "agent:verify",
+        error: "verification failed",
+        executor_type: "agent",
+        node_key: "verify",
+        node_run_id: "node-run-verify-long",
+        status: "failed",
+        value: { summary: "stale finding" },
+      },
+      "slash:compose": {
+        call_key: "slash:compose",
+        status: "succeeded",
+        value: {
+          content: [{ text: "composed final answer", type: "text" }],
+        },
+      },
+      "tool:publish": {
+        attempt: 1,
+        call_key: "tool:publish",
+        executor_type: "tool",
+        node_key: "publish",
+        node_run_id: "node-run-publish-long",
+        status: "succeeded",
+        value: { summary: "published release" },
+      },
+    },
+  });
+
+  assert.deepEqual(
+    rows.map((row) => [row.callKey, row.label, row.status, row.summary, row.tone]),
+    [
+      ["tool:publish", "publish", "succeeded", "published release", "success"],
+      ["slash:compose", "slash:compose", "succeeded", "composed final answer", "success"],
+      ["agent:verify", "verify", "failed", "verification failed", "danger"],
+    ],
+  );
+  assert.match(rows[2].detail, /agent \/ failed \/ attempt 2/);
+});
+
 test("Goal Workflow rail groups events by run and keeps recovery signals", async () => {
   const {
     goalWorkflowControlActions,

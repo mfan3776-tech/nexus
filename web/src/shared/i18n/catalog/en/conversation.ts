@@ -206,6 +206,7 @@ export const enConversationMessages = {
   "room.workflow_launch_decision_workflow": "Workflow",
   "room.workflow_launch_decision_workflow_runs": "Workflow runs",
   "room.workflow_state": "State",
+  "room.workflow_completed_results": "Completed results",
   "room.workflow_artifacts": "Artifacts",
   "room.workflow_event_timeline": "Event timeline",
   "room.workflow_attempt_number": "Attempt {attempt}",

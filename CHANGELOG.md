@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced Workflow runtime helpers and recovery rules as first-class command and definition inspection fields so Room agents can see the JS orchestration contract from `list_workflows` and `get_workflow_definition` without digging through raw metadata.
 - Added generic JS Workflow `completedResults[callKey]` runtime context so resumed scripts can inspect raw agent, room, tool, and child-workflow result envelopes while helper `await` calls keep returning clean values.
 - Surfaced Workflow run `completed_results` in HTTP and MCP detail responses so models and UI can inspect the same latest-attempt helper-result snapshot that JS scripts receive on resume.
+- Show Workflow completed result snapshots in Room run details so users can inspect helper call-key values before resume or retry.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
 - Added JS Workflow `tool()` / `Tool()` calls backed by in-process Nexus MCP tools so scripts can execute tool executor nodes with durable node attempts, structured outputs, retries, and resume.
 - Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.

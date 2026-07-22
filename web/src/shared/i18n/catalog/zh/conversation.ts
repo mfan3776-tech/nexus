@@ -203,6 +203,7 @@ export const zhConversationMessages = {
   "room.workflow_launch_decision_workflow": "Workflow",
   "room.workflow_launch_decision_workflow_runs": "Workflow 运行",
   "room.workflow_state": "状态",
+  "room.workflow_completed_results": "已完成结果",
   "room.workflow_artifacts": "产物",
   "room.workflow_event_timeline": "事件时间线",
   "room.workflow_attempt_number": "第 {attempt} 次",
