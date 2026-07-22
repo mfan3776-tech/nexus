@@ -330,12 +330,20 @@ func (s *Service) ListRuns(ctx context.Context, ownerUserID string, filter workf
 
 // ListRoomRuns 返回指定 Room conversation 下的 workflow runs。
 func (s *Service) ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error) {
-	return s.ListRuns(ctx, ownerUserID, workflowstore.RunFilter{
+	return s.ListScopedRoomRuns(ctx, ownerUserID, roomID, conversationID, goalID, "", limit)
+}
+
+// ListScopedRoomRuns 返回指定 Room conversation 和 Goal scope 下的 workflow runs。
+func (s *Service) ListScopedRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, goalScope protocol.WorkflowRunGoalScope, limit int) (protocol.WorkflowRunList, error) {
+	filter := workflowstore.RunFilter{
 		RoomID:         strings.TrimSpace(roomID),
 		ConversationID: strings.TrimSpace(conversationID),
-		GoalID:         strings.TrimSpace(goalID),
 		Limit:          limit,
-	})
+	}
+	if err := applyWorkflowRunGoalScope(&filter, goalID, goalScope); err != nil {
+		return protocol.WorkflowRunList{}, err
+	}
+	return s.ListRuns(ctx, ownerUserID, filter)
 }
 
 // GetRun 返回单个 workflow run。

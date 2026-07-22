@@ -229,7 +229,7 @@ func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool
 				return errorResult(err), nil
 			}
 			goalID, goalScope := workflowRunGoalScope(args, sctx)
-			items, err := svc.ListRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, goalID, workflowRunLimit(args))
+			items, err := svc.ListScopedRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, goalID, goalScope, workflowRunLimit(args))
 			if err != nil {
 				return errorResult(err), nil
 			}
@@ -239,7 +239,7 @@ func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool
 				"scope": map[string]any{
 					"room_id":         roomID,
 					"conversation_id": conversationID,
-					"goal_scope":      goalScope,
+					"goal_scope":      string(goalScope),
 					"goal_id":         goalID,
 				},
 				"items": workflowRunSummaries(items.Items),
@@ -514,9 +514,14 @@ func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.
 func workflowRunGoalScopeError(run protocol.WorkflowRun, args map[string]any, sctx contract.ServerContext) error {
 	goalID, goalScope := workflowRunGoalScope(args, sctx)
 	switch goalScope {
-	case "room":
+	case protocol.WorkflowRunGoalScopeRoom:
 		return nil
-	case "current_goal", "goal":
+	case protocol.WorkflowRunGoalScopeUnbound:
+		if strings.TrimSpace(run.GoalID) == "" {
+			return nil
+		}
+		return errors.New("workflow run is bound to a Goal; pass goal_scope=room only when you intentionally need Room-wide Workflow recovery")
+	case protocol.WorkflowRunGoalScopeCurrentGoal, protocol.WorkflowRunGoalScopeGoal:
 		if goalID == "" || strings.TrimSpace(run.GoalID) == goalID {
 			return nil
 		}
@@ -1593,25 +1598,27 @@ func workflowRunLimit(args map[string]any) int {
 	return limit
 }
 
-func workflowRunGoalScope(args map[string]any, sctx contract.ServerContext) (string, string) {
+func workflowRunGoalScope(args map[string]any, sctx contract.ServerContext) (string, protocol.WorkflowRunGoalScope) {
 	if goalID := strings.TrimSpace(firstStringArg(args, "goal_id")); goalID != "" {
-		return goalID, "goal"
+		return goalID, protocol.WorkflowRunGoalScopeGoal
 	}
 	currentGoalID := strings.TrimSpace(sctx.CurrentGoalID)
 	goalScope := strings.ToLower(strings.TrimSpace(firstStringArg(args, "goal_scope", "scope")))
 	switch goalScope {
 	case "room", "conversation", "all":
-		return "", "room"
+		return "", protocol.WorkflowRunGoalScopeRoom
+	case "unbound", "room_unbound":
+		return "", protocol.WorkflowRunGoalScopeUnbound
 	case "goal", "current_goal":
 		if currentGoalID != "" {
-			return currentGoalID, "current_goal"
+			return currentGoalID, protocol.WorkflowRunGoalScopeCurrentGoal
 		}
-		return "", "room"
+		return "", protocol.WorkflowRunGoalScopeRoom
 	default:
 		if currentGoalID != "" {
-			return currentGoalID, "current_goal"
+			return currentGoalID, protocol.WorkflowRunGoalScopeCurrentGoal
 		}
-		return "", "room"
+		return "", protocol.WorkflowRunGoalScopeRoom
 	}
 }
 
@@ -1709,8 +1716,8 @@ func workflowRunControlSchema(properties map[string]any, required ...string) map
 	}
 	next["goal_scope"] = map[string]any{
 		"type":        "string",
-		"description": "Run scope. Defaults to current_goal when a Goal is active; use room only when intentionally inspecting or controlling runs across the whole Room conversation.",
-		"enum":        []string{"current_goal", "goal", "room"},
+		"description": "Run scope. Defaults to current_goal when a Goal is active; use unbound for runs without a Goal and room only when intentionally inspecting or controlling runs across the whole Room conversation.",
+		"enum":        []string{"current_goal", "goal", "unbound", "room"},
 	}
 	next["goal_id"] = map[string]any{
 		"type":        "string",
@@ -1835,8 +1842,8 @@ func listWorkflowRunsSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"goal_scope": map[string]any{
 			"type":        "string",
-			"description": "Run scope. Defaults to current_goal when a Goal is active; use room to list all runs in the current Room conversation.",
-			"enum":        []string{"current_goal", "goal", "room"},
+			"description": "Run scope. Defaults to current_goal when a Goal is active; use unbound for runs without a Goal and room to list all runs in the current Room conversation.",
+			"enum":        []string{"current_goal", "goal", "unbound", "room"},
 		},
 		"goal_id": map[string]any{
 			"type":        "string",

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Goal Workflow rail support for recovery suggested actions so retry/resume/redispatch controls prefer the shared Workflow recovery args, route context, and node targets instead of re-deriving them from summary counters.
 - Added Goal Workflow rail pause and cancel controls from Workflow recovery suggestions so long-running Goal-bound workflows can be stopped from the Goal context without opening the full Room workflow surface.
 - Added Room Workflow surface recovery controls that also prefer shared Workflow recovery suggestions, preserving suggested retry inputs, human checkpoint keys, redispatch flags, and pause/cancel reasons.
+- Added explicit `unbound` Goal scope support to Workflow MCP run listing and control guards so Room agents can distinguish current-Goal runs, unbound Room runs, and whole-Room recovery searches.
 - Added Workflow agent target routing so JS `agentType` and target-agent metadata dispatch nodes and retries to matching Room members instead of always using the default host.
 - Added first-class JS `agent()` target and subagent task options so workflow scripts can pass `targetAgentId`, `targetAgentIds`, `targetAgentName`, task metadata, and artifact hints without manually shaping metadata.
 - Added Claude project workflow trace discovery from `~/.claude/projects/*/*/workflows/scripts` so local Claude Dynamic Workflow scripts can be reused in Nexus.

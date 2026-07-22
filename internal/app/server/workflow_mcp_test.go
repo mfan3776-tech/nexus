@@ -39,6 +39,10 @@ func (stubWorkflowMCPAppService) ListRoomRuns(context.Context, string, string, s
 	return protocol.WorkflowRunList{}, nil
 }
 
+func (stubWorkflowMCPAppService) ListScopedRoomRuns(context.Context, string, string, string, string, protocol.WorkflowRunGoalScope, int) (protocol.WorkflowRunList, error) {
+	return protocol.WorkflowRunList{}, nil
+}
+
 func (stubWorkflowMCPAppService) GetRun(context.Context, string, string) (*protocol.WorkflowRun, error) {
 	return &protocol.WorkflowRun{}, nil
 }

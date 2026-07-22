@@ -2943,6 +2943,66 @@ func TestResumeActiveRunsUsesGoalScope(t *testing.T) {
 	}
 }
 
+func TestListScopedRoomRunsUsesGoalScope(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 14, 30, 0, 0, time.UTC)
+	}
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-list-scope",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "goal-scoped-list-flow",
+		Title:       "Goal scoped list flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createRun := func(goalID string) *protocol.WorkflowRun {
+		t.Helper()
+		run, createErr := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+			OwnerUserID:    "owner-list-scope",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         goalID,
+		})
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+		return run
+	}
+	goalRun := createRun("goal-1")
+	otherGoalRun := createRun("goal-2")
+	unboundRun := createRun("")
+
+	currentGoalRuns, err := service.ListScopedRoomRuns(ctx, "owner-list-scope", "room-1", "conversation-1", "goal-1", protocol.WorkflowRunGoalScopeCurrentGoal, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !workflowRunListOnlyHasIDs(currentGoalRuns.Items, goalRun.RunID) {
+		t.Fatalf("current-goal scoped runs = %+v", currentGoalRuns.Items)
+	}
+	unboundRuns, err := service.ListScopedRoomRuns(ctx, "owner-list-scope", "room-1", "conversation-1", "", protocol.WorkflowRunGoalScopeUnbound, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !workflowRunListOnlyHasIDs(unboundRuns.Items, unboundRun.RunID) {
+		t.Fatalf("unbound scoped runs = %+v", unboundRuns.Items)
+	}
+	roomRuns, err := service.ListScopedRoomRuns(ctx, "owner-list-scope", "room-1", "conversation-1", "", protocol.WorkflowRunGoalScopeRoom, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !workflowRunListHasIDs(roomRuns.Items, goalRun.RunID, otherGoalRun.RunID, unboundRun.RunID) {
+		t.Fatalf("room scoped runs = %+v", roomRuns.Items)
+	}
+	if _, err := service.ListScopedRoomRuns(ctx, "owner-list-scope", "room-1", "conversation-1", "", protocol.WorkflowRunGoalScopeCurrentGoal, 30); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("missing current-goal id error = %v", err)
+	}
+}
+
 func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -3940,6 +4000,23 @@ func workflowRunListContainsNodeRunCount(runs []protocol.WorkflowRun, runID stri
 		}
 	}
 	return false
+}
+
+func workflowRunListOnlyHasIDs(runs []protocol.WorkflowRun, runIDs ...string) bool {
+	return len(runs) == len(runIDs) && workflowRunListHasIDs(runs, runIDs...)
+}
+
+func workflowRunListHasIDs(runs []protocol.WorkflowRun, runIDs ...string) bool {
+	seen := map[string]struct{}{}
+	for _, run := range runs {
+		seen[run.RunID] = struct{}{}
+	}
+	for _, runID := range runIDs {
+		if _, exists := seen[runID]; !exists {
+			return false
+		}
+	}
+	return true
 }
 
 func workflowRunEventByType(events []protocol.WorkflowEvent, eventType string) (protocol.WorkflowEvent, bool) {
