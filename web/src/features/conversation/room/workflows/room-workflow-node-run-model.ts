@@ -30,6 +30,19 @@ export function workflowNodeRunField(node_run: WorkflowNodeRun, key: string): st
   return "";
 }
 
+export function workflowNodeRunFlag(node_run: WorkflowNodeRun, key: string): boolean {
+  if (booleanRecordValue(node_run as unknown as Record<string, unknown>, key)) {
+    return true;
+  }
+  if (booleanRecordValue(node_run.output, key)) {
+    return true;
+  }
+  if (booleanRecordValue(node_run.input, key)) {
+    return true;
+  }
+  return false;
+}
+
 function workflowNodeRunFieldSourceKeys(key: string): string[] {
   switch (key) {
     case "workflow_checkpoint":
@@ -58,4 +71,8 @@ function firstStringRecordValue(record: Record<string, unknown> | undefined, key
 function stringRecordValue(record: Record<string, unknown> | undefined, key: string): string {
   const value = record?.[key];
   return typeof value === "string" ? value.trim() : "";
+}
+
+function booleanRecordValue(record: Record<string, unknown> | undefined, key: string): boolean {
+  return record?.[key] === true;
 }

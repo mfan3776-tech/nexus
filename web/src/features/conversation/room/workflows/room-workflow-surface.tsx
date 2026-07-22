@@ -86,7 +86,10 @@ import {
   type WorkflowCommandCenterMetric,
   type WorkflowRuntimeContract,
 } from "./room-workflow-command-center-model";
-import { workflowNodeRunField as workflow_node_run_field } from "./room-workflow-node-run-model";
+import {
+  workflowNodeRunField as workflow_node_run_field,
+  workflowNodeRunFlag as workflow_node_run_flag,
+} from "./room-workflow-node-run-model";
 import { workflowRunStateRows, type WorkflowRunStateRow } from "./room-workflow-state-model";
 import type {
   UpdateWorkflowDefinitionInput,
@@ -2110,6 +2113,7 @@ function WorkflowChildRunSummary({
   const childSummary = childRun?.summary || workflow_node_run_output_text(nodeRun);
   const childPhase = childRun?.latest_phase || workflow_node_run_field(nodeRun, "workflow_phase");
   const childProgress = childRun ? workflowRunProgressFromSurface(childRun) : null;
+  const childRunReused = workflow_node_run_flag(nodeRun, "child_run_reused");
   const childNextAction = workflow_recovery_action_label(childRun?.recovery?.next_action ?? "", {
     wait_for_active_nodes: t("room.workflow_waiting"),
     retry_workflow_node: t("room.workflow_retry_node"),
@@ -2134,6 +2138,9 @@ function WorkflowChildRunSummary({
         ) : null}
         {childWorkflowId ? (
           <WorkflowNodeRunField label={t("room.workflow_child_workflow")} value={short_identifier(childWorkflowId)} />
+        ) : null}
+        {childRunReused ? (
+          <WorkflowNodeRunField label={t("room.workflow_child_recovery")} value={t("room.workflow_child_run_reused")} />
         ) : null}
         {childPhase ? (
           <WorkflowNodeRunField label={t("room.workflow_phase")} value={childPhase} />

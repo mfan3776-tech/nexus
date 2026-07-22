@@ -55,6 +55,21 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if agentType := strings.TrimSpace(event.AgentType); agentType != "" {
 		payload["agent_type"] = agentType
 	}
+	if childRunID := strings.TrimSpace(event.ChildRunID); childRunID != "" {
+		payload["child_run_id"] = childRunID
+	}
+	if childWorkflowID := strings.TrimSpace(event.ChildWorkflowID); childWorkflowID != "" {
+		payload["child_workflow_id"] = childWorkflowID
+	}
+	if event.ChildStatus != "" {
+		payload["child_status"] = string(event.ChildStatus)
+	}
+	if event.ChildRunReused {
+		payload["child_run_reused"] = true
+	}
+	if childRunReuseReason := strings.TrimSpace(event.ChildRunReuseReason); childRunReuseReason != "" {
+		payload["child_run_reuse_reason"] = childRunReuseReason
+	}
 	if roomID := strings.TrimSpace(event.RoomID); roomID != "" {
 		payload["room_id"] = roomID
 	}

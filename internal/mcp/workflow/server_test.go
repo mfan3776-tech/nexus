@@ -2291,9 +2291,11 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 				Status:       protocol.WorkflowNodeRunStatusRunning,
 				ExecutorType: protocol.WorkflowExecutorTypeWorkflow,
 				Output: map[string]any{
-					"child_run_id":      "run-child",
-					"child_workflow_id": "wf-child",
-					"status":            "running",
+					"child_run_id":           "run-child",
+					"child_run_reuse_reason": "parent_node_run_identity",
+					"child_run_reused":       true,
+					"child_workflow_id":      "wf-child",
+					"status":                 "running",
 				},
 			},
 		},
@@ -2347,6 +2349,13 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		selected["name"] != "release-orchestrator" ||
 		selected["workflow_id"] != "wf-parent" {
 		t.Fatalf("launch_decision 未输出推荐快照: %+v", launchDecision)
+	}
+	nodeRuns := run["node_runs"].([]any)
+	latestChildNode := nodeRuns[1].(map[string]any)
+	if latestChildNode["child_run_id"] != "run-child" ||
+		latestChildNode["child_run_reused"] != true ||
+		latestChildNode["child_run_reuse_reason"] != "parent_node_run_identity" {
+		t.Fatalf("child node reuse evidence missing: %+v", latestChildNode)
 	}
 	related := run["related_child_runs"].([]any)
 	if len(related) != 1 {

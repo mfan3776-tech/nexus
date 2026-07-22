@@ -903,7 +903,7 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		return parentRun, nil
 	}
 	call := workflowWorkflowCallFromParentNodeRun(parentNodeRun, childRun)
-	output := workflowChildRunNodeOutput(call, childRun)
+	output := workflowChildRunNodeOutput(call, childRun, workflowNodeRunChildRunReused(parentNodeRun))
 	payload := map[string]any{
 		"node_run_id":       parentNodeRun.NodeRunID,
 		"node_key":          parentNodeRun.NodeKey,
@@ -1114,7 +1114,7 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		eventType = "workflow_child_run_completed"
 		message = "Workflow child run completed."
 	}
-	output := workflowChildRunNodeOutput(call, *childRun)
+	output := workflowChildRunNodeOutput(call, *childRun, childReused)
 	payload := map[string]any{
 		"node_run_id":       nodeRun.NodeRunID,
 		"node_key":          nodeRun.NodeKey,
@@ -1162,7 +1162,11 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		event,
 	)
 	if updatedRun != nil {
-		s.notifyWorkflowNodeRunChanged(ctx, eventType, *updatedRun, nodeRun)
+		updatedNodeRun := nodeRun
+		if candidate, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, nodeRun.NodeRunID); ok {
+			updatedNodeRun = candidate
+		}
+		s.notifyWorkflowNodeRunChanged(ctx, eventType, *updatedRun, updatedNodeRun)
 	}
 	if err != nil {
 		return nil, err
@@ -1339,12 +1343,16 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 	return input
 }
 
-func workflowChildRunNodeOutput(call workflowScriptWorkflowCall, childRun protocol.WorkflowRun) map[string]any {
+func workflowChildRunNodeOutput(call workflowScriptWorkflowCall, childRun protocol.WorkflowRun, childReused bool) map[string]any {
 	output := map[string]any{
 		"workflow_call_key": call.Key,
 		"child_run_id":      childRun.RunID,
 		"child_workflow_id": childRun.WorkflowID,
 		"status":            string(childRun.Status),
+	}
+	if childReused {
+		output["child_run_reused"] = true
+		output["child_run_reuse_reason"] = "parent_node_run_identity"
 	}
 	if call.WorkflowID != "" {
 		output["workflow_id"] = call.WorkflowID
@@ -2396,6 +2404,19 @@ func workflowNodeRunChildRunID(nodeRun protocol.WorkflowNodeRun) string {
 		}
 	}
 	return ""
+}
+
+func workflowNodeRunChildRunReused(nodeRun protocol.WorkflowNodeRun) bool {
+	for _, source := range []map[string]any{nodeRun.Output, nodeRun.Input} {
+		if source == nil {
+			continue
+		}
+		value, ok := source["child_run_reused"].(bool)
+		if ok && value {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowNodeRunRetryOfNodeRunID(nodeRun protocol.WorkflowNodeRun) string {

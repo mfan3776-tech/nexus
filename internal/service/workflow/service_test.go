@@ -5373,6 +5373,8 @@ func TestResumeWorkflowChildCallReusesExistingChildRun(t *testing.T) {
 			WorkflowCalls: []workflowScriptWorkflowCall{childCall},
 		}, nil
 	}
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
 
 	resumed, err := service.ResumeRun(ctx, parentRun.RunID, protocol.ResumeWorkflowRunRequest{
 		OwnerUserID:      "owner-1",
@@ -5401,7 +5403,9 @@ func TestResumeWorkflowChildCallReusesExistingChildRun(t *testing.T) {
 	if !ok ||
 		updatedNodeRun.Status != protocol.WorkflowNodeRunStatusRunning ||
 		workflowString(updatedNodeRun.Output["child_run_id"]) != existingChildRun.RunID ||
-		workflowString(updatedNodeRun.Output["child_workflow_id"]) != child.WorkflowID {
+		workflowString(updatedNodeRun.Output["child_workflow_id"]) != child.WorkflowID ||
+		updatedNodeRun.Output["child_run_reused"] != true ||
+		workflowString(updatedNodeRun.Output["child_run_reuse_reason"]) != "parent_node_run_identity" {
 		t.Fatalf("updated parent node run = %+v", updatedNodeRun)
 	}
 	startedEvent, ok := workflowRunEventByType(resumed.Events, "workflow_child_run_started")
@@ -5410,6 +5414,21 @@ func TestResumeWorkflowChildCallReusesExistingChildRun(t *testing.T) {
 		startedEvent.Payload["child_run_reused"] != true ||
 		workflowString(startedEvent.Payload["child_run_reuse_reason"]) != "parent_node_run_identity" {
 		t.Fatalf("reused child start event = %+v ok=%v", startedEvent, ok)
+	}
+	var changedEvent protocol.WorkflowChangeEvent
+	for _, event := range notifier.events {
+		if event.Action == "workflow_child_run_started" {
+			changedEvent = event
+			break
+		}
+	}
+	if changedEvent.Action == "" ||
+		changedEvent.ChildRunID != existingChildRun.RunID ||
+		changedEvent.ChildWorkflowID != child.WorkflowID ||
+		changedEvent.ChildStatus != protocol.WorkflowRunStatusRunning ||
+		!changedEvent.ChildRunReused ||
+		changedEvent.ChildRunReuseReason != "parent_node_run_identity" {
+		t.Fatalf("workflow change child reuse evidence missing: %+v events=%+v", changedEvent, notifier.events)
 	}
 }
 

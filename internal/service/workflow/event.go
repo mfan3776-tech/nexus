@@ -58,23 +58,28 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		return
 	}
 	event := protocol.WorkflowChangeEvent{
-		Action:         strings.TrimSpace(action),
-		WorkflowID:     strings.TrimSpace(run.WorkflowID),
-		RunID:          strings.TrimSpace(run.RunID),
-		Trigger:        workflowRunTrigger(run),
-		CommandName:    workflowRunCommandName(run),
-		NodeRunID:      strings.TrimSpace(nodeRun.NodeRunID),
-		NodeKey:        strings.TrimSpace(nodeRun.NodeKey),
-		Attempt:        nodeRun.Attempt,
-		Phase:          workflowNodeRunPhase(nodeRun),
-		AgentType:      workflowNodeRunAgentType(nodeRun),
-		RoomID:         strings.TrimSpace(run.RoomID),
-		ConversationID: strings.TrimSpace(run.ConversationID),
-		GoalID:         strings.TrimSpace(run.GoalID),
-		GoalTaskID:     strings.TrimSpace(run.GoalTaskID),
-		Status:         run.Status,
-		NodeStatus:     nodeRun.Status,
-		LatestPhase:    latestWorkflowRunPhase(run),
+		Action:              strings.TrimSpace(action),
+		WorkflowID:          strings.TrimSpace(run.WorkflowID),
+		RunID:               strings.TrimSpace(run.RunID),
+		Trigger:             workflowRunTrigger(run),
+		CommandName:         workflowRunCommandName(run),
+		NodeRunID:           strings.TrimSpace(nodeRun.NodeRunID),
+		NodeKey:             strings.TrimSpace(nodeRun.NodeKey),
+		Attempt:             nodeRun.Attempt,
+		Phase:               workflowNodeRunPhase(nodeRun),
+		AgentType:           workflowNodeRunAgentType(nodeRun),
+		ChildRunID:          workflowNodeRunChildRunID(nodeRun),
+		ChildWorkflowID:     workflowNodeRunWorkflowID(nodeRun),
+		ChildStatus:         workflowNodeRunChildStatus(nodeRun),
+		ChildRunReused:      workflowNodeRunChildRunReused(nodeRun),
+		ChildRunReuseReason: workflowNodeRunChildRunReuseReason(nodeRun),
+		RoomID:              strings.TrimSpace(run.RoomID),
+		ConversationID:      strings.TrimSpace(run.ConversationID),
+		GoalID:              strings.TrimSpace(run.GoalID),
+		GoalTaskID:          strings.TrimSpace(run.GoalTaskID),
+		Status:              run.Status,
+		NodeStatus:          nodeRun.Status,
+		LatestPhase:         latestWorkflowRunPhase(run),
 	}
 	workflowApplyRunSnapshot(&event, run)
 	s.notifier.NotifyWorkflowChanged(ctx, event)
@@ -88,6 +93,24 @@ func workflowNodeRunAgentType(nodeRun protocol.WorkflowNodeRun) string {
 	return strings.TrimSpace(workflowFirstNonEmpty(
 		workflowString(nodeRun.Input["agent_type"]),
 		workflowString(nodeRun.Input["workflow_agent_type"]),
+	))
+}
+
+func workflowNodeRunChildStatus(nodeRun protocol.WorkflowNodeRun) protocol.WorkflowRunStatus {
+	status := strings.TrimSpace(workflowFirstNonEmpty(
+		workflowString(nodeRun.Output["status"]),
+		workflowString(nodeRun.Input["status"]),
+	))
+	if status == "" {
+		return ""
+	}
+	return protocol.WorkflowRunStatus(status)
+}
+
+func workflowNodeRunChildRunReuseReason(nodeRun protocol.WorkflowNodeRun) string {
+	return strings.TrimSpace(workflowFirstNonEmpty(
+		workflowString(nodeRun.Output["child_run_reuse_reason"]),
+		workflowString(nodeRun.Input["child_run_reuse_reason"]),
 	))
 }
 

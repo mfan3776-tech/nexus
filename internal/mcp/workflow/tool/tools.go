@@ -1211,6 +1211,9 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 	for outputKey, sourceKeys := range map[string][]string{
 		"child_run_id":      {"child_run_id"},
 		"child_workflow_id": {"child_workflow_id"},
+		"child_run_reuse_reason": {
+			"child_run_reuse_reason",
+		},
 		"workflow_call_key": {"workflow_call_key", "call_key"},
 		"workflow_checkpoint": {
 			"workflow_checkpoint",
@@ -1229,6 +1232,9 @@ func workflowNodeRunOutput(item protocol.WorkflowNodeRun) map[string]any {
 		if value := firstWorkflowNodeString(item.Input, sourceKeys...); value != "" {
 			output[outputKey] = value
 		}
+	}
+	if firstWorkflowNodeBool(item.Output, "child_run_reused") || firstWorkflowNodeBool(item.Input, "child_run_reused") {
+		output["child_run_reused"] = true
 	}
 	return output
 }
@@ -1495,6 +1501,16 @@ func firstWorkflowNodeString(source map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstWorkflowNodeBool(source map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		value, ok := source[key].(bool)
+		if ok && value {
+			return true
+		}
+	}
+	return false
 }
 
 func latestWorkflowNodeRunAttempts(items []protocol.WorkflowNodeRun) []protocol.WorkflowNodeRun {

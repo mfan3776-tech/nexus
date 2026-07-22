@@ -28,6 +28,11 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		Attempt:                     2,
 		Phase:                       "Verification",
 		AgentType:                   "code-modernization:legacy-analyst",
+		ChildRunID:                  "run-child",
+		ChildWorkflowID:             "wf-child",
+		ChildStatus:                 protocol.WorkflowRunStatusRunning,
+		ChildRunReused:              true,
+		ChildRunReuseReason:         "parent_node_run_identity",
 		RoomID:                      "room-1",
 		ConversationID:              "conversation-1",
 		GoalID:                      "goal-1",
@@ -83,6 +88,11 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["attempt"] != 2 ||
 			event.Data["phase"] != "Verification" ||
 			event.Data["agent_type"] != "code-modernization:legacy-analyst" ||
+			event.Data["child_run_id"] != "run-child" ||
+			event.Data["child_workflow_id"] != "wf-child" ||
+			event.Data["child_status"] != "running" ||
+			event.Data["child_run_reused"] != true ||
+			event.Data["child_run_reuse_reason"] != "parent_node_run_identity" ||
 			event.Data["goal_id"] != "goal-1" ||
 			event.Data["goal_task_id"] != "goal-task-1" ||
 			event.Data["latest_phase"] != "Verify" ||

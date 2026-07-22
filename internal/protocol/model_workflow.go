@@ -490,6 +490,11 @@ type WorkflowChangeEvent struct {
 	Attempt                     int                          `json:"attempt,omitempty"`
 	Phase                       string                       `json:"phase,omitempty"`
 	AgentType                   string                       `json:"agent_type,omitempty"`
+	ChildRunID                  string                       `json:"child_run_id,omitempty"`
+	ChildWorkflowID             string                       `json:"child_workflow_id,omitempty"`
+	ChildStatus                 WorkflowRunStatus            `json:"child_status,omitempty"`
+	ChildRunReused              bool                         `json:"child_run_reused,omitempty"`
+	ChildRunReuseReason         string                       `json:"child_run_reuse_reason,omitempty"`
 	RoomID                      string                       `json:"room_id,omitempty"`
 	ConversationID              string                       `json:"conversation_id,omitempty"`
 	GoalID                      string                       `json:"goal_id,omitempty"`

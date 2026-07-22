@@ -296,6 +296,11 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		Attempt:                     2,
 		Phase:                       "Verification",
 		AgentType:                   "code-modernization:legacy-analyst",
+		ChildRunID:                  "run-child",
+		ChildWorkflowID:             "wf-child",
+		ChildStatus:                 protocol.WorkflowRunStatusRunning,
+		ChildRunReused:              true,
+		ChildRunReuseReason:         "parent_node_run_identity",
 		RoomID:                      "room-1",
 		ConversationID:              "conversation-1",
 		GoalID:                      created.ID,
@@ -366,6 +371,11 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["attempt"] != 2 ||
 		events[1].Payload["phase"] != "Verification" ||
 		events[1].Payload["agent_type"] != "code-modernization:legacy-analyst" ||
+		events[1].Payload["child_run_id"] != "run-child" ||
+		events[1].Payload["child_workflow_id"] != "wf-child" ||
+		events[1].Payload["child_status"] != "running" ||
+		events[1].Payload["child_run_reused"] != true ||
+		events[1].Payload["child_run_reuse_reason"] != "parent_node_run_identity" ||
 		events[1].Payload["latest_phase"] != "Verify" ||
 		events[1].Payload["recovery_state"] != "retryable_node" ||
 		events[1].Payload["recovery_next_action"] != "retry_workflow_node" ||

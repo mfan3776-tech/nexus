@@ -206,6 +206,8 @@ export const zhConversationMessages = {
   "room.workflow_phase": "阶段",
   "room.workflow_agent_type": "Agent 类型",
   "room.workflow_child_run": "子 Workflow",
+  "room.workflow_child_recovery": "恢复",
+  "room.workflow_child_run_reused": "复用已有子运行",
   "room.workflow_child_run_id": "子运行",
   "room.workflow_child_workflow": "子 Workflow",
   "room.workflow_progress": "进度",

@@ -1412,10 +1412,36 @@ test("Room Workflow event details expose child workflow and tool calls", async (
       `expected dispatch detail ${expected}, got ${JSON.stringify(dispatchDetails)}`,
     );
   }
+
+  const childStartedDetails = workflowEventDetails({
+    event_id: "event-3",
+    event_type: "workflow_child_run_started",
+    message: "Workflow child run started.",
+    payload: {
+      child_run_id: "run-child",
+      child_run_reused: true,
+      child_status: "running",
+      child_workflow_id: "wf-child",
+      node_key: "research-child",
+    },
+    created_at: "2026-07-04T12:02:00Z",
+  });
+  for (const expected of [
+    "Node research-child",
+    "Child run run-child",
+    "Child workflow wf-child",
+    "Child status running",
+    "Reused child run",
+  ]) {
+    assert.ok(
+      childStartedDetails.includes(expected),
+      `expected child started detail ${expected}, got ${JSON.stringify(childStartedDetails)}`,
+    );
+  }
 });
 
 test("Room Workflow node run fields expose routing aliases", async () => {
-  const { workflowNodeRunField } = await server.ssrLoadModule(
+  const { workflowNodeRunField, workflowNodeRunFlag } = await server.ssrLoadModule(
     "/src/features/conversation/room/workflows/room-workflow-node-run-model.ts",
   );
 
@@ -1436,6 +1462,7 @@ test("Room Workflow node run fields expose routing aliases", async () => {
       phase: "Verification",
     },
     output: {
+      child_run_reused: true,
       workflow_checkpoint: "output-checkpoint",
     },
     created_at: "2026-07-04T12:00:00Z",
@@ -1446,6 +1473,7 @@ test("Room Workflow node run fields expose routing aliases", async () => {
   assert.equal(workflowNodeRunField(nodeRun, "workflow_agent_type"), "code-modernization:legacy-analyst");
   assert.equal(workflowNodeRunField(nodeRun, "workflow_call_key"), "call-verify");
   assert.equal(workflowNodeRunField(nodeRun, "workflow_checkpoint"), "output-checkpoint");
+  assert.equal(workflowNodeRunFlag(nodeRun, "child_run_reused"), true);
 
   assert.equal(
     workflowNodeRunField({ ...nodeRun, input: { metadata: nodeRun.input.metadata }, output: {} }, "workflow_agent_type"),

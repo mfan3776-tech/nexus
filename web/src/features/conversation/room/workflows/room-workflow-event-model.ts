@@ -40,6 +40,21 @@ export function workflowEventDetails(event: WorkflowEvent): string[] {
   if (targetAgentIds.length > 0) {
     details.push(workflowEventListDetail("Targets", targetAgentIds, targetAgentIds.length));
   }
+  const childRunId = stringRecordValue(payload, "child_run_id");
+  if (childRunId) {
+    details.push(`Child run ${childRunId}`);
+  }
+  const childWorkflowId = stringRecordValue(payload, "child_workflow_id");
+  if (childWorkflowId) {
+    details.push(`Child workflow ${childWorkflowId}`);
+  }
+  const childStatus = stringRecordValue(payload, "child_status");
+  if (childStatus) {
+    details.push(`Child status ${childStatus}`);
+  }
+  if (booleanRecordValue(payload, "child_run_reused")) {
+    details.push("Reused child run");
+  }
   const agentCalls = workflowEventRecords(payload.agent_calls);
   if (agentCalls.length > 0) {
     details.push(workflowEventListDetail(
@@ -219,4 +234,8 @@ function workflowEventValueLabel(value: unknown): string {
 function stringRecordValue(record: Record<string, unknown> | undefined, key: string): string {
   const value = record?.[key];
   return typeof value === "string" ? value.trim() : "";
+}
+
+function booleanRecordValue(record: Record<string, unknown> | undefined, key: string): boolean {
+  return record?.[key] === true;
 }

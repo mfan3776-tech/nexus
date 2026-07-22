@@ -209,6 +209,8 @@ export const enConversationMessages = {
   "room.workflow_phase": "Phase",
   "room.workflow_agent_type": "Agent type",
   "room.workflow_child_run": "Child Workflow",
+  "room.workflow_child_recovery": "Recovery",
+  "room.workflow_child_run_reused": "Reused existing child run",
   "room.workflow_child_run_id": "Child run",
   "room.workflow_child_workflow": "Child workflow",
   "room.workflow_progress": "Progress",
