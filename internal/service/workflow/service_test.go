@@ -7352,12 +7352,22 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 	if len(templates.Items) < 4 {
 		t.Fatalf("templates = %+v", templates.Items)
 	}
+	var roomTemplate protocol.WorkflowTemplate
 	var toolTemplate protocol.WorkflowTemplate
 	for _, item := range templates.Items {
+		if item.TemplateID == "room-dag" {
+			roomTemplate = item
+		}
 		if item.TemplateID == "tool-preflight" {
 			toolTemplate = item
-			break
 		}
+	}
+	if roomTemplate.TemplateID == "" ||
+		roomTemplate.CommandName != "room-flow" ||
+		!workflowStringSliceContains(roomTemplate.Capabilities, "parallel") ||
+		!workflowTemplateHelperContains(roomTemplate.RuntimeHelpers, "parallel") ||
+		!workflowTemplateRuleContains(roomTemplate.RecoveryRules, "Parallel fan-in preserves failed node evidence") {
+		t.Fatalf("room template runtime contract = %+v", roomTemplate)
 	}
 	if toolTemplate.TemplateID == "" ||
 		toolTemplate.CommandName != "tool-flow" ||
@@ -7886,6 +7896,40 @@ func TestWorkflowTemplateScriptsYieldExpectedCalls(t *testing.T) {
 				}
 				if len(result.AgentCalls) != 1 {
 					t.Fatalf("template agent calls = %+v", result.AgentCalls)
+				}
+				fanOutRun := protocol.WorkflowRun{
+					RunID:      "run-" + templateID + "-fanout",
+					WorkflowID: definition.WorkflowID,
+					Input:      map[string]any{"args": "verify template"},
+					NodeRuns: []protocol.WorkflowNodeRun{
+						{
+							NodeRunID:    "node-discovery",
+							RunID:        "run-" + templateID + "-fanout",
+							NodeKey:      "discovery",
+							Attempt:      1,
+							Status:       protocol.WorkflowNodeRunStatusSucceeded,
+							ExecutorType: protocol.WorkflowExecutorTypeAgent,
+							Input:        map[string]any{"call_key": "agent:discovery"},
+							Output: map[string]any{
+								"tasks": []any{
+									map[string]any{"label": "research", "prompt": "Research evidence"},
+									map[string]any{"label": "verify", "prompt": "Verify evidence"},
+								},
+							},
+						},
+					},
+				}
+				fanOutResult, err := executeWorkflowScriptWithNode(ctx, definition, fanOutRun)
+				if err != nil {
+					t.Fatalf("room template fan-out error: %v", err)
+				}
+				fanOutCursor, _ := workflowMap(fanOutResult.State["cursor"])
+				if !fanOutResult.Pending ||
+					workflowString(fanOutCursor["phase"]) != "Parallel work" ||
+					len(fanOutResult.AgentCalls) != 2 ||
+					fanOutResult.AgentCalls[0].Key != "agent:node:research" ||
+					fanOutResult.AgentCalls[1].Key != "agent:node:verify" {
+					t.Fatalf("room template fan-out = result=%+v cursor=%+v", fanOutResult.AgentCalls, fanOutCursor)
 				}
 			}
 		})

@@ -42,8 +42,8 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Parallel work", Detail: "Fan out independent work to Room members or subagents."},
 			{Title: "Synthesis", Detail: "Merge node outputs back into the Room Goal and decide the next action."},
 		},
-		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "pipeline", "room", "artifact"),
-		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "retry-latest", "room-synthesis"),
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "parallel", "pipeline", "room", "artifact"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "parallel-fan-in", "retry-latest", "room-synthesis"),
 		Script:         roomDAGWorkflowScript,
 	},
 	{
@@ -145,9 +145,16 @@ func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateR
 	case "pipeline":
 		return protocol.WorkflowTemplateRuntimeHelper{
 			Name:             "pipeline",
-			Signature:        "pipeline(items, step, options)",
+			Signature:        "pipeline(items, ...steps, options)",
 			Description:      "Map items through one or more async steps with bounded concurrency for fan-out/fan-in DAG work.",
 			RecoveryBehavior: "Pending helper calls yield the script; completed item results are hydrated on the next rerun.",
+		}
+	case "parallel":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "parallel",
+			Signature:        "parallel(tasks, { concurrency?, failFast? })",
+			Description:      "Run multiple async helper calls as a bounded fan-out group and return ordered fan-in results.",
+			RecoveryBehavior: "`failFast:false` keeps failed node results in the returned array so scripts can summarize failures and let recovery retry only the failed node attempts.",
 		}
 	case "room":
 		return protocol.WorkflowTemplateRuntimeHelper{
@@ -210,6 +217,11 @@ func workflowTemplateRecoveryRuleByName(name string) protocol.WorkflowTemplateRe
 		return protocol.WorkflowTemplateRecoveryRule{
 			Title:  "Retry only the latest failed node attempt",
 			Detail: "retry_workflow_node creates a new attempt for the selected failed, cancelled, or skipped node_run_id without restarting the whole run.",
+		}
+	case "parallel-fan-in":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Parallel fan-in preserves failed node evidence",
+			Detail: "parallel(..., { failFast:false }) returns failed node results instead of throwing, so the script can finish with a retry-aware summary while recovery.suggested_actions targets the failed node_run_id.",
 		}
 	case "room-synthesis":
 		return protocol.WorkflowTemplateRecoveryRule{
@@ -495,7 +507,7 @@ state({
   cursor: { phase: "Parallel work", step: 2, checkpoint: "parallel-work" },
   planned_task_count: tasks.length,
 });
-const work = await pipeline(tasks, task =>
+const work = await parallel(tasks.map(task => () =>
   agent(task.prompt ?? String(task), {
     ...workflowTargetOptions(task),
     key: "node:" + (task.label ?? "workflow-node"),
@@ -504,7 +516,7 @@ const work = await pipeline(tasks, task =>
     checkpoint: "node:" + (task.label ?? "workflow-node"),
     metadata: workflowMetadata(task.label ?? "workflow-node", task),
     retry: { maxAttempts: meta.maxRetries },
-  }),
+  })),
   {
     concurrency: meta.concurrency,
     failFast: false,

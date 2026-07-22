@@ -1316,7 +1316,7 @@ function WorkflowRuntimeContractPanel({ contract }: { contract: WorkflowRuntimeC
               {t("room.workflow_runtime_helpers")}
             </div>
             <div className="space-y-1.5">
-              {contract.helpers.slice(0, 6).map((helper) => (
+              {contract.helpers.slice(0, 8).map((helper) => (
                 <div className="min-w-0" key={helper.key} title={helper.description || helper.recoveryBehavior}>
                   <div className="flex min-w-0 items-center gap-1.5">
                     <Wrench className="h-3 w-3 shrink-0 text-(--icon-muted)" />

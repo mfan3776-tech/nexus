@@ -463,6 +463,8 @@ task 的控制请求由 task item 的 `host_agent_id` 路由到实际承载该 s
 
 Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Room/Goal 绑定运行、断点恢复和节点重试。前端入口位于 Room Workflow surface，模型入口为 Room runtime 内建 `nexus_workflow` MCP server。
 
+内建模板的 `runtime_helpers` 是模型和 UI 共用的脚本契约：`parallel(tasks, { concurrency?, failFast? })` 用于 bounded fan-out/fan-in 子任务派发，适合 Claude-style 多 subagent 并行工作；`failFast:false` 会把失败节点作为结果数组元素返回，让脚本生成 retry-aware summary，同时由 `recovery.suggested_actions` 指向具体失败 `node_run_id`。`pipeline(items, ...steps, options)` 用于多阶段映射，底层同样通过 durable helper call key 在 resume 时回放已完成节点。
+
 | 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
 |------|------|------|---------------|---------|
 | GET | `/workflow-templates` | 内建 workflow 创建模板目录，包含模板 ID、阶段、能力和建议命令前缀；生成脚本会写入 durable `state()` cursor 与摘要 checkpoint | — | `listWorkflowTemplatesApi` |

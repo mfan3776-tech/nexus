@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added pre-submit validation for schema-aware Workflow human checkpoint responses so missing required fields or invalid number/enum/boolean values do not resume the run with a malformed payload.
 - Added backend validation for JS Workflow human checkpoint response schemas so HTTP and MCP resume calls cannot persist malformed structured responses.
 - Surfaced Workflow human checkpoint response schemas and response fields through recovery suggested actions, Goal continuation guidance, MCP suggested tools/actions, and Goal rail parsing so structured checkpoints cannot be resumed from Goal context without an explicit matching response.
+- Promoted JS Workflow `parallel(tasks, { concurrency, failFast })` into the Room DAG template runtime contract so Claude-style fan-out/fan-in scripts expose bounded parallel subagent dispatch and retry-aware failed-node summaries.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
 - Added JS Workflow `tool()` / `Tool()` calls backed by in-process Nexus MCP tools so scripts can execute tool executor nodes with durable node attempts, structured outputs, retries, and resume.
 - Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.
