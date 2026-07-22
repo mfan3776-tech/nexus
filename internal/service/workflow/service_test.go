@@ -2438,6 +2438,38 @@ func TestResumeRunResolvesHumanCheckpointResponse(t *testing.T) {
 		t.Fatalf("invalid checkpoint should not mutate run = %+v", stillPaused)
 	}
 
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:   "owner-1",
+		Reason:        "malformed checkpoint response",
+		CheckpointKey: "human:approval",
+		Response:      map[string]any{"approved": true},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid human checkpoint response schema error = %v", err)
+	}
+	stillPaused, err = service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillPaused.Status != protocol.WorkflowRunStatusPaused ||
+		workflowRunEventCount(stillPaused.Events, "run_resumed") != 0 {
+		t.Fatalf("invalid checkpoint response should not mutate run = %+v", stillPaused)
+	}
+
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "missing structured response",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("missing human checkpoint response schema error = %v", err)
+	}
+	stillPaused, err = service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillPaused.Status != protocol.WorkflowRunStatusPaused ||
+		workflowRunEventCount(stillPaused.Events, "run_resumed") != 0 {
+		t.Fatalf("missing checkpoint response should not mutate run = %+v", stillPaused)
+	}
+
 	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
 		OwnerUserID:   "owner-1",
 		Reason:        "approved by lead",
@@ -3962,6 +3994,11 @@ func humanCheckpointResumeScript(checkpointKey string) workflowScriptExecutor {
 					"label":      "approval",
 					"checkpoint": "approval",
 					"phase":      "Review",
+					"schema": map[string]any{
+						"type":       "object",
+						"required":   []any{"note"},
+						"properties": map[string]any{"note": map[string]any{"type": "string"}},
+					},
 				},
 			},
 		}
@@ -3975,6 +4012,11 @@ func humanCheckpointResumeScript(checkpointKey string) workflowScriptExecutor {
 					Label:      "approval",
 					Checkpoint: "approval",
 					Phase:      "Review",
+					Schema: map[string]any{
+						"type":       "object",
+						"required":   []any{"note"},
+						"properties": map[string]any{"note": map[string]any{"type": "string"}},
+					},
 				},
 			},
 		}, nil

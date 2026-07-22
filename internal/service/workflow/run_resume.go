@@ -165,12 +165,12 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 
 func workflowValidateResumeCheckpoint(run protocol.WorkflowRun, resume *workflowResumeEvent) error {
 	if resume == nil || strings.TrimSpace(resume.CheckpointKey) == "" {
-		return nil
+		return workflowValidateHumanCheckpointResponseSchema(run, resume)
 	}
-	if workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey)) != "" {
-		return nil
+	if workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey)) == "" {
+		return newInvalidInputError("human checkpoint 不存在或已恢复")
 	}
-	return newInvalidInputError("human checkpoint 不存在或已恢复")
+	return workflowValidateHumanCheckpointResponseSchema(run, resume)
 }
 
 func workflowRunStatusResumable(status protocol.WorkflowRunStatus, includePaused bool) bool {
