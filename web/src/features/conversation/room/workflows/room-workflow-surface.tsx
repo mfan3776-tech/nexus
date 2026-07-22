@@ -508,6 +508,7 @@ export function RoomWorkflowSurface({
       await resumeWorkflowRunApi(recovery_request.runId, {
         checkpoint_key: recovery_request.checkpointKey,
         reason: recovery_request.reason,
+        retry_failed_script: recovery_request.retryFailedScript,
         ...(response === undefined ? {} : { response }),
       });
       set_human_checkpoint_response_drafts((current) => {
@@ -1962,7 +1963,9 @@ function WorkflowRunItem({
   });
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
-  const resume_label = run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
+  const resume_label = run.recovery?.next_action === "retry_failed_script"
+    ? t("room.workflow_retry_script")
+    : run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = workflowRunCanPauseFromSurface(run);
   const can_cancel = workflowRunCanCancelFromSurface(run);
   const human_checkpoint = workflowHumanCheckpointFromRun(run);
@@ -2625,6 +2628,7 @@ function WorkflowChildRunSummary({
   const childNextAction = workflow_recovery_action_label(childRun?.recovery?.next_action ?? "", {
     wait_for_active_nodes: t("room.workflow_waiting"),
     retry_workflow_node: t("room.workflow_retry_node"),
+    retry_failed_script: t("room.workflow_retry_script"),
     resume_workflow: t("room.workflow_resume"),
     redispatch_active_nodes: t("room.workflow_recover_stale_node"),
     pause_workflow: t("room.workflow_pause"),

@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added retry policies for JS `Workflow({ retry })` child calls so failed child workflow nodes can automatically create a new child run attempt before the parent script resumes.
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
 - Preserved partial JS Workflow failure evidence so `state()`, checkpoints, logs, pending helper calls, and artifacts recorded before a thrown script error remain visible in the `script_failed` event and run artifacts.
+- Added explicit failed JS Workflow script retry recovery so `recovery.suggested_actions` can call `resume_workflow` with `retry_failed_script=true`, restart the run from persisted checkpoint state, and preserve ordinary resume as duplicate-safe.
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
 - Added Room Workflow human checkpoint response controls so users can resume waiting JS `human()` / `waitForUser()` / `confirm()` calls with JSON or text responses from the run surface.
 - Preserved JS Workflow human checkpoint response schemas in durable checkpoint state, recovery summaries, model-visible Workflow run details, and Room Workflow checkpoint panels.

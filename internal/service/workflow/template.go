@@ -43,7 +43,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Synthesis", Detail: "Merge node outputs back into the Room Goal and decide the next action."},
 		},
 		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "agent", "parallel", "pipeline", "room", "artifact"),
-		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "parallel-fan-in", "retry-latest", "room-synthesis"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "parallel-fan-in", "retry-latest", "failed-script-retry", "room-synthesis"),
 		Script:         roomDAGWorkflowScript,
 	},
 	{
@@ -64,7 +64,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Result", Detail: "Return a durable summary for Room/Goal recovery."},
 		},
 		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "tool", "agent", "artifact"),
-		RecoveryRules:  workflowTemplateRecoveryRules("state-cache", "completed-results", "tool-auto-resume", "retry-latest"),
+		RecoveryRules:  workflowTemplateRecoveryRules("state-cache", "completed-results", "tool-auto-resume", "retry-latest", "failed-script-retry"),
 		Script:         toolPreflightWorkflowScript,
 	},
 	{
@@ -86,7 +86,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Release synthesis", Detail: "Resume and publish the approved summary into the Room."},
 		},
 		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "agent", "human", "room", "artifact"),
-		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "human-checkpoint", "completed-results", "room-synthesis"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "human-checkpoint", "completed-results", "failed-script-retry", "room-synthesis"),
 		Script:         humanGatedWorkflowScript,
 	},
 	{
@@ -107,7 +107,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Synthesis", Detail: "Merge the child workflow output back into the parent Room and Goal context."},
 		},
 		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "slash", "workflow", "room", "artifact"),
-		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "child-workflow", "completed-results", "room-synthesis"),
+		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "child-workflow", "completed-results", "failed-script-retry", "room-synthesis"),
 		Script:         workflowCompositionScript,
 	},
 }
@@ -224,6 +224,11 @@ func workflowTemplateRecoveryRuleByName(name string) protocol.WorkflowTemplateRe
 		return protocol.WorkflowTemplateRecoveryRule{
 			Title:  "Retry only the latest failed node attempt",
 			Detail: "retry_workflow_node creates a new attempt for the selected failed, cancelled, or skipped node_run_id without restarting the whole run.",
+		}
+	case "failed-script-retry":
+		return protocol.WorkflowTemplateRecoveryRule{
+			Title:  "Failed scripts require explicit retry",
+			Detail: "A script_failed run exposes recovery.suggested_actions.retry_failed_script; call resume_workflow with retry_failed_script=true to restart from persisted checkpoint state.",
 		}
 	case "parallel-fan-in":
 		return protocol.WorkflowTemplateRecoveryRule{

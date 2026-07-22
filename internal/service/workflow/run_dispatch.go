@@ -729,6 +729,39 @@ func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun
 	return &run, err
 }
 
+func (s *Service) recordRunScriptRetryStarted(ctx context.Context, run protocol.WorkflowRun, resume *workflowResumeEvent) (*protocol.WorkflowRun, error) {
+	now := s.nowFn()
+	source := "manual"
+	reason := "Retry failed workflow JS script."
+	checkpointKey := ""
+	if resume != nil {
+		source = workflowFirstNonEmpty(strings.TrimSpace(resume.Source), source)
+		reason = workflowFirstNonEmpty(strings.TrimSpace(resume.Reason), reason)
+		checkpointKey = strings.TrimSpace(resume.CheckpointKey)
+	}
+	payload := map[string]any{
+		"reason": reason,
+		"source": source,
+	}
+	if checkpointKey != "" {
+		payload["checkpoint_key"] = checkpointKey
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   s.idFactory("wfe"),
+		RunID:     run.RunID,
+		EventType: "script_retry_started",
+		Message:   "Workflow JS script retry started.",
+		Payload:   payload,
+		CreatedAt: now,
+	}
+	updatedRun, err := s.repo.RestartRunForScriptRetry(ctx, run.OwnerUserID, run.RunID, event)
+	if updatedRun != nil {
+		s.notifyWorkflowRunChanged(ctx, "script_retry_started", *updatedRun)
+		return updatedRun, err
+	}
+	return &run, err
+}
+
 func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.WorkflowRun, result workflowScriptResult) (*protocol.WorkflowRun, error) {
 	now := s.nowFn()
 	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)

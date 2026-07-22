@@ -11,7 +11,8 @@ import (
 // ResumeRun 恢复一个可继续推进的 Room workflow run。
 func (s *Service) ResumeRun(ctx context.Context, runID string, request protocol.ResumeWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	run, err := s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
-		IncludePaused: true,
+		IncludePaused:     true,
+		RetryFailedScript: request.RetryFailedScript,
 		Dispatch: workflowDispatchOptions{
 			RedispatchActiveCalls:  request.RedispatchActive,
 			RedispatchMissingTasks: true,
@@ -112,9 +113,10 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 }
 
 type workflowResumeOptions struct {
-	IncludePaused bool
-	ResumeEvent   *workflowResumeEvent
-	Dispatch      workflowDispatchOptions
+	IncludePaused     bool
+	RetryFailedScript bool
+	ResumeEvent       *workflowResumeEvent
+	Dispatch          workflowDispatchOptions
 }
 
 func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, runID string, options workflowResumeOptions) (*protocol.WorkflowRun, error) {
@@ -133,6 +135,9 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 	}
 	if run == nil {
 		return nil, ErrRunNotFound
+	}
+	if options.RetryFailedScript {
+		return s.retryFailedScriptRunUnlocked(ctx, *run, options)
 	}
 	if !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status, options.IncludePaused) {
 		return run, nil
@@ -161,6 +166,29 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 		dispatchOptions.ResumeEvent = options.ResumeEvent
 	}
 	return s.dispatchCreatedRun(ctx, *definition, run, dispatchOptions)
+}
+
+func (s *Service) retryFailedScriptRunUnlocked(ctx context.Context, run protocol.WorkflowRun, options workflowResumeOptions) (*protocol.WorkflowRun, error) {
+	if !s.shouldDispatchRoomRun(&run) {
+		return &run, nil
+	}
+	if !workflowRunCanRetryFailedScript(run) {
+		return nil, newInvalidInputError("workflow run 不是可重试的 JS 脚本失败")
+	}
+	definition, err := s.definitionForRun(ctx, run)
+	if err != nil {
+		return s.recordRunDispatchFailure(ctx, run, err)
+	}
+	restarted, err := s.recordRunScriptRetryStarted(ctx, run, options.ResumeEvent)
+	if err != nil {
+		return nil, err
+	}
+	if restarted == nil {
+		restarted = &run
+	}
+	dispatchOptions := options.Dispatch
+	dispatchOptions.ResumeEvent = nil
+	return s.dispatchCreatedRun(ctx, *definition, restarted, dispatchOptions)
 }
 
 func workflowValidateResumeCheckpoint(run protocol.WorkflowRun, resume *workflowResumeEvent) error {

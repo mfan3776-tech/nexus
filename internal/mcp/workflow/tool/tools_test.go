@@ -112,3 +112,47 @@ func TestWorkflowRecoveryOutputUsesProtocolProjection(t *testing.T) {
 		t.Fatalf("suggested actions should expose node routing context: %+v", suggestedActions)
 	}
 }
+
+func TestWorkflowRecoveryOutputExposesFailedScriptRetryAction(t *testing.T) {
+	run := protocol.WorkflowRun{
+		RunID:  "run-script-failed",
+		Status: protocol.WorkflowRunStatusFailed,
+		Recovery: &protocol.WorkflowRunRecovery{
+			State:      "failed_script",
+			NextAction: "retry_failed_script",
+			CanRetry:   true,
+			CanCancel:  true,
+			SuggestedActions: []protocol.WorkflowRunSuggestedAction{
+				{
+					Action:   "retry_failed_script",
+					Tool:     "resume_workflow",
+					Priority: 10,
+					Kind:     "primary",
+					Reason:   "Retry the failed workflow JS script from the last persisted checkpoint state.",
+					Args:     map[string]any{"run_id": "run-script-failed", "retry_failed_script": true},
+				},
+			},
+		},
+	}
+
+	recovery := workflowRecoveryOutput(run)
+	if recovery["state"] != "failed_script" ||
+		recovery["next_action"] != "retry_failed_script" ||
+		recovery["can_retry"] != true ||
+		recovery["can_resume"] != false {
+		t.Fatalf("failed script recovery output = %+v", recovery)
+	}
+	suggestedTools := recovery["suggested_tools"].([]map[string]any)
+	if len(suggestedTools) != 1 ||
+		suggestedTools[0]["name"] != "resume_workflow" ||
+		suggestedTools[0]["args"].(map[string]any)["retry_failed_script"] != true {
+		t.Fatalf("failed script suggested tools = %+v", suggestedTools)
+	}
+	suggestedActions := recovery["suggested_actions"].([]map[string]any)
+	if len(suggestedActions) != 1 ||
+		suggestedActions[0]["action"] != "retry_failed_script" ||
+		suggestedActions[0]["tool"] != "resume_workflow" ||
+		suggestedActions[0]["args"].(map[string]any)["run_id"] != "run-script-failed" {
+		t.Fatalf("failed script suggested actions = %+v", suggestedActions)
+	}
+}

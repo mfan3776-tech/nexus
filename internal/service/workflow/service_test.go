@@ -331,6 +331,114 @@ func TestDisablingWorkflowCommandReleasesCommandName(t *testing.T) {
 	}
 }
 
+func TestResumeRunRetryFailedScriptRestartsFailedScriptRun(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	attempts := 0
+	var retryInputRun protocol.WorkflowRun
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		attempts++
+		if attempts == 1 {
+			return workflowScriptResult{
+				State: map[string]any{"cursor": "failed attempt state"},
+			}, errors.New("script crashed")
+		}
+		retryInputRun = run
+		return workflowScriptResult{Value: "retry succeeded"}, nil
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "retry-failed-script-flow",
+		Title:       "Retry failed script flow",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "script crashed") {
+		t.Fatalf("CreateRun error = %v", err)
+	}
+	if run == nil || run.Status != protocol.WorkflowRunStatusFailed || run.FinishedAt == nil {
+		t.Fatalf("failed run = %+v", run)
+	}
+	if run.Recovery == nil ||
+		run.Recovery.State != "failed_script" ||
+		run.Recovery.NextAction != "retry_failed_script" ||
+		!run.Recovery.CanRetry ||
+		run.Recovery.CanResume {
+		t.Fatalf("failed script recovery = %+v", run.Recovery)
+	}
+	retryAction := workflowRunSuggestedActionByName(run.Recovery.SuggestedActions, "retry_failed_script")
+	if retryAction == nil ||
+		retryAction.Tool != "resume_workflow" ||
+		retryAction.Args["retry_failed_script"] != true ||
+		retryAction.Args["run_id"] != run.RunID {
+		t.Fatalf("retry failed script action = %+v", retryAction)
+	}
+
+	unchanged, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		Reason:      "ordinary resume should not restart failed run",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Status != protocol.WorkflowRunStatusFailed || attempts != 1 {
+		t.Fatalf("ordinary resume changed failed run: run=%+v attempts=%d", unchanged, attempts)
+	}
+
+	retried, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:       "owner-1",
+		Reason:            "operator accepted script retry",
+		RetryFailedScript: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 ||
+		retryInputRun.Status != protocol.WorkflowRunStatusRunning ||
+		retryInputRun.Error != "" ||
+		retryInputRun.FinishedAt != nil {
+		t.Fatalf("retry executor input = %+v attempts=%d", retryInputRun, attempts)
+	}
+	if retried.Status != protocol.WorkflowRunStatusSucceeded ||
+		retried.Error != "" ||
+		workflowRunEventCount(retried.Events, "script_retry_started") != 1 ||
+		workflowRunEventCount(retried.Events, "script_failed") != 1 ||
+		workflowRunEventCount(retried.Events, "script_completed") != 1 {
+		t.Fatalf("retried run = %+v", retried)
+	}
+	completedEvent, ok := workflowRunEventByType(retried.Events, "script_completed")
+	if !ok || completedEvent.Payload["value"] != "retry succeeded" {
+		t.Fatalf("script completed event = %+v", completedEvent)
+	}
+	retryEvent, ok := workflowRunEventByType(retried.Events, "script_retry_started")
+	if !ok ||
+		retryEvent.Payload["source"] != "manual" ||
+		retryEvent.Payload["reason"] != "operator accepted script retry" {
+		t.Fatalf("script retry event = %+v", retryEvent)
+	}
+}
+
 func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

@@ -38,6 +38,7 @@ export type WorkflowRunSurfaceRecoveryRequest =
       reason: string;
       response?: unknown;
       runId: string;
+      retryFailedScript?: boolean;
     }
   | {
       action: "pause";
@@ -202,12 +203,14 @@ export function workflowRunRecoveryRequestFromSurface(
     };
   }
   const response = workflowRecordValue(args, "response");
+  const retryFailedScript = workflowRecordBoolean(args, "retry_failed_script") ?? false;
   return {
     action,
     checkpointKey: suggestedAction?.checkpoint_key || workflowRecordString(args, "checkpoint_key") || undefined,
     reason: workflowRecoveryReason(args, suggestedAction, "Resume requested from Room workflow surface."),
     ...(response === undefined ? {} : { response }),
     runId,
+    ...(retryFailedScript ? { retryFailedScript } : {}),
   };
 }
 
@@ -345,6 +348,7 @@ function workflowSurfaceRecoveryAction(action: WorkflowRunSuggestedAction): Work
   switch (action.action || action.tool) {
     case "retry_workflow_node":
       return "retry";
+    case "retry_failed_script":
     case "resume_human_checkpoint":
     case "resume_workflow":
       return "resume";

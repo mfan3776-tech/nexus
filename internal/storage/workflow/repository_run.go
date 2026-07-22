@@ -139,6 +139,49 @@ WHERE owner_user_id = ` + r.bind(7) + ` AND run_id = ` + r.bind(8)
 	return r.GetRun(ctx, ownerUserID, runID)
 }
 
+// RestartRunForScriptRetry 将失败的脚本 run 重新置为运行态，并清理上一次终止标记。
+func (r *Repository) RestartRunForScriptRetry(ctx context.Context, ownerUserID string, runID string, event protocol.WorkflowEvent) (*protocol.WorkflowRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	updatedAt := time.Now().UTC()
+	query := `UPDATE workflow_runs SET
+    status = ` + r.bind(1) + `,
+    summary = '',
+    error = '',
+    finished_at = NULL,
+    updated_at = ` + r.bind(2) + `
+WHERE owner_user_id = ` + r.bind(3) + ` AND run_id = ` + r.bind(4)
+	if _, err = tx.ExecContext(
+		ctx,
+		query,
+		protocol.WorkflowRunStatusRunning,
+		updatedAt,
+		strings.TrimSpace(ownerUserID),
+		strings.TrimSpace(runID),
+	); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(event.EventID) != "" {
+		if err = r.insertEvent(ctx, tx, event); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	committed = true
+	return r.GetRun(ctx, ownerUserID, runID)
+}
+
 // UpdateRunControlStatus 更新用户控制产生的 run 状态。
 func (r *Repository) UpdateRunControlStatus(
 	ctx context.Context,

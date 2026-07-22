@@ -129,6 +129,7 @@ function GoalWorkflowActionButton({
   const recoveryActionId = goalWorkflowRecoveryActionKey(action, activity);
   const isPending = pendingRecoveryId === recoveryActionId;
   const ActionIcon = config.Icon;
+  const label = recoveryButtonLabel(config.label, activity, action);
   return (
     <button
       className={`inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] border px-2 text-[10px] font-semibold transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60 ${action === "cancel" ? "border-[color:color-mix(in_srgb,#b85f5f_48%,var(--divider-subtle-color)_52%)] text-[color:color-mix(in_srgb,#9d4747_88%,var(--text-strong)_12%)]" : "border-(--divider-subtle-color) text-(--text-strong)"}`}
@@ -145,7 +146,7 @@ function GoalWorkflowActionButton({
       ) : (
         <ActionIcon className="h-3 w-3 shrink-0" />
       )}
-      <span className="truncate">{config.label}</span>
+      <span className="truncate">{label}</span>
     </button>
   );
 }
@@ -204,6 +205,7 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
   run_resumed: "Workflow 已恢复",
   script_completed: "Workflow 已完成",
   script_failed: "Workflow 失败",
+  script_retry_started: "Workflow 重试脚本",
   script_yielded: "Workflow 等待节点",
 };
 
@@ -330,15 +332,30 @@ function activityTitle(activity: GoalWorkflowActivity): string {
 
 function recoveryButtonTitle(baseTitle: string, activity: GoalWorkflowActivity, action: GoalWorkflowRecoveryAction): string {
   const suggestion = activity.recoverySuggestedActions.find((item) => item.recoveryAction === action);
+  if (action === "resume" && suggestion?.sourceAction === "retry_failed_script") {
+    return suggestion.reason
+      ? `重试失败的 Workflow 脚本 · ${suggestion.reason}`
+      : "重试失败的 Workflow 脚本";
+  }
   return suggestion?.reason
     ? `${baseTitle} · ${suggestion.reason}`
     : baseTitle;
+}
+
+function recoveryButtonLabel(baseLabel: string, activity: GoalWorkflowActivity, action: GoalWorkflowRecoveryAction): string {
+  const suggestion = activity.recoverySuggestedActions.find((item) => item.recoveryAction === action);
+  if (action === "resume" && suggestion?.sourceAction === "retry_failed_script") {
+    return "重试脚本";
+  }
+  return baseLabel;
 }
 
 function recoveryActionLabel(action: string): string {
   switch (action) {
     case "retry_workflow_node":
       return "重试节点";
+    case "retry_failed_script":
+      return "重试脚本";
     case "resume_workflow":
       return "继续 workflow";
     case "resume_human_checkpoint":

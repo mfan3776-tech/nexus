@@ -349,6 +349,10 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				"type":        "boolean",
 				"description": "Set true only when a listed active node task or child workflow startup is known stale, disconnected, or lost. Defaults to false to avoid duplicate subagent or child workflow work.",
 			},
+			"retry_failed_script": map[string]any{
+				"type":        "boolean",
+				"description": "Set true only when recovery.suggested_actions asks to retry_failed_script for a failed JS workflow script. Defaults to false so ordinary resume does not restart failed runs.",
+			},
 			"response": map[string]any{
 				"description": "Optional JSON response returned to the workflow script's human()/waitForUser()/confirm() call. Defaults to true.",
 				"anyOf": []map[string]any{
@@ -370,11 +374,12 @@ func resumeWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.T
 				return errorResult(err), nil
 			}
 			run, err := svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
-				OwnerUserID:      ownerUserID,
-				Reason:           stringValue(args["reason"]),
-				CheckpointKey:    stringValue(args["checkpoint_key"]),
-				Response:         args["response"],
-				RedispatchActive: boolArg(args, "redispatch_active", false),
+				OwnerUserID:       ownerUserID,
+				Reason:            stringValue(args["reason"]),
+				CheckpointKey:     stringValue(args["checkpoint_key"]),
+				Response:          args["response"],
+				RedispatchActive:  boolArg(args, "redispatch_active", false),
+				RetryFailedScript: boolArg(args, "retry_failed_script", false),
 			})
 			if err != nil {
 				return errorResult(err), nil

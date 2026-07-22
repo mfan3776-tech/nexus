@@ -169,6 +169,7 @@ export const zhConversationMessages = {
   "room.workflow_pause": "暂停",
   "room.workflow_resume": "恢复",
   "room.workflow_resume_checkpoint": "恢复断点",
+  "room.workflow_retry_script": "重试脚本",
   "room.workflow_human_checkpoint": "人工断点",
   "room.workflow_human_response": "响应",
   "room.workflow_human_response_placeholder": "JSON 或文本响应",

@@ -798,6 +798,41 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
     reason: "Room suggested cancel.",
     runId: "run-1",
   });
+
+  const failedScriptRun = {
+    ...baseRun,
+    status: "failed",
+    recovery: {
+      can_resume: false,
+      can_retry: true,
+      can_redispatch_active: false,
+      can_pause: false,
+      can_cancel: true,
+      next_action: "retry_failed_script",
+      state: "failed_script",
+      suggested_actions: [
+        {
+          action: "retry_failed_script",
+          tool: "resume_workflow",
+          priority: 10,
+          reason: "Room suggested script retry.",
+          args: {
+            run_id: "run-script-failed",
+            retry_failed_script: true,
+            reason: "Retry failed script from Room surface.",
+          },
+        },
+      ],
+    },
+  };
+  assert.equal(canResume(failedScriptRun), true);
+  assert.deepEqual(workflowRunRecoveryRequestFromSurface(failedScriptRun, "resume"), {
+    action: "resume",
+    checkpointKey: undefined,
+    reason: "Retry failed script from Room surface.",
+    retryFailedScript: true,
+    runId: "run-script-failed",
+  });
 });
 
 test("Room Workflow human checkpoint model parses resume response drafts", async () => {
@@ -1308,6 +1343,66 @@ test("Goal Workflow rail keeps retry target after later parallel node updates", 
   assert.equal(goalWorkflowRecoveryAction(activity), "retry");
   assert.equal(goalWorkflowRecoveryActionKey("retry", activity), "retry:run-a:node-run-verify");
   assert.equal(goalWorkflowRecoveryRequest("retry", activity).nodeRunId, "node-run-verify");
+});
+
+test("Goal Workflow rail carries failed script retry args", async () => {
+  const {
+    goalWorkflowRecoveryAction,
+    goalWorkflowRecoveryActionKey,
+    goalWorkflowRecoveryRequest,
+    projectGoalWorkflowActivities,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+
+  const [activity] = projectGoalWorkflowActivities([
+    {
+      id: "workflow-script-failed",
+      goal_id: "goal-1",
+      session_key: "room:group:1",
+      event_type: "workflow_changed",
+      source: "system",
+      created_at: "2026-07-04T12:00:00Z",
+      payload: {
+        action: "script_failed",
+        workflow_id: "wf-script",
+        run_id: "run-script",
+        status: "failed",
+        recovery_state: "failed_script",
+        recovery_next_action: "retry_failed_script",
+        recovery_can_resume: false,
+        recovery_can_retry: true,
+        recovery_can_cancel: true,
+        recovery_suggested_actions: [
+          {
+            action: "retry_failed_script",
+            tool: "resume_workflow",
+            priority: 10,
+            reason: "Retry the failed workflow script.",
+            args: {
+              run_id: "run-script",
+              retry_failed_script: true,
+              reason: "Goal rail suggested script retry.",
+            },
+          },
+        ],
+      },
+    },
+  ]);
+
+  assert.equal(activity.recoveryState, "failed_script");
+  assert.equal(activity.recoveryNextAction, "retry_failed_script");
+  assert.equal(activity.recoveryCanRetry, true);
+  assert.equal(activity.needsAttention, true);
+  assert.equal(goalWorkflowRecoveryAction(activity), "resume");
+  assert.equal(goalWorkflowRecoveryActionKey("resume", activity), "resume:run-script:run-script");
+  assert.deepEqual(goalWorkflowRecoveryRequest("resume", activity), {
+    action: "resume",
+    checkpointKey: undefined,
+    reason: "Goal rail suggested script retry.",
+    retryFailedScript: true,
+    runId: "run-script",
+  });
 });
 
 test("Goal Workflow rail clears stale recovery target ids from run snapshots", async () => {

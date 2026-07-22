@@ -123,6 +123,7 @@ export function useGoalController({
           checkpoint_key: recoveryRequest.checkpointKey,
           reason: recoveryRequest.reason,
           response: recoveryRequest.response,
+          retry_failed_script: recoveryRequest.retryFailedScript,
         });
       }
       await refresh();

@@ -111,6 +111,7 @@ export type GoalWorkflowRecoveryRequest =
       reason: string;
       response?: unknown;
       runId: string;
+      retryFailedScript?: boolean;
     }
   | {
       action: "pause";
@@ -451,7 +452,8 @@ export function goalWorkflowRecoveryAction(activity: GoalWorkflowActivity): Goal
     activity.recoveryCanResume ||
     activity.recoveryState === "resumable" ||
     activity.recoveryState === "waiting_for_human" ||
-    activity.recoveryNextAction === "resume_workflow"
+    activity.recoveryNextAction === "resume_workflow" ||
+    activity.recoveryNextAction === "retry_failed_script"
   ) {
     return "resume";
   }
@@ -521,6 +523,7 @@ export function goalWorkflowRecoveryRequest(
     };
   }
   const response = recordValue(args, "response");
+  const retryFailedScript = recordBoolean(args, "retry_failed_script") ?? false;
   if (
     action === "resume" &&
     suggestion &&
@@ -535,6 +538,7 @@ export function goalWorkflowRecoveryRequest(
     reason: recordString(args, "reason") || "Resume requested from Goal workflow rail.",
     ...(response === undefined ? {} : { response }),
     runId,
+    ...(retryFailedScript ? { retryFailedScript } : {}),
   };
 }
 
@@ -665,7 +669,9 @@ function workflowActivityNeedsAttention(input: WorkflowActivityAttentionInput): 
     input.recoveryState === "retryable_node" ||
     input.recoveryState === "waiting_for_human" ||
     input.recoveryState === "resumable" ||
+    input.recoveryState === "failed_script" ||
     input.recoveryNextAction === "retry_workflow_node" ||
+    input.recoveryNextAction === "retry_failed_script" ||
     input.status === "failed" ||
     input.status === "paused" ||
     input.action === "script_waiting_for_human" ||
@@ -770,6 +776,7 @@ function recoveryActionFromSuggestion(sourceAction: string, tool: string): GoalW
       return "retry";
     case "redispatch_active_nodes":
       return "redispatch_active";
+    case "retry_failed_script":
     case "resume_human_checkpoint":
     case "resume_workflow":
       return "resume";
@@ -799,8 +806,10 @@ function workflowEventClearsRecoverySuggestedActions(event: GoalEvent): boolean 
   return state !== "retryable_node" &&
     state !== "waiting_for_human" &&
     state !== "resumable" &&
+    state !== "failed_script" &&
     nextAction !== "retry_workflow_node" &&
     nextAction !== "resume_workflow" &&
+    nextAction !== "retry_failed_script" &&
     nextAction !== "redispatch_active_nodes";
 }
 

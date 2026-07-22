@@ -172,6 +172,7 @@ export const enConversationMessages = {
   "room.workflow_pause": "Pause",
   "room.workflow_resume": "Resume",
   "room.workflow_resume_checkpoint": "Resume checkpoint",
+  "room.workflow_retry_script": "Retry script",
   "room.workflow_human_checkpoint": "Human checkpoint",
   "room.workflow_human_response": "Response",
   "room.workflow_human_response_placeholder": "JSON or text response",

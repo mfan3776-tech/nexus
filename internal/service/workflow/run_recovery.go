@@ -68,14 +68,15 @@ func workflowRunRecovery(run protocol.WorkflowRun) *protocol.WorkflowRunRecovery
 	retryableNodes := workflowRunRetryableNodeRuns(run)
 	redispatchActiveNodes := workflowRunRedispatchActiveNodeRuns(run)
 	waitingHuman := workflowRunWaitingHumanCheckpoint(run)
+	canRetryFailedScript := workflowRunCanRetryFailedScript(run) && len(retryableNodes) == 0
 	canResume := workflowRunCanResume(run, activeNodes, waitingHuman)
 	canPause := workflowRunCanPause(run.Status)
 	canCancel := !workflowRunStatusTerminal(run.Status)
 	recovery := &protocol.WorkflowRunRecovery{
-		State:                      workflowRunRecoveryState(run, activeNodes, retryableNodes, waitingHuman),
-		NextAction:                 workflowRunRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman),
+		State:                      workflowRunRecoveryState(run, activeNodes, retryableNodes, waitingHuman, canRetryFailedScript),
+		NextAction:                 workflowRunRecoveryNextAction(run, activeNodes, retryableNodes, waitingHuman, canRetryFailedScript),
 		CanResume:                  canResume,
-		CanRetry:                   len(retryableNodes) > 0,
+		CanRetry:                   len(retryableNodes) > 0 || canRetryFailedScript,
 		CanRedispatchActive:        len(redispatchActiveNodes) > 0,
 		CanPause:                   canPause,
 		CanCancel:                  canCancel,
@@ -84,7 +85,7 @@ func workflowRunRecovery(run protocol.WorkflowRun) *protocol.WorkflowRunRecovery
 		RetryableNodeRunIDs:        workflowNodeRunIDs(retryableNodes),
 		WaitingHumanCheckpoint:     waitingHuman,
 	}
-	recovery.SuggestedActions = workflowRunSuggestedActions(run, activeNodes, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canPause, canCancel)
+	recovery.SuggestedActions = workflowRunSuggestedActions(run, activeNodes, retryableNodes, redispatchActiveNodes, waitingHuman, canResume, canRetryFailedScript, canPause, canCancel)
 	return recovery
 }
 
@@ -177,6 +178,35 @@ func workflowRunCanResume(run protocol.WorkflowRun, activeNodes []protocol.Workf
 	}
 }
 
+func workflowRunCanRetryFailedScript(run protocol.WorkflowRun) bool {
+	if run.Status != protocol.WorkflowRunStatusFailed {
+		return false
+	}
+	for index := len(run.Events) - 1; index >= 0; index-- {
+		eventType := strings.TrimSpace(run.Events[index].EventType)
+		switch {
+		case eventType == "":
+			continue
+		case eventType == "script_failed":
+			return true
+		case eventType == "script_retry_started" || eventType == "run_resumed" || eventType == "run_created":
+			continue
+		case strings.Contains(eventType, "failed") || workflowRunTerminalEventType(eventType):
+			return false
+		}
+	}
+	return false
+}
+
+func workflowRunTerminalEventType(eventType string) bool {
+	switch eventType {
+	case "script_completed", "run_cancelled", "room_dispatch_failed":
+		return true
+	default:
+		return false
+	}
+}
+
 func workflowRunCanPause(status protocol.WorkflowRunStatus) bool {
 	return status == protocol.WorkflowRunStatusQueued || status == protocol.WorkflowRunStatusRunning
 }
@@ -186,6 +216,7 @@ func workflowRunRecoveryState(
 	activeNodes []protocol.WorkflowNodeRun,
 	retryableNodes []protocol.WorkflowNodeRun,
 	waitingHuman map[string]any,
+	canRetryFailedScript bool,
 ) string {
 	if len(retryableNodes) > 0 {
 		return "retryable_node"
@@ -195,6 +226,9 @@ func workflowRunRecoveryState(
 	}
 	if len(activeNodes) > 0 {
 		return "waiting_for_node"
+	}
+	if canRetryFailedScript {
+		return "failed_script"
 	}
 	switch run.Status {
 	case protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning:
@@ -217,6 +251,7 @@ func workflowRunRecoveryNextAction(
 	activeNodes []protocol.WorkflowNodeRun,
 	retryableNodes []protocol.WorkflowNodeRun,
 	waitingHuman map[string]any,
+	canRetryFailedScript bool,
 ) string {
 	if len(retryableNodes) > 0 {
 		return "retry_workflow_node"
@@ -230,6 +265,9 @@ func workflowRunRecoveryNextAction(
 	if workflowRunStatusResumable(run.Status, true) {
 		return "resume_workflow"
 	}
+	if canRetryFailedScript {
+		return "retry_failed_script"
+	}
 	return "none"
 }
 
@@ -240,6 +278,7 @@ func workflowRunSuggestedActions(
 	redispatchActiveNodes []protocol.WorkflowNodeRun,
 	waitingHuman map[string]any,
 	canResume bool,
+	canRetryFailedScript bool,
 	canPause bool,
 	canCancel bool,
 ) []protocol.WorkflowRunSuggestedAction {
@@ -287,6 +326,16 @@ func workflowRunSuggestedActions(
 			Kind:     "primary",
 			Reason:   "Resume the workflow because it has no active node task but is still queued or running.",
 			Args:     map[string]any{"run_id": run.RunID},
+		})
+	}
+	if canRetryFailedScript {
+		result = append(result, protocol.WorkflowRunSuggestedAction{
+			Action:   "retry_failed_script",
+			Tool:     "resume_workflow",
+			Priority: 10,
+			Kind:     "primary",
+			Reason:   "Retry the failed workflow JS script from the last persisted checkpoint state.",
+			Args:     map[string]any{"run_id": run.RunID, "retry_failed_script": true},
 		})
 	}
 	if len(activeNodes) > 0 {

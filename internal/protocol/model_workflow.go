@@ -629,11 +629,12 @@ type CreateWorkflowRunRequest struct {
 
 // ResumeWorkflowRunRequest 表示恢复 workflow run 的请求。
 type ResumeWorkflowRunRequest struct {
-	OwnerUserID      string `json:"-"`
-	Reason           string `json:"reason,omitempty"`
-	CheckpointKey    string `json:"checkpoint_key,omitempty"`
-	Response         any    `json:"response,omitempty"`
-	RedispatchActive bool   `json:"redispatch_active,omitempty"`
+	OwnerUserID       string `json:"-"`
+	Reason            string `json:"reason,omitempty"`
+	CheckpointKey     string `json:"checkpoint_key,omitempty"`
+	Response          any    `json:"response,omitempty"`
+	RedispatchActive  bool   `json:"redispatch_active,omitempty"`
+	RetryFailedScript bool   `json:"retry_failed_script,omitempty"`
 }
 
 // ResumeWorkflowRunsRequest 表示批量恢复 workflow run 的请求。

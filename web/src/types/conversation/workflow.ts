@@ -517,6 +517,7 @@ export interface ResumeWorkflowRunInput {
   checkpoint_key?: string;
   response?: unknown;
   redispatch_active?: boolean;
+  retry_failed_script?: boolean;
 }
 
 export interface ResumeWorkflowRunsInput {
