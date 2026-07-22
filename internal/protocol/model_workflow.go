@@ -591,14 +591,15 @@ type CreateWorkflowNodeRequest struct {
 
 // CreateWorkflowRunRequest 表示创建 workflow run 的请求。
 type CreateWorkflowRunRequest struct {
-	OwnerUserID    string         `json:"-"`
-	RoomID         string         `json:"room_id,omitempty"`
-	ConversationID string         `json:"conversation_id,omitempty"`
-	SessionKey     string         `json:"session_key,omitempty"`
-	GoalID         string         `json:"goal_id,omitempty"`
-	GoalTaskID     string         `json:"goal_task_id,omitempty"`
-	Input          map[string]any `json:"input,omitempty"`
-	Decision       map[string]any `json:"decision,omitempty"`
+	OwnerUserID     string         `json:"-"`
+	RoomID          string         `json:"room_id,omitempty"`
+	ConversationID  string         `json:"conversation_id,omitempty"`
+	SessionKey      string         `json:"session_key,omitempty"`
+	GoalID          string         `json:"goal_id,omitempty"`
+	GoalTaskID      string         `json:"goal_task_id,omitempty"`
+	ResumeFromRunID string         `json:"resume_from_run_id,omitempty"`
+	Input           map[string]any `json:"input,omitempty"`
+	Decision        map[string]any `json:"decision,omitempty"`
 }
 
 // ResumeWorkflowRunRequest 表示恢复 workflow run 的请求。

@@ -368,6 +368,9 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(request.ResumeFromRunID) != "" {
+		return s.resumeRunFromCreateRequest(ctx, *definition, request)
+	}
 	return s.createRunWithDefinition(ctx, *definition, request)
 }
 
@@ -425,6 +428,9 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(request.ResumeFromRunID) != "" {
+		return s.resumeRunFromCreateRequest(ctx, *definition, request)
+	}
 	request.Input = normalizeWorkflowCommandRunInput(request.Input)
 	if normalizeCommandName(definition.CommandName) != normalizeCommandName(commandName) {
 		if alias, ok := workflowDefinitionCommandAlias(*definition, commandName); ok {
@@ -437,6 +443,56 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 		}
 	}
 	return s.createRunWithDefinition(ctx, *definition, request)
+}
+
+func (s *Service) resumeRunFromCreateRequest(ctx context.Context, definition protocol.WorkflowDefinition, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	runID := strings.TrimSpace(request.ResumeFromRunID)
+	if runID == "" {
+		return nil, newInvalidInputError("resume_from_run_id 不能为空")
+	}
+	if s == nil || s.repo == nil {
+		return nil, ErrRunNotFound
+	}
+	run, err := s.repo.GetRun(ctx, strings.TrimSpace(request.OwnerUserID), runID)
+	if err != nil {
+		return nil, err
+	}
+	if run == nil {
+		return nil, ErrRunNotFound
+	}
+	if strings.TrimSpace(run.WorkflowID) != strings.TrimSpace(definition.WorkflowID) {
+		return nil, newInvalidInputError("resume_from_run_id 不属于当前 workflow")
+	}
+	if err := validateResumeRunCreateScope(*run, request); err != nil {
+		return nil, err
+	}
+	resumed, err := s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
+		IncludePaused: true,
+		Dispatch: workflowDispatchOptions{
+			RedispatchMissingTasks: true,
+		},
+		ResumeEvent: &workflowResumeEvent{
+			Reason: "resumeFromRunId launch request.",
+			Source: "resume_from_run_id",
+		},
+	})
+	if resumed != nil {
+		*resumed = workflowRunWithRecovery(*resumed)
+	}
+	return resumed, err
+}
+
+func validateResumeRunCreateScope(run protocol.WorkflowRun, request protocol.CreateWorkflowRunRequest) error {
+	if expected := strings.TrimSpace(request.RoomID); expected != "" && strings.TrimSpace(run.RoomID) != expected {
+		return newInvalidInputError("resume_from_run_id 不属于当前 Room")
+	}
+	if expected := strings.TrimSpace(request.ConversationID); expected != "" && strings.TrimSpace(run.ConversationID) != expected {
+		return newInvalidInputError("resume_from_run_id 不属于当前会话")
+	}
+	if expected := strings.TrimSpace(request.GoalID); expected != "" && strings.TrimSpace(run.GoalID) != "" && strings.TrimSpace(run.GoalID) != expected {
+		return newInvalidInputError("resume_from_run_id 不属于当前 Goal")
+	}
+	return nil
 }
 
 func normalizeWorkflowCommandRunInput(input map[string]any) map[string]any {

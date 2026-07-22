@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added idempotent child Workflow run recovery so explicit redispatch or startup recovery reuses the child run already created for a parent node attempt instead of starting a duplicate.
 - Surfaced child Workflow reuse evidence in node run outputs, model-visible run details, event timelines, and Room Workflow child-run summaries.
 - Added explicit stable JS Workflow call keys through `agent(..., { key })` and `Workflow({ key, name, args })` so long-running reusable scripts can resume without depending on prompt or metadata hashes.
+- Added Claude-compatible `resumeFromRunId` / `resume_from_run_id` support to start, slash, and child Workflow launches so they resume an existing scoped run instead of creating a duplicate.
 - Added retry policies for JS `Workflow({ retry })` child calls so failed child workflow nodes can automatically create a new child run attempt before the parent script resumes.
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.

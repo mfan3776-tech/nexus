@@ -1236,6 +1236,7 @@ func workflowNodeRunWorkflowCallInput(input map[string]any, call workflowScriptW
 	workflowSetNodeRunInputString(input, "phase", call.Phase)
 	workflowSetNodeRunInputString(input, "workflow_name", call.Name)
 	workflowSetNodeRunInputString(input, "workflow_id", call.WorkflowID)
+	workflowSetNodeRunInputString(input, "resume_from_run_id", call.ResumeFromRunID)
 	if call.Args != nil {
 		input["args"] = call.Args
 	}
@@ -1271,13 +1272,18 @@ func (s *Service) createWorkflowChildRun(
 	}
 
 	request := protocol.CreateWorkflowRunRequest{
-		OwnerUserID:    parentRun.OwnerUserID,
-		RoomID:         parentRun.RoomID,
-		ConversationID: parentRun.ConversationID,
-		SessionKey:     parentRun.SessionKey,
-		GoalID:         parentRun.GoalID,
-		GoalTaskID:     parentRun.GoalTaskID,
-		Input:          workflowChildRunInput(parentRun, parentNodeRun, call),
+		OwnerUserID:     parentRun.OwnerUserID,
+		RoomID:          parentRun.RoomID,
+		ConversationID:  parentRun.ConversationID,
+		SessionKey:      parentRun.SessionKey,
+		GoalID:          parentRun.GoalID,
+		GoalTaskID:      parentRun.GoalTaskID,
+		ResumeFromRunID: call.ResumeFromRunID,
+		Input:           workflowChildRunInput(parentRun, parentNodeRun, call),
+	}
+	if request.ResumeFromRunID != "" && strings.TrimSpace(call.WorkflowID) == "" && normalizeCommandName(call.Name) == "" {
+		run, err := s.resumeWorkflowChildRunFromID(ctx, request.ResumeFromRunID, request)
+		return run, false, err
 	}
 	if workflowID := strings.TrimSpace(call.WorkflowID); workflowID != "" {
 		run, err := s.CreateRun(ctx, workflowID, request)
@@ -1288,6 +1294,36 @@ func (s *Service) createWorkflowChildRun(
 		return run, false, err
 	}
 	return nil, false, newInvalidInputError("workflow child call 缺少 workflow_id 或 name")
+}
+
+func (s *Service) resumeWorkflowChildRunFromID(ctx context.Context, runID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrRunNotFound
+	}
+	run, err := s.repo.GetRun(ctx, strings.TrimSpace(request.OwnerUserID), strings.TrimSpace(runID))
+	if err != nil {
+		return nil, err
+	}
+	if run == nil {
+		return nil, ErrRunNotFound
+	}
+	if err := validateResumeRunCreateScope(*run, request); err != nil {
+		return nil, err
+	}
+	resumed, err := s.resumeWorkflowRun(ctx, request.OwnerUserID, runID, workflowResumeOptions{
+		IncludePaused: true,
+		Dispatch: workflowDispatchOptions{
+			RedispatchMissingTasks: true,
+		},
+		ResumeEvent: &workflowResumeEvent{
+			Reason: "resumeFromRunId child workflow request.",
+			Source: "resume_from_run_id",
+		},
+	})
+	if resumed != nil {
+		*resumed = workflowRunWithRecovery(*resumed)
+	}
+	return resumed, err
 }
 
 func (s *Service) findExistingWorkflowChildRun(
@@ -1327,6 +1363,9 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 	if call.Name != "" {
 		input["command_name"] = normalizeCommandName(call.Name)
 	}
+	if call.ResumeFromRunID != "" {
+		input["resume_from_run_id"] = call.ResumeFromRunID
+	}
 	if metadata := workflowWorkflowCallStructuredMetadata(call); len(metadata) > 0 {
 		input["metadata"] = metadata
 	}
@@ -1359,6 +1398,9 @@ func workflowChildRunNodeOutput(call workflowScriptWorkflowCall, childRun protoc
 	}
 	if call.Name != "" {
 		output["workflow_name"] = normalizeCommandName(call.Name)
+	}
+	if call.ResumeFromRunID != "" {
+		output["resume_from_run_id"] = call.ResumeFromRunID
 	}
 	if childRun.Summary != "" {
 		output["summary"] = childRun.Summary

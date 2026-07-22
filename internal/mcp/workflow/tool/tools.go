@@ -178,12 +178,24 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			}
 			workflowID := workflowIDArg(args)
 			commandName := workflowNameArg(args)
-			if workflowID == "" && commandName == "" {
-				return errorResult(errors.New("missing workflow name or workflow_id")), nil
+			resumeFromRunID := workflowResumeFromRunIDArg(args)
+			if workflowID == "" && commandName == "" && resumeFromRunID == "" {
+				return errorResult(errors.New("missing workflow name, workflow_id, or resume_from_run_id")), nil
+			}
+			if resumeFromRunID != "" && workflowID == "" && commandName == "" {
+				run, err := workflowResumeFromRunID(ctx, svc, sctx, resumeFromRunID, args)
+				if err != nil {
+					return errorResult(err), nil
+				}
+				return jsonResult(map[string]any{
+					"domain": "workflow",
+					"action": "start_workflow_resumed",
+					"run":    workflowRunDetailWithRelatedChildRuns(ctx, svc, sctx, run),
+				}), nil
 			}
 			goalID, goalScope := workflowStartPreflightScope(sctx)
 			allowDuplicate := boolArg(args, "allow_duplicate", false)
-			if !allowDuplicate {
+			if !allowDuplicate && resumeFromRunID == "" {
 				preflight, err := workflowStartPreflight(ctx, svc, sctx, ownerUserID, roomID, conversationID, goalID, goalScope, workflowID, commandName)
 				if err != nil {
 					return errorResult(err), nil
@@ -203,10 +215,12 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			var run *protocol.WorkflowRun
 			if workflowID != "" {
 				request.Input = workflowRunInputForWorkflowID(workflowID, commandName, args, sctx)
+				request.ResumeFromRunID = resumeFromRunID
 				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRun(scopedToolContext(ctx, sctx), workflowID, request)
 			} else {
 				request.Input = workflowRunInput(commandName, args, sctx)
+				request.ResumeFromRunID = resumeFromRunID
 				request.Decision = workflowStartWorkflowDecision("", commandName, sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, request)
 			}
@@ -220,6 +234,27 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			}), nil
 		},
 	}
+}
+
+func workflowResumeFromRunID(
+	ctx context.Context,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	runID string,
+	args map[string]any,
+) (*protocol.WorkflowRun, error) {
+	ownerUserID, _, _, err := requireWorkflowScope(sctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := scopedWorkflowRun(ctx, svc, sctx, runID, args); err != nil {
+		return nil, err
+	}
+	return svc.ResumeRun(scopedToolContext(ctx, sctx), runID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:      ownerUserID,
+		Reason:           workflowResumeFromRunIDReason(args),
+		RedispatchActive: boolArg(args, "redispatch_active", false),
+	})
 }
 
 func listWorkflowRuns(svc contract.Service, sctx contract.ServerContext) sdktool.Tool {
@@ -475,11 +510,25 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	if correlationID := strings.TrimSpace(stringValue(args["correlation_id"])); correlationID != "" {
 		input["correlation_id"] = correlationID
 	}
+	if resumeFromRunID := workflowResumeFromRunIDArg(args); resumeFromRunID != "" {
+		input["resume_from_run_id"] = resumeFromRunID
+	}
 	input["raw"] = workflowRawCall(commandName, input["args"])
 	if len(sctx.GoalBudget) > 0 {
 		input["goal_budget"] = sctx.GoalBudget
 	}
 	return input
+}
+
+func workflowResumeFromRunIDArg(args map[string]any) string {
+	return strings.TrimSpace(firstStringArg(args, "resume_from_run_id", "resumeFromRunId", "resume_run_id", "run_id"))
+}
+
+func workflowResumeFromRunIDReason(args map[string]any) string {
+	if reason := strings.TrimSpace(stringValue(args["reason"])); reason != "" {
+		return reason
+	}
+	return "resumeFromRunId start_workflow request."
 }
 
 func workflowStartPreflight(
@@ -2094,6 +2143,14 @@ func startWorkflowSchema() map[string]any {
 		"allow_duplicate": map[string]any{
 			"type":        "boolean",
 			"description": "Defaults to false. Set true only after inspecting matching active or recoverable runs returned by start_workflow_preflight_required and deciding a separate duplicate run is intentional.",
+		},
+		"resume_from_run_id": map[string]any{
+			"type":        "string",
+			"description": "Claude-compatible resumeFromRunId. When set, start_workflow resumes that existing run instead of creating a new run; if name or workflow_id is also set, the run must belong to that workflow.",
+		},
+		"resumeFromRunId": map[string]any{
+			"type":        "string",
+			"description": "Camel-case alias for resume_from_run_id used by Claude workflow command docs.",
 		},
 	})
 }

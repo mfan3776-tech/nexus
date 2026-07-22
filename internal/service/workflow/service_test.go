@@ -2379,6 +2379,132 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	}
 }
 
+func TestCreateRunWithResumeFromRunIDContinuesExistingRun(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-resume-from-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = twoStepResumeScript("resume-from:first", "resume-from:second")
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "resume-from-flow",
+		Title:       "Resume from flow",
+		Script:      "return await agent('placeholder')",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstNodeRun, ok := workflowNodeRunByCallKey(run.NodeRuns, "resume-from:first")
+	if len(room.requests) != 1 || !ok {
+		t.Fatalf("initial run = %+v requests=%d", run, len(room.requests))
+	}
+	finishedAt := service.nowFn().Add(time.Minute)
+	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+		RunID:      run.RunID,
+		TaskID:     "task-resume-from-first",
+		SessionKey: run.SessionKey,
+		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		Output: map[string]any{
+			"workflow_call_key": "resume-from:first",
+			"patch":             map[string]any{"summary": "resume facts"},
+		},
+		StartedAt:          &finishedAt,
+		FinishedAt:         &finishedAt,
+		PreferredNodeRunID: firstNodeRun.NodeRunID,
+		Event: protocol.WorkflowEvent{
+			EventID:   service.idFactory("wfe"),
+			RunID:     run.RunID,
+			NodeID:    firstNodeRun.NodeID,
+			EventType: "node_task_succeeded",
+			Message:   "Workflow node task succeeded before resumeFromRunId.",
+			CreatedAt: finishedAt,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:     "owner-1",
+		RoomID:          "room-1",
+		ConversationID:  "conversation-1",
+		ResumeFromRunID: run.RunID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondNodeRun, ok := workflowNodeRunByCallKey(resumed.NodeRuns, "resume-from:second")
+	if resumed == nil || resumed.RunID != run.RunID || !ok || secondNodeRun.Status != protocol.WorkflowNodeRunStatusRunning {
+		t.Fatalf("resumeFromRunId run = %+v", resumed)
+	}
+	if len(room.requests) != 2 ||
+		room.requests[1].InputOptions.Metadata["workflow_call_key"] != "resume-from:second" ||
+		!strings.Contains(room.requests[1].Content, "write resume facts") {
+		t.Fatalf("resumeFromRunId request = %+v\n%s", room.requests[1].InputOptions.Metadata, room.requests[1].Content)
+	}
+	resumeEvent, ok := workflowRunEventByType(resumed.Events, "run_resumed")
+	if !ok || resumeEvent.Payload["source"] != "resume_from_run_id" {
+		t.Fatalf("resumeFromRunId event = %+v", resumeEvent)
+	}
+	runs, err := service.ListRuns(ctx, "owner-1", workflowstore.RunFilter{
+		WorkflowID:     definition.WorkflowID,
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Limit:          10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 1 || runs.Items[0].RunID != run.RunID {
+		t.Fatalf("resumeFromRunId should not create a duplicate run: %+v", runs.Items)
+	}
+
+	other, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "other-resume-from-flow",
+		Title:       "Other resume from flow",
+		Script:      "return { status: 'succeeded' }",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateRun(ctx, other.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:     "owner-1",
+		RoomID:          "room-1",
+		ConversationID:  "conversation-1",
+		ResumeFromRunID: run.RunID,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("cross-workflow resumeFromRunId error = %v", err)
+	}
+}
+
 func TestResumeRunResolvesHumanCheckpointResponse(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -4078,6 +4204,16 @@ func workflowRunListHasIDs(runs []protocol.WorkflowRun, runIDs ...string) bool {
 	return true
 }
 
+func workflowNodeRunByCallKey(nodeRuns []protocol.WorkflowNodeRun, callKey string) (protocol.WorkflowNodeRun, bool) {
+	for _, nodeRun := range nodeRuns {
+		if workflowString(nodeRun.Input["workflow_call_key"]) == callKey ||
+			workflowString(nodeRun.Input["call_key"]) == callKey {
+			return nodeRun, true
+		}
+	}
+	return protocol.WorkflowNodeRun{}, false
+}
+
 func workflowRunEventByType(events []protocol.WorkflowEvent, eventType string) (protocol.WorkflowEvent, bool) {
 	for _, event := range events {
 		if event.EventType == eventType {
@@ -5229,6 +5365,42 @@ return await Workflow({
 	}
 	if len(result.Checkpoints) != 1 || result.Checkpoints[0].Name != "Research" {
 		t.Fatalf("workflow call checkpoints = %+v", result.Checkpoints)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeCapturesWorkflowResumeFromRunID(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-parent-resume-child",
+		Name:       "parent-resume-child-flow",
+		Title:      "Parent resume child flow",
+		Script: `return await Workflow({
+  resumeFromRunId: "run-child-existing",
+  key: "resume-child",
+  label: "resume-child",
+  checkpoint: "child:resume",
+  phase: "Recovery",
+});`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-parent-resume-child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.WorkflowCalls) != 1 {
+		t.Fatalf("resumeFromRunId workflow call result = %+v", result)
+	}
+	call := result.WorkflowCalls[0]
+	if call.Key != "workflow:resume-child" ||
+		call.Name != "" ||
+		call.WorkflowID != "" ||
+		call.ResumeFromRunID != "run-child-existing" ||
+		call.Label != "resume-child" ||
+		call.Checkpoint != "child:resume" ||
+		call.Phase != "Recovery" {
+		t.Fatalf("resumeFromRunId workflow call = %+v", call)
 	}
 }
 

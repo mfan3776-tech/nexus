@@ -1849,6 +1849,44 @@ func TestStartWorkflowRecordsUnboundLaunchDecisionWithoutGoal(t *testing.T) {
 	}
 }
 
+func TestStartWorkflowResumeFromRunIDUsesExistingRun(t *testing.T) {
+	svc := &stubWorkflowMCPService{
+		run: &protocol.WorkflowRun{
+			RunID:          "run-existing",
+			WorkflowID:     "wf-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusPaused,
+		},
+	}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"resumeFromRunId": "run-existing",
+	})
+	if isError {
+		t.Fatalf("resumeFromRunId start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.createCommandName != "" || svc.createWorkflowID != "" {
+		t.Fatalf("resumeFromRunId should not create a run: command=%q workflow=%q", svc.createCommandName, svc.createWorkflowID)
+	}
+	if svc.resumeRunID != "run-existing" ||
+		svc.resumeRequest.OwnerUserID != "user-1" ||
+		svc.resumeRequest.Reason != "resumeFromRunId start_workflow request." {
+		t.Fatalf("resumeFromRunId request = run %s %+v", svc.resumeRunID, svc.resumeRequest)
+	}
+	if svc.getRunID != "run-existing" ||
+		svc.getOwnerUserID != "user-1" {
+		t.Fatalf("resumeFromRunId scope check = owner %s run %s", svc.getOwnerUserID, svc.getRunID)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	if payload["action"] != "start_workflow_resumed" {
+		t.Fatalf("resumeFromRunId payload = %+v", payload)
+	}
+}
+
 func TestStartWorkflowRequiresPreflightResolutionForMatchingRuns(t *testing.T) {
 	svc := &stubWorkflowMCPService{runs: protocol.WorkflowRunList{Items: []protocol.WorkflowRun{
 		{
@@ -1933,6 +1971,23 @@ func TestStartWorkflowRequiresPreflightResolutionForMatchingRuns(t *testing.T) {
 	if decisionPreflight["checked"] != false ||
 		decisionPreflight["allow_duplicate"] != true {
 		t.Fatalf("allow_duplicate decision preflight 不正确: %+v", decisionPreflight)
+	}
+
+	resumeSvc := &stubWorkflowMCPService{runs: svc.runs}
+	result, isError = callWorkflowTool(t, resumeSvc, workflowScope(), "start_workflow", map[string]any{
+		"name":            "launch-flow",
+		"prompt":          "research workflow recovery",
+		"resumeFromRunId": "run-existing",
+	})
+	if isError {
+		t.Fatalf("resumeFromRunId start_workflow with name 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if resumeSvc.listRunLimit != 0 {
+		t.Fatalf("resumeFromRunId should bypass duplicate preflight, limit=%d", resumeSvc.listRunLimit)
+	}
+	if resumeSvc.createCommandName != "launch-flow" ||
+		resumeSvc.createRequest.ResumeFromRunID != "run-existing" {
+		t.Fatalf("resumeFromRunId should pass through command create request: command=%q request=%+v", resumeSvc.createCommandName, resumeSvc.createRequest)
 	}
 }
 

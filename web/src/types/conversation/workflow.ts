@@ -484,6 +484,7 @@ export interface CreateWorkflowRunInput {
   session_key?: string | null;
   goal_id?: string | null;
   goal_task_id?: string | null;
+  resume_from_run_id?: string | null;
   input?: Record<string, unknown>;
   decision?: Record<string, unknown>;
 }
