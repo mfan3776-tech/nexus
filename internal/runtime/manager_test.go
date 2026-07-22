@@ -246,12 +246,14 @@ func TestManagerGetOrCreateReconfiguresExistingClient(t *testing.T) {
 
 	first, err := manager.GetOrCreate(context.Background(), "agent:nexus:ws:dm:test", agentclient.Options{
 		CWD: "/tmp/a",
+		Env: map[string]string{"NEXUS_OPENAI_PROTOCOL": "chat_completions"},
 	})
 	if err != nil {
 		t.Fatalf("首次创建 client 失败: %v", err)
 	}
 	second, err := manager.GetOrCreate(context.Background(), "agent:nexus:ws:dm:test", agentclient.Options{
 		CWD: "/tmp/b",
+		Env: map[string]string{"NEXUS_OPENAI_PROTOCOL": "responses"},
 		Runtime: agentclient.RuntimeOptions{
 			PermissionMode: sdkpermission.ModeAcceptEdits,
 		},
@@ -271,6 +273,9 @@ func TestManagerGetOrCreateReconfiguresExistingClient(t *testing.T) {
 	}
 	if client.lastOptions.Runtime.PermissionMode != sdkpermission.ModeAcceptEdits {
 		t.Fatalf("Reconfigure 未收到权限模式: %+v", client.lastOptions)
+	}
+	if client.lastOptions.Env["NEXUS_OPENAI_PROTOCOL"] != "responses" {
+		t.Fatalf("Reconfigure 未收到 Responses 协议更新: %+v", client.lastOptions.Env)
 	}
 }
 
@@ -298,6 +303,27 @@ func TestManagerGetOrCreateWithFactoryUsesRoomSlotFactory(t *testing.T) {
 	manager.MarkSubagentHistory(sessionKey)
 	if !manager.HasSubagentHistory(sessionKey) {
 		t.Fatal("Room slot 的 subagent history 标记未保留")
+	}
+}
+
+func TestManagerHasSessionTracksLiveClient(t *testing.T) {
+	client := &fakeRuntimeClient{}
+	manager := NewManagerWithFactory(&fakeRuntimeFactory{client: client})
+	sessionKey := "agent:host:ws:room:conversation-1"
+	if manager.HasSession(sessionKey) {
+		t.Fatal("尚未创建 client 时不应视为热会话")
+	}
+	if _, err := manager.GetOrCreate(context.Background(), sessionKey, agentclient.Options{}); err != nil {
+		t.Fatalf("GetOrCreate() error = %v", err)
+	}
+	if !manager.HasSession(sessionKey) {
+		t.Fatal("创建 client 后应视为热会话")
+	}
+	if err := manager.CloseSession(context.Background(), sessionKey); err != nil {
+		t.Fatalf("CloseSession() error = %v", err)
+	}
+	if manager.HasSession(sessionKey) {
+		t.Fatal("CloseSession 后不应继续视为热会话")
 	}
 }
 

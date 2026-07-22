@@ -128,6 +128,8 @@
 
 `GET /settings/providers/options` 返回按用途过滤的模型列表，包括 `chat_items`、`background_items`、`image_generation_items` 和 `vision_items`。`vision_items` 只包含模型卡明确声明支持图片输入的已启用模型；能力未知的模型不会自动进入该列表。
 
+Provider 预设通过 `endpoint_mode` 声明端点来源：`fixed` 使用内置目录，`resource` 由用户填写资源级 Base URL，`custom` 使用完整自定义端点。内置 Azure OpenAI 预设属于 `resource`：接受资源根地址、`/openai/` 或 `/openai/v1` 并统一保存为 v1 Base URL；Azure 请求中的 `model` 必须使用实际 deployment name，因此该预设关闭远端模型同步，使用“添加模型”录入 deployment name。历史上以 `provider=azure` 保存、且地址可安全归一化的 Custom Provider 会在读取时投影为内置 Azure preset，下一次保存后正式持久化；其他自定义 Azure operation URL 保持原配置。
+
 ---
 
 ## 4. Agent 管理
@@ -135,7 +137,6 @@
 | 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
 |------|------|------|---------------|---------|
 | GET | `/agents` | Agent 列表 | — | `getAgents` |
-| GET | `/agents/runtime/statuses` | Agent 运行时状态批量查询 | — | — |
 | POST | `/agents` | 创建 Agent | `{ name, options, avatar, description, vibe_tags }` | `createAgentApi` |
 | GET | `/agents/validate/name` | 校验名称（query: `name`, `exclude_agent_id`） | — | `validateAgentNameApi` |
 | GET | `/agents/{agent_id}` | Agent 详情 | — | — |
@@ -551,8 +552,8 @@ Room runtime 内建 `nexus_workflow` MCP server 暴露给模型的工具包括�
 | `unbind_session` | 解绑会话 | `session_key` |
 | `subscribe_room` | 订阅房间事件 | `room_id` |
 | `unsubscribe_room` | 取消订阅房间 | `room_id` |
-| `subscribe_workspace` | 订阅工作区事件 | `agent_id?` |
-| `unsubscribe_workspace` | 取消订阅工作区 | — |
+| `subscribe_workspace` | 订阅工作区事件 | `agent_id` |
+| `unsubscribe_workspace` | 取消订阅工作区 | `agent_id` |
 | `subscribe_app_events` | 订阅应用事件 | — |
 | `unsubscribe_app_events` | 取消订阅应用事件 | — |
 | `chat` | 发送对话消息 | `session_key`, `agent_id?`, `room_id?`, `conversation_id?`, `content`, `attachments?`, `client_request_id`, `client_message_id`, `delivery_policy` |
