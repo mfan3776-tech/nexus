@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Goal workflow rail recovery controls that call the shared Workflow resume, retry, and explicit active-node redispatch APIs directly from Goal context.
 - Added Workflow recovery target node IDs to `workflow_changed` websocket and Goal events so UI and Goal continuations can call retry or redispatch actions from the shared recovery projection.
 - Added Workflow recovery suggested actions to realtime `workflow_changed` and Goal events so long-running Goal loops receive the same retry, wait, redispatch, pause, and cancel recommendations exposed in run details.
+- Added failed-script Workflow retry guidance to Goal continuations so hidden Goal loops receive ready-to-call `resume_workflow` args with `retry_failed_script=true`.
 - Added Goal Workflow rail support for recovery suggested actions so retry/resume/redispatch controls prefer the shared Workflow recovery args, route context, and node targets instead of re-deriving them from summary counters.
 - Added Goal Workflow rail pause and cancel controls from Workflow recovery suggestions so long-running Goal-bound workflows can be stopped from the Goal context without opening the full Room workflow surface.
 - Added Room Workflow surface recovery controls that also prefer shared Workflow recovery suggestions, preserving suggested retry inputs, human checkpoint keys, redispatch flags, and pause/cancel reasons.

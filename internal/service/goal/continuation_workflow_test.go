@@ -146,6 +146,39 @@ func TestWorkflowContinuationSummaryIncludesReadyToCallToolHints(t *testing.T) {
 				"\"run_id\":\"run-human\"",
 			},
 		},
+		{
+			name: "failed script retry",
+			payload: map[string]any{
+				"workflow_id":          "wf-1",
+				"run_id":               "run-script",
+				"status":               string(protocol.WorkflowRunStatusFailed),
+				"recovery_state":       "failed_script",
+				"recovery_next_action": "retry_failed_script",
+				"recovery_can_retry":   true,
+				"recovery_suggested_actions": []map[string]any{
+					{
+						"action":   "retry_failed_script",
+						"tool":     "resume_workflow",
+						"priority": 10,
+						"kind":     "primary",
+						"args": map[string]any{
+							"run_id":              "run-script",
+							"retry_failed_script": true,
+						},
+					},
+				},
+			},
+			want: []string{
+				"recovery failed_script",
+				"next retry_failed_script",
+				"suggested_actions retry_failed_script tool resume_workflow priority 10 kind primary args {\"retry_failed_script\":true,\"run_id\":\"run-script\"}",
+				"inspect_tool mcp__nexus_workflow__get_workflow_run args {\"run_id\":\"run-script\"}",
+				"next_tool mcp__nexus_workflow__resume_workflow args",
+				"\"reason\":\"Goal workflow recovery: retry failed workflow script\"",
+				"\"retry_failed_script\":true",
+				"\"run_id\":\"run-script\"",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -165,5 +198,19 @@ func TestWorkflowContinuationSummaryIncludesReadyToCallToolHints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkflowRecoveryToolGuidanceMentionsFailedScriptRetry(t *testing.T) {
+	guidance := workflowRecoveryToolGuidanceLine()
+	for _, want := range []string{
+		"failed-script retry",
+		"retry_failed_script=true",
+		"recovery.suggested_actions",
+		"retry_failed_script",
+	} {
+		if !strings.Contains(guidance, want) {
+			t.Fatalf("guidance missing %q: %s", want, guidance)
+		}
 	}
 }

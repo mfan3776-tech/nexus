@@ -63,7 +63,8 @@ func workflowRecoverySteeringPrompt(event protocol.GoalEvent) string {
 }
 
 func workflowRecoverySteeringActionable(payload map[string]any) bool {
-	if workflowContinuationRetryable(payload) ||
+	if workflowContinuationFailedScriptRetry(payload) ||
+		workflowContinuationRetryable(payload) ||
 		workflowContinuationResumable(payload) ||
 		workflowContinuationBool(payload, "recovery_can_redispatch_active") {
 		return true
@@ -72,7 +73,7 @@ func workflowRecoverySteeringActionable(payload map[string]any) bool {
 }
 
 func workflowRecoveryToolGuidanceLine() string {
-	return "Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, or explicit active-node redispatch. For human checkpoints, include a `response` matching `response_fields`/`response_schema`; wait or ask if the answer is not available."
+	return "Use `mcp__nexus_workflow__get_workflow_run` before recovery when details matter. Use `mcp__nexus_workflow__retry_workflow_node` for retryable nodes and `mcp__nexus_workflow__resume_workflow` for resumable runs, human checkpoints, explicit active-node redispatch, or failed-script retry. For failed scripts, pass `retry_failed_script=true` only when `recovery.suggested_actions` says `retry_failed_script`. For human checkpoints, include a `response` matching `response_fields`/`response_schema`; wait or ask if the answer is not available."
 }
 
 func workflowContinuationSummaries(events []protocol.GoalEvent, limit int) []string {
@@ -429,6 +430,16 @@ func workflowContinuationToolHints(payload map[string]any) string {
 
 func workflowContinuationNextToolHint(payload map[string]any, runID string) string {
 	switch {
+	case workflowContinuationFailedScriptRetry(payload):
+		return workflowContinuationToolHint(
+			"next_tool",
+			"mcp__nexus_workflow__resume_workflow",
+			map[string]any{
+				"run_id":              runID,
+				"retry_failed_script": true,
+				"reason":              "Goal workflow recovery: retry failed workflow script",
+			},
+		)
 	case workflowContinuationRetryable(payload):
 		nodeRunID := workflowContinuationFirstString(payload, "retryable_node_run_ids")
 		if nodeRunID == "" {
@@ -475,6 +486,25 @@ func workflowContinuationRetryable(payload map[string]any) bool {
 		workflowContinuationString(payload, "recovery_state") == "retryable_node" ||
 		workflowContinuationString(payload, "recovery_next_action") == "retry_workflow_node" ||
 		workflowContinuationNumberPositive(payload, "retryable_node_count")
+}
+
+func workflowContinuationFailedScriptRetry(payload map[string]any) bool {
+	return workflowContinuationString(payload, "recovery_state") == "failed_script" ||
+		workflowContinuationString(payload, "recovery_next_action") == "retry_failed_script" ||
+		workflowContinuationSuggestedActionExists(payload, "retry_failed_script")
+}
+
+func workflowContinuationSuggestedActionExists(payload map[string]any, actionName string) bool {
+	actionName = strings.TrimSpace(actionName)
+	if actionName == "" {
+		return false
+	}
+	for _, action := range workflowContinuationMaps(payload, "recovery_suggested_actions") {
+		if workflowContinuationFirstNonEmpty(action, "action", "tool") == actionName {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowContinuationResumable(payload map[string]any) bool {

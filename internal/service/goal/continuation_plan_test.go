@@ -204,6 +204,76 @@ func TestServicePlanContinuationIncludesWorkflowRecoveryContext(t *testing.T) {
 	}
 }
 
+func TestServicePlanContinuationIncludesFailedScriptRetryWorkflowContext(t *testing.T) {
+	repo := newMemoryRepository()
+	service := NewService(config.Config{
+		GoalEnabled:                true,
+		GoalAutoContinueEnabled:    true,
+		GoalMaxContinuationsPerRun: 3,
+	}, repo)
+	service.nowFn = fixedClock()
+	service.idFactory = sequentialID()
+	ctx := context.Background()
+
+	created, err := service.Create(ctx, protocol.CreateGoalRequest{
+		SessionKey: "room:group:workflow-script-goal",
+		Objective:  "Retry failed workflow script before closing the Goal",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordWorkflowEvent(ctx, protocol.WorkflowChangeEvent{
+		Action:             "script_failed",
+		WorkflowID:         "wf-script",
+		RunID:              "run-script",
+		CommandName:        "deep-research",
+		RoomID:             "room-1",
+		ConversationID:     "conversation-1",
+		GoalID:             created.ID,
+		Status:             protocol.WorkflowRunStatusFailed,
+		RecoveryState:      "failed_script",
+		RecoveryNextAction: "retry_failed_script",
+		RecoveryCanRetry:   true,
+		RecoveryCanCancel:  true,
+		RecoverySuggestedActions: []protocol.WorkflowRunSuggestedAction{
+			{
+				Action:   "retry_failed_script",
+				Tool:     "resume_workflow",
+				Priority: 10,
+				Kind:     "primary",
+				Args: map[string]any{
+					"run_id":              "run-script",
+					"retry_failed_script": true,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := service.PlanContinuationForSession(ctx, created.SessionKey, "room-round-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Workflow recovery context:",
+		"Workflow /deep-research run-script (wf-script)",
+		"status failed",
+		"recovery failed_script",
+		"next retry_failed_script",
+		"suggested_actions retry_failed_script tool resume_workflow priority 10 kind primary args {\"retry_failed_script\":true,\"run_id\":\"run-script\"}",
+		"next_tool mcp__nexus_workflow__resume_workflow args",
+		"\"reason\":\"Goal workflow recovery: retry failed workflow script\"",
+		"\"retry_failed_script\":true",
+		"\"run_id\":\"run-script\"",
+		"failed-script retry",
+	} {
+		if plan == nil || !strings.Contains(plan.Prompt, want) {
+			t.Fatalf("workflow failed script continuation prompt missing %q: %s", want, plan.Prompt)
+		}
+	}
+}
+
 func TestServicePlanContinuationRetriesVersionStale(t *testing.T) {
 	repo := &staleOnceVersionRepository{
 		memoryRepository: newMemoryRepository(),
