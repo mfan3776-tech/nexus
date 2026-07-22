@@ -14,6 +14,7 @@ export interface WorkflowLaunchDecisionLabels {
   score: string;
   trigger: string;
   workflow: string;
+  workflowRuns?: string;
 }
 
 export interface WorkflowLaunchDecisionRow {
@@ -24,6 +25,11 @@ export interface WorkflowLaunchDecisionRow {
 }
 
 interface WorkflowLaunchDecisionSnapshot {
+  run_preflight?: {
+    count?: unknown;
+    goal_scope?: unknown;
+    run_ids?: unknown;
+  };
   current_goal_run_preflight?: {
     count?: unknown;
     goal_scope?: unknown;
@@ -31,6 +37,8 @@ interface WorkflowLaunchDecisionSnapshot {
   };
   selected?: {
     current_goal_run_ids?: unknown;
+    existing_run_goal_scope?: unknown;
+    existing_run_ids?: unknown;
     match?: {
       confidence?: unknown;
       score?: unknown;
@@ -78,13 +86,15 @@ export function workflowRunLaunchDecisionRows(
       value: [confidence, score !== null ? `${labels.score} ${score}` : ""].filter(Boolean).join(", "),
     });
   }
-  const preflight = snapshot.current_goal_run_preflight;
+  const preflight = snapshot.run_preflight ?? snapshot.current_goal_run_preflight;
   const runIds = workflowDecisionStringList(preflight?.run_ids);
   const checkedCount = workflowDecisionNumber(preflight?.count);
   if (preflight && (checkedCount !== null || runIds.length > 0)) {
+    const goalScope = workflowDecisionString(preflight.goal_scope);
+    const isCurrentGoal = goalScope === "current_goal";
     rows.push({
-      key: "current_goal_runs",
-      label: labels.currentGoalRuns,
+      key: isCurrentGoal ? "current_goal_runs" : "workflow_runs",
+      label: isCurrentGoal ? labels.currentGoalRuns : labels.workflowRuns ?? labels.currentGoalRuns,
       title: runIds.join(", "),
       value: `${checkedCount ?? runIds.length} ${labels.checked}${runIds.length > 0 ? `, ${runIds.map(workflowDecisionShortIdentifier).join(", ")}` : ""}`,
     });

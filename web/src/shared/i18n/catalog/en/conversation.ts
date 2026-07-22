@@ -196,6 +196,7 @@ export const enConversationMessages = {
   "room.workflow_launch_decision_score": "score",
   "room.workflow_launch_decision_trigger": "Trigger",
   "room.workflow_launch_decision_workflow": "Workflow",
+  "room.workflow_launch_decision_workflow_runs": "Workflow runs",
   "room.workflow_state": "State",
   "room.workflow_artifacts": "Artifacts",
   "room.workflow_event_timeline": "Event timeline",

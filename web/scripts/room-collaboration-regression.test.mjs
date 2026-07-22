@@ -214,6 +214,9 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
     },
     task: "/release-orchestrator ship 1.2",
   };
+  recommendation.run_preflight = recommendation.current_goal_run_preflight;
+  recommendation.items[0].existing_run_goal_scope = "current_goal";
+  recommendation.items[0].existing_runs = recommendation.items[0].current_goal_runs;
 
   const selected = workflowRecommendationForSlashCommand(recommendation, "release-orchestrator");
   assert.equal(selected.workflow_id, "wf-release");
@@ -227,8 +230,15 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
     goal_scope: "current_goal",
     run_ids: ["run-active", "run-done"],
   });
+  assert.deepEqual(snapshot.run_preflight, {
+    count: 2,
+    goal_scope: "current_goal",
+    run_ids: ["run-active", "run-done"],
+  });
   assert.equal(snapshot.selected.name, "release-orchestrator");
   assert.deepEqual(snapshot.selected.current_goal_run_ids, ["run-active", "run-done"]);
+  assert.deepEqual(snapshot.selected.existing_run_ids, ["run-active", "run-done"]);
+  assert.equal(snapshot.selected.existing_run_goal_scope, "current_goal");
   assert.equal(snapshot.selected.suggested_next_tools[1].name, "get_workflow_run");
   assert.equal(snapshot.trigger, "slash_command_preflight");
 
@@ -247,6 +257,7 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
     score: "score",
     trigger: "Trigger",
     workflow: "Workflow",
+    workflowRuns: "Workflow runs",
   });
   assert.deepEqual(rows.map((row) => row.key), [
     "trigger",
@@ -258,6 +269,117 @@ test("Workflow slash-command preflight blocks duplicate Goal runs and records de
   assert.equal(rows.find((row) => row.key === "workflow")?.value, "release-orchestrator");
   assert.match(rows.find((row) => row.key === "current_goal_runs")?.value ?? "", /2 checked/);
   assert.match(rows.find((row) => row.key === "next_tools")?.value ?? "", /get_workflow_run/);
+});
+
+test("Workflow slash-command preflight records unbound Room runs without Goal-specific fields", async () => {
+  const {
+    workflowRecommendationAttentionRun,
+    workflowRecommendationForSlashCommand,
+    workflowSlashCommandDecisionSnapshot,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/group/chat/panel/controller/room-workflow-composer-model.ts",
+  );
+  const run = {
+    created_at: "2026-07-21T00:00:00Z",
+    recovery: {
+      can_cancel: true,
+      can_pause: true,
+      can_redispatch_active: false,
+      can_resume: false,
+      can_retry: true,
+      next_action: "retry_workflow_node",
+      state: "retryable_node",
+    },
+    run_id: "run-unbound",
+    status: "failed",
+    updated_at: "2026-07-21T00:00:00Z",
+    workflow_id: "wf-release",
+  };
+  const recommendation = {
+    action: "recommend_workflows",
+    decision_guidance: {
+      avoid_workflow_when: [],
+      selection_flow: [],
+      use_workflow_when: [],
+    },
+    domain: "workflow",
+    inferred_capabilities: ["workflow", "retry"],
+    items: [
+      {
+        existing_run_goal_scope: "unbound",
+        existing_runs: [run],
+        match: {
+          confidence: "high",
+          matched_capabilities: ["workflow", "retry"],
+          matched_terms: ["release"],
+          reasons: ["command name"],
+          score: 24,
+        },
+        name: "release-orchestrator",
+        suggested_next_tools: [
+          { args: { workflow_id: "wf-release" }, name: "get_workflow_definition", reason: "inspect" },
+          { args: { goal_scope: "unbound", limit: 10 }, name: "list_workflow_runs", reason: "preflight" },
+          { args: { goal_scope: "unbound", run_id: "run-unbound" }, name: "get_workflow_run", reason: "recover" },
+          { args: { name: "release-orchestrator", workflow_id: "wf-release" }, name: "start_workflow", reason: "launch" },
+        ],
+        title: "Release Orchestrator",
+        workflow_id: "wf-release",
+      },
+    ],
+    requested_capabilities: ["workflow"],
+    run_preflight: {
+      count: 1,
+      goal_scope: "unbound",
+      guidance: "inspect first",
+      items: [run],
+    },
+    scope: {
+      conversation_id: "conversation-1",
+      room_id: "room-1",
+    },
+    task: "/release-orchestrator ship 1.2",
+  };
+
+  const selected = workflowRecommendationForSlashCommand(recommendation, "release-orchestrator");
+  assert.equal(workflowRecommendationAttentionRun(selected)?.run_id, "run-unbound");
+
+  const snapshot = workflowSlashCommandDecisionSnapshot(recommendation, selected);
+  assert.equal(snapshot.current_goal_run_preflight, undefined);
+  assert.deepEqual(snapshot.run_preflight, {
+    count: 1,
+    goal_scope: "unbound",
+    run_ids: ["run-unbound"],
+  });
+  assert.deepEqual(snapshot.selected.current_goal_run_ids, []);
+  assert.deepEqual(snapshot.selected.existing_run_ids, ["run-unbound"]);
+  assert.equal(snapshot.selected.existing_run_goal_scope, "unbound");
+
+  const {
+    workflowRunLaunchDecisionRows,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-decision-model.ts",
+  );
+  const rows = workflowRunLaunchDecisionRows({
+    decision: { workflow_recommendation: snapshot },
+  }, {
+    checked: "checked",
+    currentGoalRuns: "Current Goal runs",
+    match: "Match",
+    nextTools: "Next tools",
+    score: "score",
+    trigger: "Trigger",
+    workflow: "Workflow",
+    workflowRuns: "Workflow runs",
+  });
+  assert.deepEqual(rows.map((row) => row.key), [
+    "trigger",
+    "workflow",
+    "match",
+    "workflow_runs",
+    "next_tools",
+  ]);
+  assert.equal(rows.find((row) => row.key === "workflow_runs")?.label, "Workflow runs");
+  assert.match(rows.find((row) => row.key === "workflow_runs")?.value ?? "", /1 checked/);
 });
 
 test("Workflow command center summarizes live runs and runtime contracts", async () => {

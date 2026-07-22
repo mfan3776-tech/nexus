@@ -38,17 +38,18 @@ func (s *Service) RecommendWorkflows(ctx context.Context, request protocol.Recom
 	if err != nil {
 		return protocol.WorkflowRecommendationList{}, err
 	}
-	currentGoalRuns, err := s.workflowRecommendationCurrentGoalRuns(ctx, request)
+	scopedRuns, runScope, err := s.workflowRecommendationScopedRuns(ctx, request)
 	if err != nil {
 		return protocol.WorkflowRecommendationList{}, err
 	}
-	return RecommendWorkflowCommands(commands.Items, currentGoalRuns, request), nil
+	return RecommendWorkflowCommands(commands.Items, scopedRuns, runScope, request), nil
 }
 
-// RecommendWorkflowCommands builds the shared Workflow recommendation projection from commands and current Goal runs.
+// RecommendWorkflowCommands builds the shared Workflow recommendation projection from commands and scoped Room/Goal runs.
 func RecommendWorkflowCommands(
 	commands []protocol.WorkflowCommand,
-	currentGoalRuns []protocol.WorkflowRun,
+	scopedRuns []protocol.WorkflowRun,
+	runScope protocol.WorkflowRunGoalScope,
 	request protocol.RecommendWorkflowRequest,
 ) protocol.WorkflowRecommendationList {
 	request.Task = strings.TrimSpace(request.Task)
@@ -73,10 +74,14 @@ func RecommendWorkflowCommands(
 		DecisionGuidance:      workflowRecommendationDecisionGuidance(request),
 		RequestedCapabilities: requestedCapabilities,
 		InferredCapabilities:  inferredCapabilities,
-		Items:                 workflowRecommendationOutputs(candidates, request, currentGoalRuns),
+		Items:                 workflowRecommendationOutputs(candidates, request, scopedRuns, runScope),
 	}
-	if request.GoalID != "" {
-		result.CurrentGoalRunPreflight = workflowRecommendationRunPreflightOutput(currentGoalRuns)
+	if runScope != "" {
+		runPreflight := workflowRecommendationRunPreflightOutput(scopedRuns, runScope)
+		result.RunPreflight = runPreflight
+		if runScope == protocol.WorkflowRunGoalScopeCurrentGoal || runScope == protocol.WorkflowRunGoalScopeGoal {
+			result.CurrentGoalRunPreflight = runPreflight
+		}
 	}
 	if len(candidates) == 0 {
 		fallback := workflowRecommendationFallback()
@@ -85,25 +90,37 @@ func RecommendWorkflowCommands(
 	return result
 }
 
-func (s *Service) workflowRecommendationCurrentGoalRuns(ctx context.Context, request protocol.RecommendWorkflowRequest) ([]protocol.WorkflowRun, error) {
-	if strings.TrimSpace(request.GoalID) == "" {
-		return nil, nil
+func (s *Service) workflowRecommendationScopedRuns(ctx context.Context, request protocol.RecommendWorkflowRequest) ([]protocol.WorkflowRun, protocol.WorkflowRunGoalScope, error) {
+	runScope := workflowRecommendationRunScope(request)
+	if runScope == "" {
+		return nil, "", nil
 	}
-	runs, err := s.ListRoomRuns(
+	runs, err := s.ListScopedRoomRuns(
 		ctx,
 		request.OwnerUserID,
 		request.RoomID,
 		request.ConversationID,
 		request.GoalID,
+		runScope,
 		defaultWorkflowRecommendationRunPreflightLimit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if runs.Items == nil {
-		return []protocol.WorkflowRun{}, nil
+		return []protocol.WorkflowRun{}, runScope, nil
 	}
-	return runs.Items, nil
+	return runs.Items, runScope, nil
+}
+
+func workflowRecommendationRunScope(request protocol.RecommendWorkflowRequest) protocol.WorkflowRunGoalScope {
+	if strings.TrimSpace(request.GoalID) != "" {
+		return protocol.WorkflowRunGoalScopeCurrentGoal
+	}
+	if strings.TrimSpace(request.RoomID) != "" && strings.TrimSpace(request.ConversationID) != "" {
+		return protocol.WorkflowRunGoalScopeUnbound
+	}
+	return ""
 }
 
 func workflowRecommendations(
@@ -190,16 +207,20 @@ func workflowRecommendationScore(
 	}
 }
 
-func workflowRecommendationOutputs(items []workflowRecommendationCandidate, request protocol.RecommendWorkflowRequest, currentGoalRuns []protocol.WorkflowRun) []protocol.WorkflowRecommendation {
+func workflowRecommendationOutputs(items []workflowRecommendationCandidate, request protocol.RecommendWorkflowRequest, scopedRuns []protocol.WorkflowRun, runScope protocol.WorkflowRunGoalScope) []protocol.WorkflowRecommendation {
 	result := make([]protocol.WorkflowRecommendation, 0, len(items))
 	for _, item := range items {
-		existingRuns := workflowRecommendationMatchingRuns(item.Command, currentGoalRuns, workflowRecommendationExistingRunLimit)
+		existingRuns := workflowRecommendationMatchingRuns(item.Command, scopedRuns, workflowRecommendationExistingRunLimit)
 		output := workflowRecommendationCommandOutput(item.Command)
 		output.Match = item.Match
-		output.SuggestedNextTools = workflowRecommendationNextTools(item.Command, request, existingRuns)
+		output.SuggestedNextTools = workflowRecommendationNextTools(item.Command, request, existingRuns, runScope)
 		if len(existingRuns) > 0 {
-			output.CurrentGoalRuns = workflowRecommendationRunSummaries(existingRuns)
-			output.ExistingRunGuidance = "Inspect or recover these current Goal-bound workflow runs before starting another run for the same reusable workflow."
+			output.ExistingRuns = workflowRecommendationRunSummaries(existingRuns)
+			output.ExistingRunGoalScope = string(runScope)
+			output.ExistingRunGuidance = workflowRecommendationExistingRunGuidance(runScope)
+			if runScope == protocol.WorkflowRunGoalScopeCurrentGoal || runScope == protocol.WorkflowRunGoalScopeGoal {
+				output.CurrentGoalRuns = output.ExistingRuns
+			}
 		}
 		result = append(result, output)
 	}
@@ -227,7 +248,7 @@ func workflowRecommendationCommandOutput(item protocol.WorkflowCommand) protocol
 	}
 }
 
-func workflowRecommendationNextTools(command protocol.WorkflowCommand, request protocol.RecommendWorkflowRequest, existingRuns []protocol.WorkflowRun) []protocol.WorkflowRecommendationNextTool {
+func workflowRecommendationNextTools(command protocol.WorkflowCommand, request protocol.RecommendWorkflowRequest, existingRuns []protocol.WorkflowRun, runScope protocol.WorkflowRunGoalScope) []protocol.WorkflowRecommendationNextTool {
 	inspectArgs := map[string]any{
 		"workflow_id":          command.WorkflowID,
 		"include_script":       false,
@@ -253,9 +274,9 @@ func workflowRecommendationNextTools(command protocol.WorkflowCommand, request p
 				Name: "get_workflow_run",
 				Args: map[string]any{
 					"run_id":     runID,
-					"goal_scope": "current_goal",
+					"goal_scope": string(runScope),
 				},
-				Reason: "Inspect this existing current Goal workflow run and follow recovery.suggested_actions before starting another run.",
+				Reason: workflowRecommendationExistingRunInspectReason(runScope),
 			})
 		}
 	}
@@ -276,12 +297,12 @@ func workflowRecommendationNextTools(command protocol.WorkflowCommand, request p
 	return append(tools, startTool)
 }
 
-func workflowRecommendationRunPreflightOutput(runs []protocol.WorkflowRun) *protocol.WorkflowRecommendationRunPreflight {
+func workflowRecommendationRunPreflightOutput(runs []protocol.WorkflowRun, runScope protocol.WorkflowRunGoalScope) *protocol.WorkflowRecommendationRunPreflight {
 	return &protocol.WorkflowRecommendationRunPreflight{
-		GoalScope: "current_goal",
+		GoalScope: string(runScope),
 		Count:     len(runs),
 		Items:     workflowRecommendationRunSummaries(runs),
-		Guidance:  "Review current Goal workflow runs before starting another long-running workflow; recover, wait, retry, resume, pause, or cancel existing runs when their recovery.suggested_actions say so.",
+		Guidance:  workflowRecommendationRunPreflightGuidance(runScope),
 	}
 }
 
@@ -434,16 +455,75 @@ func workflowRecommendationMatchingRuns(command protocol.WorkflowCommand, runs [
 }
 
 func workflowRecommendationRunPreflightTool(request protocol.RecommendWorkflowRequest) *protocol.WorkflowRecommendationNextTool {
-	if strings.TrimSpace(request.GoalID) == "" {
+	runScope := workflowRecommendationRunScope(request)
+	if runScope == "" {
 		return nil
 	}
-	return &protocol.WorkflowRecommendationNextTool{
-		Name: "list_workflow_runs",
-		Args: map[string]any{
-			"goal_scope": "current_goal",
-			"limit":      10,
-		},
-		Reason: "Check current Goal workflow runs before starting another long-running workflow, so a continuation can recover or wait instead of duplicating orchestration.",
+	switch runScope {
+	case protocol.WorkflowRunGoalScopeCurrentGoal, protocol.WorkflowRunGoalScopeGoal:
+		return &protocol.WorkflowRecommendationNextTool{
+			Name: "list_workflow_runs",
+			Args: map[string]any{
+				"goal_scope": "current_goal",
+				"limit":      defaultWorkflowRecommendationRunPreflightLimit,
+			},
+			Reason: workflowRecommendationRunPreflightToolReason(runScope),
+		}
+	case protocol.WorkflowRunGoalScopeUnbound:
+		return &protocol.WorkflowRecommendationNextTool{
+			Name: "list_workflow_runs",
+			Args: map[string]any{
+				"goal_scope": "unbound",
+				"limit":      defaultWorkflowRecommendationRunPreflightLimit,
+			},
+			Reason: workflowRecommendationRunPreflightToolReason(runScope),
+		}
+	default:
+		return nil
+	}
+}
+
+func workflowRecommendationExistingRunGuidance(scope protocol.WorkflowRunGoalScope) string {
+	switch scope {
+	case protocol.WorkflowRunGoalScopeUnbound:
+		return "Inspect or recover these unbound Room workflow runs before starting another run for the same reusable workflow."
+	case protocol.WorkflowRunGoalScopeRoom:
+		return "Inspect or recover these Room workflow runs before starting another run for the same reusable workflow."
+	default:
+		return "Inspect or recover these current Goal-bound workflow runs before starting another run for the same reusable workflow."
+	}
+}
+
+func workflowRecommendationExistingRunInspectReason(scope protocol.WorkflowRunGoalScope) string {
+	switch scope {
+	case protocol.WorkflowRunGoalScopeUnbound:
+		return "Inspect this existing unbound Room workflow run and follow recovery.suggested_actions before starting another run."
+	case protocol.WorkflowRunGoalScopeRoom:
+		return "Inspect this existing Room workflow run and follow recovery.suggested_actions before starting another run."
+	default:
+		return "Inspect this existing current Goal workflow run and follow recovery.suggested_actions before starting another run."
+	}
+}
+
+func workflowRecommendationRunPreflightGuidance(scope protocol.WorkflowRunGoalScope) string {
+	switch scope {
+	case protocol.WorkflowRunGoalScopeUnbound:
+		return "Review unbound Room workflow runs before starting another long-running workflow without an active Goal; recover, wait, retry, resume, pause, or cancel existing runs when their recovery.suggested_actions say so."
+	case protocol.WorkflowRunGoalScopeRoom:
+		return "Review Room workflow runs before starting another long-running workflow; recover, wait, retry, resume, pause, or cancel existing runs when their recovery.suggested_actions say so."
+	default:
+		return "Review current Goal workflow runs before starting another long-running workflow; recover, wait, retry, resume, pause, or cancel existing runs when their recovery.suggested_actions say so."
+	}
+}
+
+func workflowRecommendationRunPreflightToolReason(scope protocol.WorkflowRunGoalScope) string {
+	switch scope {
+	case protocol.WorkflowRunGoalScopeUnbound:
+		return "Check unbound Room workflow runs before starting another long-running workflow without an active Goal, so a continuation can recover or wait instead of duplicating orchestration."
+	case protocol.WorkflowRunGoalScopeRoom:
+		return "Check Room workflow runs before starting another long-running workflow, so a continuation can recover or wait instead of duplicating orchestration."
+	default:
+		return "Check current Goal workflow runs before starting another long-running workflow, so a continuation can recover or wait instead of duplicating orchestration."
 	}
 }
 
@@ -463,9 +543,14 @@ func workflowRecommendationDecisionGuidance(request protocol.RecommendWorkflowRe
 		"Use start_workflow only after choosing a matching reusable workflow and shaping args.",
 		"Use get_workflow_run and recovery.suggested_actions for long-running recovery decisions.",
 	}
-	if strings.TrimSpace(request.GoalID) != "" {
+	switch workflowRecommendationRunScope(request) {
+	case protocol.WorkflowRunGoalScopeCurrentGoal, protocol.WorkflowRunGoalScopeGoal:
 		selectionFlow = append(selectionFlow[:2], append([]string{
 			"Use list_workflow_runs with goal_scope=current_goal before starting a new run when a Goal is active, so existing runs can be recovered, waited on, or reused.",
+		}, selectionFlow[2:]...)...)
+	case protocol.WorkflowRunGoalScopeUnbound:
+		selectionFlow = append(selectionFlow[:2], append([]string{
+			"Use list_workflow_runs with goal_scope=unbound before starting a new run when no Goal is active, so existing Room runs can be recovered, waited on, or reused.",
 		}, selectionFlow[2:]...)...)
 	}
 	return protocol.WorkflowRecommendationDecisionGuidance{

@@ -73,16 +73,28 @@ func (s *stubWorkflowMCPService) RecommendWorkflows(ctx context.Context, request
 	s.listOwnerUserID = request.OwnerUserID
 	s.listRoomID = request.RoomID
 	s.listAuthUserID, _ = authctx.CurrentUserID(ctx)
-	currentGoalRuns := []protocol.WorkflowRun(nil)
-	if request.GoalID != "" {
+	scopedRuns := []protocol.WorkflowRun(nil)
+	runScope := workflowTestRecommendationRunScope(request)
+	if runScope != "" {
 		s.getOwnerUserID = request.OwnerUserID
 		s.listRunRoomID = request.RoomID
 		s.listRunConvID = request.ConversationID
 		s.listRunGoalID = request.GoalID
+		s.listRunGoalScope = runScope
 		s.listRunLimit = 10
-		currentGoalRuns = workflowTestProjectedRunList(s.runs).Items
+		scopedRuns = workflowTestProjectedRunList(s.runs).Items
 	}
-	return workflowsvc.RecommendWorkflowCommands(s.commands.Items, currentGoalRuns, request), nil
+	return workflowsvc.RecommendWorkflowCommands(s.commands.Items, scopedRuns, runScope, request), nil
+}
+
+func workflowTestRecommendationRunScope(request protocol.RecommendWorkflowRequest) protocol.WorkflowRunGoalScope {
+	if strings.TrimSpace(request.GoalID) != "" {
+		return protocol.WorkflowRunGoalScopeCurrentGoal
+	}
+	if strings.TrimSpace(request.RoomID) != "" && strings.TrimSpace(request.ConversationID) != "" {
+		return protocol.WorkflowRunGoalScopeUnbound
+	}
+	return ""
 }
 
 func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error) {
@@ -813,9 +825,10 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 		svc.listRunRoomID != "room-1" ||
 		svc.listRunConvID != "conversation-1" ||
 		svc.listRunGoalID != "goal-1" ||
+		svc.listRunGoalScope != protocol.WorkflowRunGoalScopeCurrentGoal ||
 		svc.listRunLimit != 10 {
-		t.Fatalf("recommend run preflight scope 不正确: owner=%s room=%s conv=%s goal=%s limit=%d",
-			svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunGoalID, svc.listRunLimit)
+		t.Fatalf("recommend run preflight scope 不正确: owner=%s room=%s conv=%s goal=%s goalScope=%s limit=%d",
+			svc.getOwnerUserID, svc.listRunRoomID, svc.listRunConvID, svc.listRunGoalID, svc.listRunGoalScope, svc.listRunLimit)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
@@ -848,6 +861,12 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 		currentGoalRuns[0].(map[string]any)["run_id"] != "run-release-existing" ||
 		currentGoalRuns[0].(map[string]any)["workflow_id"] != "wf-release" {
 		t.Fatalf("recommend 应内嵌匹配的 current Goal runs: %+v", currentGoalRuns)
+	}
+	existingRuns := first["existing_runs"].([]any)
+	if len(existingRuns) != 1 ||
+		existingRuns[0].(map[string]any)["run_id"] != "run-release-existing" ||
+		first["existing_run_goal_scope"] != "current_goal" {
+		t.Fatalf("recommend 应内嵌匹配的 scoped runs: first=%+v existing=%+v", first, existingRuns)
 	}
 	existingRunRecovery := currentGoalRuns[0].(map[string]any)["recovery"].(map[string]any)
 	if existingRunRecovery["state"] != "retryable_node" || existingRunRecovery["next_action"] != "retry_workflow_node" {
@@ -903,9 +922,105 @@ func TestRecommendWorkflowsRanksTaskAgainstReusableCommands(t *testing.T) {
 	if !workflowTestAnySliceContains(selectionFlow, "Use list_workflow_runs with goal_scope=current_goal before starting a new run when a Goal is active, so existing runs can be recovered, waited on, or reused.") {
 		t.Fatalf("recommend selection flow 缺少 active Goal run preflight: %+v", selectionFlow)
 	}
+	scopedPreflight := payload["run_preflight"].(map[string]any)
+	if scopedPreflight["goal_scope"] != "current_goal" || scopedPreflight["count"] != float64(2) {
+		t.Fatalf("recommend scoped run preflight 不正确: %+v", scopedPreflight)
+	}
 	preflight := payload["current_goal_run_preflight"].(map[string]any)
 	if preflight["goal_scope"] != "current_goal" || preflight["count"] != float64(2) {
 		t.Fatalf("recommend current Goal run preflight 不正确: %+v", preflight)
+	}
+}
+
+func TestRecommendWorkflowsPreflightsUnboundRoomRunsWithoutGoal(t *testing.T) {
+	svc := &stubWorkflowMCPService{commands: protocol.WorkflowCommandList{Items: []protocol.WorkflowCommand{
+		{
+			CommandName:  "release-orchestrator",
+			Title:        "Release Orchestrator",
+			Description:  "Coordinate release verification across Room agents.",
+			WhenToUse:    "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			Capabilities: []string{"agent", "parallel", "checkpoint", "retry", "human", "room"},
+			Source:       "workflow",
+			WorkflowID:   "wf-release",
+			Enabled:      true,
+		},
+	}}, runs: protocol.WorkflowRunList{Items: []protocol.WorkflowRun{
+		{
+			RunID:          "run-release-unbound",
+			WorkflowID:     "wf-release",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			Status:         protocol.WorkflowRunStatusFailed,
+			Input:          map[string]any{"command_name": "release-orchestrator"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{
+					NodeRunID: "node-release-failed",
+					NodeKey:   "verify",
+					Attempt:   1,
+					Status:    protocol.WorkflowNodeRunStatusFailed,
+				},
+			},
+		},
+	}}}
+	scope := workflowScope()
+	scope.CurrentGoalID = ""
+	scope.GoalBudget = nil
+	result, isError := callWorkflowTool(t, svc, scope, "recommend_workflows", map[string]any{
+		"task":         "Resume the long-running release verification with subagent retry.",
+		"capabilities": []any{"agent", "retry"},
+		"limit":        2,
+	})
+	if isError {
+		t.Fatalf("recommend_workflows 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.listRunRoomID != "room-1" ||
+		svc.listRunConvID != "conversation-1" ||
+		svc.listRunGoalID != "" ||
+		svc.listRunGoalScope != protocol.WorkflowRunGoalScopeUnbound ||
+		svc.listRunLimit != 10 {
+		t.Fatalf("recommend unbound preflight scope 不正确: room=%s conv=%s goal=%s goalScope=%s limit=%d",
+			svc.listRunRoomID, svc.listRunConvID, svc.listRunGoalID, svc.listRunGoalScope, svc.listRunLimit)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	if _, ok := payload["current_goal_run_preflight"]; ok {
+		t.Fatalf("unbound recommend 不应输出 current_goal_run_preflight: %+v", payload["current_goal_run_preflight"])
+	}
+	preflight := payload["run_preflight"].(map[string]any)
+	if preflight["goal_scope"] != "unbound" || preflight["count"] != float64(1) {
+		t.Fatalf("recommend unbound preflight 不正确: %+v", preflight)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("recommend items = %+v", payload["items"])
+	}
+	first := items[0].(map[string]any)
+	if _, ok := first["current_goal_runs"]; ok {
+		t.Fatalf("unbound recommend 不应输出 current_goal_runs: %+v", first)
+	}
+	existingRuns := first["existing_runs"].([]any)
+	if len(existingRuns) != 1 ||
+		existingRuns[0].(map[string]any)["run_id"] != "run-release-unbound" ||
+		first["existing_run_goal_scope"] != "unbound" {
+		t.Fatalf("recommend unbound existing runs 不正确: first=%+v existing=%+v", first, existingRuns)
+	}
+	nextTools := first["suggested_next_tools"].([]any)
+	if len(nextTools) != 4 {
+		t.Fatalf("recommend unbound next tools = %+v", nextTools)
+	}
+	runPreflightArgs := nextTools[1].(map[string]any)["args"].(map[string]any)
+	existingRunInspectArgs := nextTools[2].(map[string]any)["args"].(map[string]any)
+	if runPreflightArgs["goal_scope"] != "unbound" ||
+		existingRunInspectArgs["goal_scope"] != "unbound" ||
+		existingRunInspectArgs["run_id"] != "run-release-unbound" {
+		t.Fatalf("recommend unbound suggested tools 不正确: %+v", nextTools)
+	}
+	guidance := payload["decision_guidance"].(map[string]any)
+	selectionFlow := guidance["selection_flow"].([]any)
+	if !workflowTestAnySliceContains(selectionFlow, "Use list_workflow_runs with goal_scope=unbound before starting a new run when no Goal is active, so existing Room runs can be recovered, waited on, or reused.") {
+		t.Fatalf("recommend unbound selection flow 缺少 run preflight: %+v", selectionFlow)
 	}
 }
 

@@ -7319,6 +7319,13 @@ func TestRecommendWorkflowsSharesCommandAndCurrentGoalRunProjection(t *testing.T
 		first.CurrentGoalRuns[0].Recovery.NextAction != "retry_workflow_node" {
 		t.Fatalf("recommend current Goal runs = %+v", first.CurrentGoalRuns)
 	}
+	if len(first.ExistingRuns) != 1 ||
+		first.ExistingRuns[0].RunID != "run-release-existing" ||
+		first.ExistingRuns[0].LatestPhase != "Verify" ||
+		first.ExistingRuns[0].Recovery == nil ||
+		first.ExistingRunGoalScope != "current_goal" {
+		t.Fatalf("recommend existing runs = %+v scope=%s", first.ExistingRuns, first.ExistingRunGoalScope)
+	}
 	if first.ExistingRunGuidance == "" {
 		t.Fatalf("recommend existing run guidance missing: %+v", first)
 	}
@@ -7327,9 +7334,17 @@ func TestRecommendWorkflowsSharesCommandAndCurrentGoalRunProjection(t *testing.T
 		first.SuggestedNextTools[1].Name != "list_workflow_runs" ||
 		first.SuggestedNextTools[2].Name != "get_workflow_run" ||
 		first.SuggestedNextTools[3].Name != "start_workflow" ||
+		workflowString(first.SuggestedNextTools[1].Args["goal_scope"]) != "current_goal" ||
 		workflowString(first.SuggestedNextTools[2].Args["run_id"]) != "run-release-existing" ||
+		workflowString(first.SuggestedNextTools[2].Args["goal_scope"]) != "current_goal" ||
 		workflowString(first.SuggestedNextTools[3].Args["name"]) != "release-orchestrator" {
 		t.Fatalf("recommend next tools = %+v", first.SuggestedNextTools)
+	}
+	if result.RunPreflight == nil ||
+		result.RunPreflight.GoalScope != "current_goal" ||
+		result.RunPreflight.Count != 1 ||
+		len(result.RunPreflight.Items) != 1 {
+		t.Fatalf("recommend scoped preflight = %+v", result.RunPreflight)
 	}
 	if result.CurrentGoalRunPreflight == nil ||
 		result.CurrentGoalRunPreflight.GoalScope != "current_goal" ||
@@ -7339,6 +7354,129 @@ func TestRecommendWorkflowsSharesCommandAndCurrentGoalRunProjection(t *testing.T
 	}
 	if result.Fallback != nil {
 		t.Fatalf("recommend should not include fallback: %+v", result.Fallback)
+	}
+}
+
+func TestRecommendWorkflowsPreflightsUnboundRoomRunsWithoutGoal(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC)
+
+	releaseDefinition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "release-orchestrator",
+		Title:       "Release Orchestrator",
+		Description: "Coordinate release verification across Room agents.",
+		Script:      "return await agent('verify release')",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			"capabilities": []string{"agent", "parallel", "checkpoint", "retry", "human", "room"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.UpdateDefinition(ctx, releaseDefinition.WorkflowID, protocol.UpdateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Metadata: map[string]any{
+			"when_to_use":  "Use for long-running release work that needs subagent fan-out, checkpoint resume, retry, and human approval.",
+			"capabilities": []string{"agent", "parallel", "checkpoint", "retry", "human", "room"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.repo.CreateRun(ctx,
+		protocol.WorkflowRun{
+			RunID:          "run-release-unbound",
+			WorkflowID:     releaseDefinition.WorkflowID,
+			OwnerUserID:    "owner-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+			Status:         protocol.WorkflowRunStatusFailed,
+			Input: map[string]any{
+				"command_name": "release-orchestrator",
+				"trigger":      "slash_command",
+			},
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		protocol.WorkflowEvent{
+			EventID:   "event-release-unbound",
+			RunID:     "run-release-unbound",
+			EventType: "script_yielded",
+			Payload:   map[string]any{"latest_phase": "Verify"},
+			CreatedAt: now,
+		},
+		[]protocol.WorkflowNodeRun{
+			{
+				NodeRunID:    "node-release-unbound-failed",
+				RunID:        "run-release-unbound",
+				NodeKey:      "verify",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				Input:        map[string]any{"phase": "Verify", "agent_type": "release-verifier"},
+				Error:        "agent disconnected",
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := service.RecommendWorkflows(ctx, protocol.RecommendWorkflowRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		SessionKey:     protocol.BuildRoomSharedSessionKey("conversation-1"),
+		Task:           "Resume the long-running release verification with subagent retry.",
+		Capabilities:   []string{"agent", "retry"},
+		Limit:          2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RunPreflight == nil ||
+		result.RunPreflight.GoalScope != "unbound" ||
+		result.RunPreflight.Count != 1 ||
+		len(result.RunPreflight.Items) != 1 ||
+		result.RunPreflight.Items[0].RunID != "run-release-unbound" {
+		t.Fatalf("recommend unbound preflight = %+v", result.RunPreflight)
+	}
+	if result.CurrentGoalRunPreflight != nil {
+		t.Fatalf("unbound recommend must not output current Goal preflight: %+v", result.CurrentGoalRunPreflight)
+	}
+	if len(result.Items) != 1 {
+		t.Fatalf("recommend items = %+v", result.Items)
+	}
+	first := result.Items[0]
+	if len(first.ExistingRuns) != 1 ||
+		first.ExistingRuns[0].RunID != "run-release-unbound" ||
+		first.ExistingRuns[0].LatestPhase != "Verify" ||
+		first.ExistingRuns[0].Recovery == nil ||
+		first.ExistingRuns[0].Recovery.NextAction != "retry_workflow_node" ||
+		first.ExistingRunGoalScope != "unbound" {
+		t.Fatalf("recommend unbound existing runs = %+v scope=%s", first.ExistingRuns, first.ExistingRunGoalScope)
+	}
+	if len(first.CurrentGoalRuns) != 0 {
+		t.Fatalf("unbound recommend must not output current Goal runs: %+v", first.CurrentGoalRuns)
+	}
+	if len(first.SuggestedNextTools) != 4 ||
+		first.SuggestedNextTools[1].Name != "list_workflow_runs" ||
+		workflowString(first.SuggestedNextTools[1].Args["goal_scope"]) != "unbound" ||
+		first.SuggestedNextTools[2].Name != "get_workflow_run" ||
+		workflowString(first.SuggestedNextTools[2].Args["goal_scope"]) != "unbound" ||
+		workflowString(first.SuggestedNextTools[2].Args["run_id"]) != "run-release-unbound" {
+		t.Fatalf("recommend unbound next tools = %+v", first.SuggestedNextTools)
+	}
+	if !workflowStringSliceContains(result.DecisionGuidance.SelectionFlow, "Use list_workflow_runs with goal_scope=unbound before starting a new run when no Goal is active, so existing Room runs can be recovered, waited on, or reused.") {
+		t.Fatalf("recommend unbound selection flow = %+v", result.DecisionGuidance.SelectionFlow)
 	}
 }
 

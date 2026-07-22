@@ -53,10 +53,11 @@ export function workflowRecommendationForSlashCommand(
 export function workflowRecommendationAttentionRun(
   item: WorkflowRecommendation | null,
 ): WorkflowRecommendationRunSummary | null {
-  if (!item?.current_goal_runs?.length) {
+  const runs = workflowRecommendationExistingRuns(item);
+  if (!runs.length) {
     return null;
   }
-  return item.current_goal_runs.find(workflowRecommendationRunNeedsAttention) ?? null;
+  return runs.find(workflowRecommendationRunNeedsAttention) ?? null;
 }
 
 export function workflowRecommendationRunNeedsAttention(run: WorkflowRecommendationRunSummary): boolean {
@@ -76,8 +77,20 @@ export function workflowSlashCommandDecisionSnapshot(
   if (!recommendation && !selected) {
     return undefined;
   }
-  const currentGoalRunPreflight = recommendation?.current_goal_run_preflight;
+  const runPreflight = recommendation?.run_preflight ?? recommendation?.current_goal_run_preflight;
+  const currentGoalRunPreflight = recommendation?.current_goal_run_preflight ??
+    (runPreflight?.goal_scope === "current_goal" ? runPreflight : undefined);
+  const selectedExistingRuns = workflowRecommendationExistingRuns(selected);
+  const selectedCurrentGoalRuns = selected?.current_goal_runs ??
+    (selected?.existing_run_goal_scope === "current_goal" ? selectedExistingRuns : []);
   return {
+    run_preflight: runPreflight
+      ? {
+          count: runPreflight.count,
+          goal_scope: runPreflight.goal_scope,
+          run_ids: runPreflight.items.map((run) => run.run_id),
+        }
+      : undefined,
     current_goal_run_preflight: currentGoalRunPreflight
       ? {
           count: currentGoalRunPreflight.count,
@@ -87,7 +100,9 @@ export function workflowSlashCommandDecisionSnapshot(
       : undefined,
     selected: selected
       ? {
-          current_goal_run_ids: selected.current_goal_runs?.map((run) => run.run_id) ?? [],
+          current_goal_run_ids: selectedCurrentGoalRuns.map((run) => run.run_id),
+          existing_run_goal_scope: selected.existing_run_goal_scope,
+          existing_run_ids: selectedExistingRuns.map((run) => run.run_id),
           match: selected.match,
           name: selected.name,
           suggested_next_tools: selected.suggested_next_tools.map((tool) => ({
@@ -100,6 +115,12 @@ export function workflowSlashCommandDecisionSnapshot(
       : undefined,
     trigger: "slash_command_preflight",
   };
+}
+
+function workflowRecommendationExistingRuns(
+  item: WorkflowRecommendation | null,
+): WorkflowRecommendationRunSummary[] {
+  return item?.existing_runs?.length ? item.existing_runs : item?.current_goal_runs ?? [];
 }
 
 function normalizeWorkflowSlashCommandName(value: string): string {

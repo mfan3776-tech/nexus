@@ -193,6 +193,7 @@ export const zhConversationMessages = {
   "room.workflow_launch_decision_score": "分数",
   "room.workflow_launch_decision_trigger": "触发",
   "room.workflow_launch_decision_workflow": "Workflow",
+  "room.workflow_launch_decision_workflow_runs": "Workflow 运行",
   "room.workflow_state": "状态",
   "room.workflow_artifacts": "产物",
   "room.workflow_event_timeline": "事件时间线",

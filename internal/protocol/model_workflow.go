@@ -355,6 +355,7 @@ type WorkflowRecommendationList struct {
 	RequestedCapabilities   []string                               `json:"requested_capabilities"`
 	InferredCapabilities    []string                               `json:"inferred_capabilities"`
 	Items                   []WorkflowRecommendation               `json:"items"`
+	RunPreflight            *WorkflowRecommendationRunPreflight    `json:"run_preflight,omitempty"`
 	CurrentGoalRunPreflight *WorkflowRecommendationRunPreflight    `json:"current_goal_run_preflight,omitempty"`
 	Fallback                *WorkflowRecommendationFallback        `json:"fallback,omitempty"`
 }
@@ -394,6 +395,8 @@ type WorkflowRecommendation struct {
 	ClaudeTrace                  *WorkflowClaudeTrace               `json:"claude_trace,omitempty"`
 	Match                        WorkflowRecommendationMatch        `json:"match"`
 	SuggestedNextTools           []WorkflowRecommendationNextTool   `json:"suggested_next_tools"`
+	ExistingRuns                 []WorkflowRecommendationRunSummary `json:"existing_runs,omitempty"`
+	ExistingRunGoalScope         string                             `json:"existing_run_goal_scope,omitempty"`
 	CurrentGoalRuns              []WorkflowRecommendationRunSummary `json:"current_goal_runs,omitempty"`
 	ExistingRunGuidance          string                             `json:"existing_run_guidance,omitempty"`
 }
@@ -417,7 +420,7 @@ type WorkflowRecommendationNextTool struct {
 	RequiresCommandOrchestration bool           `json:"requires_command_orchestration,omitempty"`
 }
 
-// WorkflowRecommendationRunPreflight 表示 current Goal 绑定 run 的启动前检查。
+// WorkflowRecommendationRunPreflight 表示当前作用域内 workflow runs 的启动前检查。
 type WorkflowRecommendationRunPreflight struct {
 	GoalScope string                             `json:"goal_scope"`
 	Count     int                                `json:"count"`

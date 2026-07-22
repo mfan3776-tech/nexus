@@ -24,7 +24,7 @@ func (stubWorkflowMCPAppService) ListCommands(context.Context, string, string) (
 }
 
 func (stubWorkflowMCPAppService) RecommendWorkflows(_ context.Context, request protocol.RecommendWorkflowRequest) (protocol.WorkflowRecommendationList, error) {
-	return workflowsvc.RecommendWorkflowCommands(nil, nil, request), nil
+	return workflowsvc.RecommendWorkflowCommands(nil, nil, "", request), nil
 }
 
 func (stubWorkflowMCPAppService) GetDefinition(context.Context, string, string) (*protocol.WorkflowDefinition, error) {

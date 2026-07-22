@@ -303,6 +303,7 @@ export interface WorkflowRecommendationList {
   requested_capabilities: string[];
   inferred_capabilities: string[];
   items: WorkflowRecommendation[];
+  run_preflight?: WorkflowRecommendationRunPreflight;
   current_goal_run_preflight?: WorkflowRecommendationRunPreflight;
   fallback?: WorkflowRecommendationFallback;
 }
@@ -339,6 +340,8 @@ export interface WorkflowRecommendation {
   claude_trace?: WorkflowClaudeTrace;
   match: WorkflowRecommendationMatch;
   suggested_next_tools: WorkflowRecommendationNextTool[];
+  existing_runs?: WorkflowRecommendationRunSummary[];
+  existing_run_goal_scope?: WorkflowRunGoalScope;
   current_goal_runs?: WorkflowRecommendationRunSummary[];
   existing_run_guidance?: string;
 }

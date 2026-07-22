@@ -1811,6 +1811,7 @@ function WorkflowRunItem({
     score: t("room.workflow_launch_decision_score"),
     trigger: t("room.workflow_launch_decision_trigger"),
     workflow: t("room.workflow_launch_decision_workflow"),
+    workflowRuns: t("room.workflow_launch_decision_workflow_runs"),
   });
   const can_resume = workflowRunCanResumeFromSurface(run);
   const can_redispatch_active = workflowRunCanRedispatchActiveFromSurface(run);
