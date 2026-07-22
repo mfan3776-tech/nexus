@@ -143,6 +143,7 @@ func workflowApplyRunSnapshot(event *protocol.WorkflowChangeEvent, run protocol.
 		event.RecoverySuggestedActions = cloneWorkflowRunSuggestedActions(projected.Recovery.SuggestedActions)
 		event.RedispatchActiveNodeCount = len(projected.Recovery.RedispatchActiveNodeRunIDs)
 	}
+	event.WorkflowProvenance = workflowRunEventProvenance(projected.Provenance)
 }
 
 func cloneWorkflowRunSuggestedActions(items []protocol.WorkflowRunSuggestedAction) []protocol.WorkflowRunSuggestedAction {

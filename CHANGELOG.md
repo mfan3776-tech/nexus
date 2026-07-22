@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Claude project workflow run JSON trace discovery from `~/.claude/projects/*/*/workflows/*.json`, preserving run status, args, progress, token/tool totals, and script-path merge identity as synced workflow metadata.
 - Added Claude project subagent trace summaries from `~/.claude/projects/*/*/subagents/workflows/<run_id>`, preserving agent type, spawn depth, transcript path, usage totals, stop reasons, and tool/message counts without copying transcript content.
 - Added model-visible and UI-visible `claude_trace` workflow summaries so Room agents and users can inspect Claude run status, fan-out scale, token/tool totals, and subagent transcript indexes without parsing raw metadata.
+- Added safe Workflow run provenance summaries so HTTP/MCP run details, Room run cards, Goal events, and Goal continuation prompts expose Claude trace, source file, script path, and subagent counts without exposing workflow script source.
 - Added structured JSON `args` support for Workflow slash commands so Claude-compatible workflows can receive object or array parameters.
 - Added JS runtime capture for Claude-style `Workflow({ name, args })` calls so workflow scripts can yield reusable child-workflow intents instead of failing on missing helpers.
 - Added first-class dispatch for JS `Workflow({ name, args })` child calls so parent runs create workflow executor nodes, start child workflow runs, persist `child_run_id` links, and resume parent scripts when child runs finish.

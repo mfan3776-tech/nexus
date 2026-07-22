@@ -13,6 +13,7 @@ func workflowRunWithRecovery(run protocol.WorkflowRun) protocol.WorkflowRun {
 	run.LatestPhase = latestWorkflowRunPhase(run)
 	run.Progress = workflowRunProgress(run)
 	run.Recovery = workflowRunRecovery(run)
+	run.Provenance = workflowRunProvenance(run)
 	run.CompletedResults = workflowCompletedHelperResultsForRun(run)
 	return run
 }

@@ -5,6 +5,8 @@
  */
 
 import {
+  Bot,
+  FileText,
   LoaderCircle,
   Pause,
   Play,
@@ -54,6 +56,7 @@ export function GoalWorkflowEventRail({
               ...(recoveryAction ? [recoveryAction] : []),
               ...goalWorkflowControlActions(activity).filter((action) => action !== recoveryAction),
             ];
+            const provenanceLabel = activityProvenanceLabel(activity);
             return (
               <div
                 className={`flex min-w-[178px] max-w-[248px] shrink-0 flex-col rounded-[7px] border px-2 py-1 ${activityToneClass(activity)}`}
@@ -76,6 +79,16 @@ export function GoalWorkflowEventRail({
                     {Number.isFinite(timestamp) ? formatRelativeTime(timestamp) : ""}
                   </span>
                 </div>
+                {provenanceLabel ? (
+                  <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] text-(--text-soft)">
+                    {activity.workflowSubagentCount > 0 ? (
+                      <Bot className="h-2.5 w-2.5 shrink-0 text-(--icon-muted)" />
+                    ) : (
+                      <FileText className="h-2.5 w-2.5 shrink-0 text-(--icon-muted)" />
+                    )}
+                    <span className="truncate">{provenanceLabel}</span>
+                  </div>
+                ) : null}
                 {actionButtons.length > 0 ? (
                   <div className="mt-1 flex min-w-0 flex-wrap items-center justify-end gap-1">
                     {actionButtons.map((action) => (
@@ -264,6 +277,22 @@ function activityContext(activity: GoalWorkflowActivity): string {
   return activity.runId ? `run ${activity.runId.slice(0, 8)}` : "workflow";
 }
 
+function activityProvenanceLabel(activity: GoalWorkflowActivity): string {
+  const parts = [];
+  if (activity.workflowSource) {
+    parts.push(activity.workflowSource === "file" ? "文件 Workflow" : activity.workflowSource);
+  }
+  if (activity.workflowClaudeRunId) {
+    parts.push(`Claude ${activity.workflowClaudeRunId.slice(0, 8)}`);
+  }
+  if (activity.workflowSubagentCount > 0) {
+    parts.push(`${activity.workflowSubagentCount} 子智能体`);
+  } else if (activity.workflowTranscriptCount > 0) {
+    parts.push(`${activity.workflowTranscriptCount} 执行记录`);
+  }
+  return parts.join(" · ");
+}
+
 function activityToneClass(activity: GoalWorkflowActivity): string {
   if (activity.needsAttention) {
     return "border-[color:color-mix(in_srgb,#d97757_42%,var(--divider-subtle-color)_58%)] bg-[color:color-mix(in_srgb,#d97757_9%,transparent)]";
@@ -288,6 +317,12 @@ function activityTitle(activity: GoalWorkflowActivity): string {
     activity.recoveryNextAction ? `next ${activity.recoveryNextAction}` : "",
     suggestion?.sourceAction ? `suggested ${suggestion.sourceAction}` : "",
     suggestion?.reason ? suggestion.reason : "",
+    activity.workflowSource ? `source ${activity.workflowSource}` : "",
+    activity.workflowScriptPath ? `script ${activity.workflowScriptPath}` : "",
+    activity.workflowTracePath ? `trace ${activity.workflowTracePath}` : "",
+    activity.workflowClaudeRunId ? `Claude run ${activity.workflowClaudeRunId}` : "",
+    activity.workflowSubagentCount > 0 ? `subagents ${activity.workflowSubagentCount}` : "",
+    activity.workflowTranscriptCount > 0 ? `transcripts ${activity.workflowTranscriptCount}` : "",
     activity.redispatchActiveNodeCount > 0 ? `recoverable active nodes ${activity.redispatchActiveNodeCount}` : "",
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : "Workflow";

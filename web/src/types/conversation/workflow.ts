@@ -242,6 +242,27 @@ export interface WorkflowRunCompletedResult {
   error?: string;
 }
 
+export interface WorkflowRunProvenance {
+  workflow_id?: string;
+  name?: string;
+  title?: string;
+  command_name?: string;
+  definition_source?: string;
+  file_source_type?: string;
+  file_path?: string;
+  trace_path?: string;
+  source_script_path?: string;
+  script_path?: string;
+  template_id?: string;
+  template_title?: string;
+  capabilities?: string[];
+  phases?: WorkflowCommandPhase[];
+  claude_trace?: WorkflowClaudeTrace;
+  subagent_count?: number;
+  transcript_count?: number;
+  tool_use_event_count?: number;
+}
+
 export interface WorkflowRun {
   run_id: string;
   workflow_id: string;
@@ -259,6 +280,7 @@ export interface WorkflowRun {
   latest_phase?: string;
   progress?: WorkflowRunProgress;
   recovery?: WorkflowRunRecovery;
+  workflow_provenance?: WorkflowRunProvenance;
   completed_results?: Record<string, WorkflowRunCompletedResult>;
   node_runs?: WorkflowNodeRun[];
   events?: WorkflowEvent[];

@@ -41,6 +41,13 @@ export interface GoalWorkflowActivity {
   eventCount: number;
   needsAttention: boolean;
   updatedAt: string;
+  workflowClaudeRunId: string;
+  workflowFilePath: string;
+  workflowScriptPath: string;
+  workflowSource: string;
+  workflowSubagentCount: number;
+  workflowTracePath: string;
+  workflowTranscriptCount: number;
 }
 
 export type GoalWorkflowRecoveryAction = "cancel" | "pause" | "redispatch_active" | "resume" | "retry";
@@ -147,6 +154,13 @@ interface MutableWorkflowActivity {
   recoveryCanCancel: boolean | null;
   recoverySuggestedActions: GoalWorkflowRecoverySuggestion[];
   nodes: Map<string, WorkflowActivityNodeState>;
+  workflowClaudeRunId: string;
+  workflowFilePath: string;
+  workflowScriptPath: string;
+  workflowSource: string;
+  workflowSubagentCount: number | null;
+  workflowTracePath: string;
+  workflowTranscriptCount: number | null;
 }
 
 interface WorkflowActivityNodeState {
@@ -213,7 +227,14 @@ function createActivityGroup(
     runId,
     status: "",
     updatedAt: event.created_at,
+    workflowClaudeRunId: "",
+    workflowFilePath: "",
     workflowId,
+    workflowScriptPath: "",
+    workflowSource: "",
+    workflowSubagentCount: null,
+    workflowTracePath: "",
+    workflowTranscriptCount: null,
   };
 }
 
@@ -268,6 +289,7 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
   } else if (workflowEventClearsRecoverySuggestedActions(event)) {
     activity.recoverySuggestedActions = [];
   }
+  applyWorkflowProvenanceEvent(activity, event);
   const nodeRunId = payloadString(event, "node_run_id");
   const nodeKey = payloadString(event, "node_key") || nodeRunId;
   if (nodeKey) {
@@ -283,6 +305,39 @@ function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent)
       updatedAt: event.created_at,
     });
   }
+}
+
+function applyWorkflowProvenanceEvent(activity: MutableWorkflowActivity, event: GoalEvent): void {
+  const provenance = recordFromValue(event.payload?.workflow_provenance);
+  if (!provenance) {
+    return;
+  }
+  activity.workflowSource = recordString(provenance, "definition_source") || activity.workflowSource;
+  activity.workflowFilePath = recordString(provenance, "file_path") || activity.workflowFilePath;
+  activity.workflowScriptPath = (
+    recordString(provenance, "source_script_path") ||
+    recordString(provenance, "script_path") ||
+    activity.workflowScriptPath
+  );
+  activity.workflowTracePath = recordString(provenance, "trace_path") || activity.workflowTracePath;
+  activity.workflowSubagentCount = recordNumber(provenance, "subagent_count") ?? activity.workflowSubagentCount;
+  activity.workflowTranscriptCount = recordNumber(provenance, "transcript_count") ?? activity.workflowTranscriptCount;
+  const trace = recordFromValue(recordValue(provenance, "claude_trace"));
+  if (!trace) {
+    return;
+  }
+  activity.workflowClaudeRunId = recordString(trace, "run_id") || activity.workflowClaudeRunId;
+  activity.workflowSubagentCount = (
+    activity.workflowSubagentCount ??
+    recordNumber(recordFromValue(recordValue(trace, "subagents")), "agent_count") ??
+    recordNumber(trace, "agent_count") ??
+    null
+  );
+  activity.workflowTranscriptCount = (
+    activity.workflowTranscriptCount ??
+    recordNumber(recordFromValue(recordValue(trace, "subagents")), "transcript_count") ??
+    null
+  );
 }
 
 function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkflowActivity {
@@ -351,7 +406,14 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     runId: activity.runId,
     status: activity.status,
     updatedAt: activity.updatedAt,
+    workflowClaudeRunId: activity.workflowClaudeRunId,
+    workflowFilePath: activity.workflowFilePath,
     workflowId: activity.workflowId,
+    workflowScriptPath: activity.workflowScriptPath,
+    workflowSource: activity.workflowSource,
+    workflowSubagentCount: activity.workflowSubagentCount ?? 0,
+    workflowTracePath: activity.workflowTracePath,
+    workflowTranscriptCount: activity.workflowTranscriptCount ?? 0,
   };
 }
 

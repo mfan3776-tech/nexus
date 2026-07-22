@@ -133,6 +133,9 @@ func workflowContinuationSummary(event protocol.GoalEvent) (string, string) {
 	workflowContinuationAppendDispatchContext(&parts, payload)
 	workflowContinuationAppendPart(&parts, "recovery", workflowContinuationString(payload, "recovery_state"))
 	workflowContinuationAppendPart(&parts, "next", workflowContinuationString(payload, "recovery_next_action"))
+	if provenance := workflowContinuationProvenance(payload); provenance != "" {
+		parts = append(parts, provenance)
+	}
 	if actions := workflowContinuationSuggestedActions(payload); actions != "" {
 		parts = append(parts, actions)
 	}
@@ -266,6 +269,61 @@ func workflowContinuationSuggestedAction(action map[string]any) string {
 		parts = append(parts, contexts)
 	}
 	return strings.Join(parts, " ")
+}
+
+func workflowContinuationProvenance(payload map[string]any) string {
+	provenance := workflowContinuationMap(payload, "workflow_provenance")
+	if len(provenance) == 0 {
+		return ""
+	}
+	parts := []string{}
+	workflowContinuationAppendPart(&parts, "source", workflowContinuationString(provenance, "definition_source"))
+	workflowContinuationAppendPart(&parts, "file_type", workflowContinuationString(provenance, "file_source_type"))
+	workflowContinuationAppendPart(&parts, "file", workflowContinuationString(provenance, "file_path"))
+	workflowContinuationAppendPart(&parts, "script", workflowContinuationString(provenance, "script_path"))
+	workflowContinuationAppendPart(&parts, "trace", workflowContinuationString(provenance, "trace_path"))
+	trace := workflowContinuationMap(provenance, "claude_trace")
+	workflowContinuationAppendPart(&parts, "claude_run", workflowContinuationString(trace, "run_id"))
+	if subagentCount := workflowContinuationProvenanceSubagentCount(provenance, trace); subagentCount > 0 {
+		parts = append(parts, fmt.Sprintf("subagents %d", subagentCount))
+	}
+	if transcriptCount := workflowContinuationProvenanceTranscriptCount(provenance, trace); transcriptCount > 0 {
+		parts = append(parts, fmt.Sprintf("transcripts %d", transcriptCount))
+	}
+	if capabilities := workflowContinuationStringList(provenance, "capabilities"); len(capabilities) > 0 {
+		parts = append(parts, "workflow_capabilities "+strings.Join(capabilities, ","))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "provenance " + strings.Join(parts, " ")
+}
+
+func workflowContinuationProvenanceSubagentCount(provenance map[string]any, trace map[string]any) int {
+	if value, ok := workflowContinuationNumber(provenance, "subagent_count"); ok && value > 0 {
+		return value
+	}
+	if subagents := workflowContinuationMap(trace, "subagents"); len(subagents) > 0 {
+		if value, ok := workflowContinuationNumber(subagents, "agent_count"); ok && value > 0 {
+			return value
+		}
+	}
+	if value, ok := workflowContinuationNumber(trace, "agent_count"); ok && value > 0 {
+		return value
+	}
+	return 0
+}
+
+func workflowContinuationProvenanceTranscriptCount(provenance map[string]any, trace map[string]any) int {
+	if value, ok := workflowContinuationNumber(provenance, "transcript_count"); ok && value > 0 {
+		return value
+	}
+	if subagents := workflowContinuationMap(trace, "subagents"); len(subagents) > 0 {
+		if value, ok := workflowContinuationNumber(subagents, "transcript_count"); ok && value > 0 {
+			return value
+		}
+	}
+	return 0
 }
 
 func workflowContinuationSuggestedResponseFields(action map[string]any) string {

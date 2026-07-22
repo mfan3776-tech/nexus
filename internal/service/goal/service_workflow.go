@@ -93,6 +93,7 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	workflowGoalEventPayloadStringList(payload, "redispatch_active_node_run_ids", event.RedispatchActiveNodeRunIDs)
 	workflowGoalEventPayloadStringList(payload, "retryable_node_run_ids", event.RetryableNodeRunIDs)
 	workflowGoalEventPayloadSuggestedActions(payload, event.RecoverySuggestedActions)
+	workflowGoalEventPayloadProvenance(payload, event.WorkflowProvenance)
 	if event.NodeCount > 0 {
 		payload["node_count"] = event.NodeCount
 		payload["active_node_count"] = event.ActiveNodeCount
@@ -102,6 +103,99 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 		payload["redispatch_active_node_count"] = event.RedispatchActiveNodeCount
 	}
 	return payload
+}
+
+func workflowGoalEventPayloadProvenance(payload map[string]any, provenance *protocol.WorkflowRunProvenance) {
+	if provenance == nil {
+		return
+	}
+	item := map[string]any{}
+	workflowGoalEventPayloadString(item, "workflow_id", provenance.WorkflowID)
+	workflowGoalEventPayloadString(item, "name", provenance.Name)
+	workflowGoalEventPayloadString(item, "title", provenance.Title)
+	workflowGoalEventPayloadString(item, "command_name", provenance.CommandName)
+	workflowGoalEventPayloadString(item, "definition_source", provenance.DefinitionSource)
+	workflowGoalEventPayloadString(item, "file_source_type", provenance.FileSourceType)
+	workflowGoalEventPayloadString(item, "file_path", provenance.FilePath)
+	workflowGoalEventPayloadString(item, "trace_path", provenance.TracePath)
+	workflowGoalEventPayloadString(item, "source_script_path", provenance.SourceScriptPath)
+	workflowGoalEventPayloadString(item, "script_path", provenance.ScriptPath)
+	workflowGoalEventPayloadString(item, "template_id", provenance.TemplateID)
+	workflowGoalEventPayloadString(item, "template_title", provenance.TemplateTitle)
+	workflowGoalEventPayloadStringList(item, "capabilities", provenance.Capabilities)
+	if len(provenance.Phases) > 0 {
+		phases := make([]map[string]any, 0, len(provenance.Phases))
+		for _, phase := range provenance.Phases {
+			phaseItem := map[string]any{}
+			workflowGoalEventPayloadString(phaseItem, "title", phase.Title)
+			workflowGoalEventPayloadString(phaseItem, "detail", phase.Detail)
+			if len(phaseItem) > 0 {
+				phases = append(phases, phaseItem)
+			}
+		}
+		if len(phases) > 0 {
+			item["phases"] = phases
+		}
+	}
+	workflowGoalEventPayloadInt64(item, "subagent_count", provenance.SubagentCount)
+	workflowGoalEventPayloadInt64(item, "transcript_count", provenance.TranscriptCount)
+	workflowGoalEventPayloadInt64(item, "tool_use_event_count", provenance.ToolUseEventCount)
+	if trace := workflowGoalEventPayloadClaudeTrace(provenance.ClaudeTrace); len(trace) > 0 {
+		item["claude_trace"] = trace
+	}
+	if len(item) > 0 {
+		payload["workflow_provenance"] = item
+	}
+}
+
+func workflowGoalEventPayloadClaudeTrace(trace *protocol.WorkflowClaudeTrace) map[string]any {
+	if trace == nil {
+		return nil
+	}
+	item := map[string]any{}
+	workflowGoalEventPayloadString(item, "run_id", trace.RunID)
+	workflowGoalEventPayloadString(item, "workflow_name", trace.WorkflowName)
+	workflowGoalEventPayloadString(item, "status", trace.Status)
+	workflowGoalEventPayloadString(item, "summary", trace.Summary)
+	workflowGoalEventPayloadString(item, "timestamp", trace.Timestamp)
+	workflowGoalEventPayloadString(item, "default_model", trace.DefaultModel)
+	workflowGoalEventPayloadString(item, "script_path", trace.ScriptPath)
+	workflowGoalEventPayloadInt64(item, "agent_count", trace.AgentCount)
+	workflowGoalEventPayloadInt64(item, "duration_ms", trace.DurationMs)
+	workflowGoalEventPayloadInt64(item, "total_tokens", trace.TotalTokens)
+	workflowGoalEventPayloadInt64(item, "total_tool_calls", trace.TotalToolCalls)
+	workflowGoalEventPayloadInt64(item, "logs_count", trace.LogsCount)
+	if subagents := workflowGoalEventPayloadClaudeSubagents(trace.Subagents); len(subagents) > 0 {
+		item["subagents"] = subagents
+	}
+	return item
+}
+
+func workflowGoalEventPayloadClaudeSubagents(summary *protocol.WorkflowClaudeSubagentSummary) map[string]any {
+	if summary == nil {
+		return nil
+	}
+	item := map[string]any{}
+	workflowGoalEventPayloadString(item, "directory", summary.Directory)
+	workflowGoalEventPayloadInt64(item, "agent_count", summary.AgentCount)
+	workflowGoalEventPayloadInt64(item, "transcript_count", summary.TranscriptCount)
+	workflowGoalEventPayloadInt64(item, "message_count", summary.MessageCount)
+	workflowGoalEventPayloadInt64(item, "tool_use_event_count", summary.ToolUseEventCount)
+	workflowGoalEventPayloadInt64(item, "input_tokens", summary.InputTokens)
+	workflowGoalEventPayloadInt64(item, "output_tokens", summary.OutputTokens)
+	workflowGoalEventPayloadInt64(item, "max_spawn_depth", summary.MaxSpawnDepth)
+	if len(summary.AgentTypes) > 0 {
+		agentTypes := map[string]int64{}
+		for key, value := range summary.AgentTypes {
+			if key = strings.TrimSpace(key); key != "" && value > 0 {
+				agentTypes[key] = value
+			}
+		}
+		if len(agentTypes) > 0 {
+			item["agent_types"] = agentTypes
+		}
+	}
+	return item
 }
 
 func workflowGoalEventPayloadRecovery(payload map[string]any, event protocol.WorkflowChangeEvent) {
@@ -240,5 +334,11 @@ func workflowGoalEventPayloadSuggestedNodeContexts(payload map[string]any, conte
 func workflowGoalEventPayloadString(payload map[string]any, key string, value string) {
 	if item := strings.TrimSpace(value); item != "" {
 		payload[key] = item
+	}
+}
+
+func workflowGoalEventPayloadInt64(payload map[string]any, key string, value int64) {
+	if value > 0 {
+		payload[key] = value
 	}
 }

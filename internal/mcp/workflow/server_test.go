@@ -2590,6 +2590,23 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		ConversationID: "conversation-1",
 		GoalID:         "goal-1",
 		Status:         protocol.WorkflowRunStatusRunning,
+		Provenance: &protocol.WorkflowRunProvenance{
+			WorkflowID:       "wf-parent",
+			Title:            "Release orchestrator",
+			CommandName:      "release-orchestrator",
+			DefinitionSource: "file",
+			FilePath:         "/Users/test/.claude/workflows/release.js",
+			TracePath:        "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+			SubagentCount:    2,
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				RunID:      "claude-run-1",
+				ScriptPath: "/Users/test/.claude/workflows/release.js",
+				Subagents: &protocol.WorkflowClaudeSubagentSummary{
+					AgentCount:      2,
+					TranscriptCount: 2,
+				},
+			},
+		},
 		Decision: map[string]any{
 			"workflow_definition": map[string]any{
 				"script": "internal definition snapshot",
@@ -2680,6 +2697,15 @@ func TestGetWorkflowRunIncludesRelatedChildRunSummaries(t *testing.T) {
 		selected["name"] != "release-orchestrator" ||
 		selected["workflow_id"] != "wf-parent" {
 		t.Fatalf("launch_decision 未输出推荐快照: %+v", launchDecision)
+	}
+	provenance := run["workflow_provenance"].(map[string]any)
+	claudeTrace := provenance["claude_trace"].(map[string]any)
+	if provenance["definition_source"] != "file" ||
+		provenance["file_path"] != "/Users/test/.claude/workflows/release.js" ||
+		provenance["trace_path"] != "/Users/test/.claude/projects/nexus/workflows/run-claude.json" ||
+		provenance["subagent_count"].(float64) != 2 ||
+		claudeTrace["run_id"] != "claude-run-1" {
+		t.Fatalf("workflow_provenance missing from run detail: %+v", provenance)
 	}
 	nodeRuns := run["node_runs"].([]any)
 	latestChildNode := nodeRuns[1].(map[string]any)

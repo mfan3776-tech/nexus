@@ -48,6 +48,18 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 		ActiveNodeRunIDs:            []string{"node-active"},
 		RedispatchActiveNodeRunIDs:  []string{"node-active"},
 		RetryableNodeRunIDs:         []string{"node-retry"},
+		WorkflowProvenance: &protocol.WorkflowRunProvenance{
+			WorkflowID:       "wf-1",
+			Title:            "Deep research",
+			CommandName:      "deep-research",
+			DefinitionSource: "file",
+			FilePath:         "/Users/test/.claude/workflows/deep-research.js",
+			TracePath:        "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+			SubagentCount:    2,
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				RunID: "claude-run-1",
+			},
+		},
 		RecoverySuggestedActions: []protocol.WorkflowRunSuggestedAction{
 			{
 				Action:    "retry_workflow_node",
@@ -114,6 +126,16 @@ func TestBroadcastWorkflowChangedPublishesAppEvent(t *testing.T) {
 			event.Data["redispatch_active_node_count"] != 1 ||
 			event.Data["status"] != "running" {
 			t.Fatalf("workflow event = %+v", event)
+		}
+		provenance, ok := event.Data["workflow_provenance"].(*protocol.WorkflowRunProvenance)
+		if !ok ||
+			provenance.DefinitionSource != "file" ||
+			provenance.FilePath != "/Users/test/.claude/workflows/deep-research.js" ||
+			provenance.TracePath != "/Users/test/.claude/projects/nexus/workflows/run-claude.json" ||
+			provenance.SubagentCount != 2 ||
+			provenance.ClaudeTrace == nil ||
+			provenance.ClaudeTrace.RunID != "claude-run-1" {
+			t.Fatalf("workflow provenance = %+v", event.Data["workflow_provenance"])
 		}
 		suggestedActions, ok := event.Data["recovery_suggested_actions"].([]protocol.WorkflowRunSuggestedAction)
 		if !ok || len(suggestedActions) != 2 ||

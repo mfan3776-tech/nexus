@@ -115,6 +115,7 @@ func (h *Handler) BroadcastWorkflowChanged(ctx context.Context, event protocol.W
 		"redispatch_active_node_run_ids": event.RedispatchActiveNodeRunIDs,
 		"retryable_node_run_ids":         event.RetryableNodeRunIDs,
 		"recovery_suggested_actions":     event.RecoverySuggestedActions,
+		"workflow_provenance":            event.WorkflowProvenance,
 		"node_count":                     event.NodeCount,
 		"active_node_count":              event.ActiveNodeCount,
 		"completed_node_count":           event.CompletedNodeCount,

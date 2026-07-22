@@ -4375,6 +4375,95 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 	}
 }
 
+func TestWorkflowRunWithRecoveryProjectsDefinitionProvenance(t *testing.T) {
+	definition := protocol.WorkflowDefinition{
+		WorkflowID:     "wf-claude-trace",
+		Name:           "release-orchestrator",
+		Title:          "Release orchestrator",
+		CommandName:    "release-orchestrator",
+		CommandEnabled: true,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         "await agent({ prompt: 'ship it' })",
+		Metadata: map[string]any{
+			"source":             "file",
+			"file_source_type":   "claude_project_run_trace",
+			"file_path":          "/Users/test/.claude/workflows/release.js",
+			"trace_path":         "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+			"source_script_path": "/Users/test/.claude/workflows/release.js",
+			"capabilities":       []any{"agent", "parallel", "resume"},
+			"phases": []any{
+				map[string]any{"title": "Research", "detail": "Inspect current release state"},
+				map[string]any{"title": "Verify"},
+			},
+			"claude_run_trace": map[string]any{
+				"run_id":           "claude-run-1",
+				"workflow_name":    "Release orchestrator",
+				"status":           "completed",
+				"script_path":      "/Users/test/.claude/workflows/release.js",
+				"agent_count":      2,
+				"total_tool_calls": 7,
+				"subagents": map[string]any{
+					"directory":            "/Users/test/.claude/subagents/workflows/claude-run-1",
+					"agent_count":          2,
+					"transcript_count":     2,
+					"tool_use_event_count": 5,
+					"agent_types":          map[string]any{"general-purpose": 1, "verification": 1},
+					"agents": []any{
+						map[string]any{"agent_id": "agent-a", "agent_type": "general-purpose"},
+					},
+				},
+			},
+		},
+	}
+	run := protocol.WorkflowRun{
+		RunID:      "run-release",
+		WorkflowID: "wf-claude-trace",
+		Input: map[string]any{
+			"command_name": "release-orchestrator",
+			"script_path":  "/Users/test/.claude/workflows/release.js",
+		},
+		Decision: workflowRunDecisionWithDefinitionSnapshot(map[string]any{"reason": "test"}, definition),
+		Status:   protocol.WorkflowRunStatusRunning,
+	}
+
+	decorated := workflowRunWithRecovery(run)
+	if decorated.Provenance == nil {
+		t.Fatal("expected workflow provenance")
+	}
+	if decorated.Provenance.WorkflowID != "wf-claude-trace" ||
+		decorated.Provenance.CommandName != "release-orchestrator" ||
+		decorated.Provenance.DefinitionSource != "file" ||
+		decorated.Provenance.FileSourceType != "claude_project_run_trace" ||
+		decorated.Provenance.ScriptPath != "/Users/test/.claude/workflows/release.js" ||
+		decorated.Provenance.TracePath != "/Users/test/.claude/projects/nexus/workflows/run-claude.json" {
+		t.Fatalf("provenance = %+v", decorated.Provenance)
+	}
+	if strings.Join(decorated.Provenance.Capabilities, ",") != "agent,parallel,resume" ||
+		len(decorated.Provenance.Phases) != 2 ||
+		decorated.Provenance.Phases[0].Title != "Research" {
+		t.Fatalf("provenance runtime contract = %+v", decorated.Provenance)
+	}
+	if decorated.Provenance.ClaudeTrace == nil ||
+		decorated.Provenance.ClaudeTrace.RunID != "claude-run-1" ||
+		decorated.Provenance.SubagentCount != 2 ||
+		decorated.Provenance.TranscriptCount != 2 ||
+		decorated.Provenance.ToolUseEventCount != 5 ||
+		len(decorated.Provenance.ClaudeTrace.Subagents.Agents) != 1 {
+		t.Fatalf("claude trace provenance = %+v", decorated.Provenance.ClaudeTrace)
+	}
+	eventProvenance := workflowRunEventProvenance(decorated.Provenance)
+	if eventProvenance == nil ||
+		eventProvenance.ClaudeTrace == nil ||
+		eventProvenance.ClaudeTrace.Subagents == nil ||
+		len(eventProvenance.ClaudeTrace.Subagents.Agents) != 0 ||
+		eventProvenance.SubagentCount != 2 {
+		t.Fatalf("event provenance should keep summary and omit agent list: %+v", eventProvenance)
+	}
+	if _, exposed := decorated.Provenance.ClaudeTrace.Subagents.AgentTypes["general-purpose"]; !exposed {
+		t.Fatalf("agent types missing from provenance: %+v", decorated.Provenance.ClaudeTrace.Subagents.AgentTypes)
+	}
+}
+
 func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 	run := protocol.WorkflowRun{
 		RunID:  "run-human",

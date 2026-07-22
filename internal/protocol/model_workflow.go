@@ -157,6 +157,28 @@ type WorkflowClaudeSubagentAgentSummary struct {
 	TranscriptError          string           `json:"transcript_error,omitempty"`
 }
 
+// WorkflowRunProvenance 表示一次 workflow run 使用的安全 definition/source 摘要。
+type WorkflowRunProvenance struct {
+	WorkflowID        string                 `json:"workflow_id,omitempty"`
+	Name              string                 `json:"name,omitempty"`
+	Title             string                 `json:"title,omitempty"`
+	CommandName       string                 `json:"command_name,omitempty"`
+	DefinitionSource  string                 `json:"definition_source,omitempty"`
+	FileSourceType    string                 `json:"file_source_type,omitempty"`
+	FilePath          string                 `json:"file_path,omitempty"`
+	TracePath         string                 `json:"trace_path,omitempty"`
+	SourceScriptPath  string                 `json:"source_script_path,omitempty"`
+	ScriptPath        string                 `json:"script_path,omitempty"`
+	TemplateID        string                 `json:"template_id,omitempty"`
+	TemplateTitle     string                 `json:"template_title,omitempty"`
+	Capabilities      []string               `json:"capabilities,omitempty"`
+	Phases            []WorkflowCommandPhase `json:"phases,omitempty"`
+	ClaudeTrace       *WorkflowClaudeTrace   `json:"claude_trace,omitempty"`
+	SubagentCount     int64                  `json:"subagent_count,omitempty"`
+	TranscriptCount   int64                  `json:"transcript_count,omitempty"`
+	ToolUseEventCount int64                  `json:"tool_use_event_count,omitempty"`
+}
+
 // WorkflowNode 表示 workflow DAG 中的一个执行节点。
 type WorkflowNode struct {
 	NodeID       string               `json:"node_id"`
@@ -192,6 +214,7 @@ type WorkflowRun struct {
 	LatestPhase      string                                `json:"latest_phase,omitempty"`
 	Progress         *WorkflowRunProgress                  `json:"progress,omitempty"`
 	Recovery         *WorkflowRunRecovery                  `json:"recovery,omitempty"`
+	Provenance       *WorkflowRunProvenance                `json:"workflow_provenance,omitempty"`
 	CompletedResults map[string]WorkflowRunCompletedResult `json:"completed_results,omitempty"`
 	NodeRuns         []WorkflowNodeRun                     `json:"node_runs,omitempty"`
 	Events           []WorkflowEvent                       `json:"events,omitempty"`
@@ -540,6 +563,7 @@ type WorkflowChangeEvent struct {
 	RedispatchActiveNodeRunIDs  []string                     `json:"redispatch_active_node_run_ids,omitempty"`
 	RetryableNodeRunIDs         []string                     `json:"retryable_node_run_ids,omitempty"`
 	RecoverySuggestedActions    []WorkflowRunSuggestedAction `json:"recovery_suggested_actions,omitempty"`
+	WorkflowProvenance          *WorkflowRunProvenance       `json:"workflow_provenance,omitempty"`
 	NodeCount                   int                          `json:"node_count,omitempty"`
 	ActiveNodeCount             int                          `json:"active_node_count,omitempty"`
 	CompletedNodeCount          int                          `json:"completed_node_count,omitempty"`

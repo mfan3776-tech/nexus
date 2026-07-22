@@ -317,6 +317,24 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		ActiveNodeRunIDs:            []string{"node-active"},
 		RedispatchActiveNodeRunIDs:  []string{"node-active"},
 		RetryableNodeRunIDs:         []string{"node-retry"},
+		WorkflowProvenance: &protocol.WorkflowRunProvenance{
+			WorkflowID:       "wf-1",
+			Title:            "Deep research",
+			CommandName:      "deep-research",
+			DefinitionSource: "file",
+			FilePath:         "/Users/test/.claude/workflows/deep-research.js",
+			TracePath:        "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+			SubagentCount:    2,
+			TranscriptCount:  2,
+			ClaudeTrace: &protocol.WorkflowClaudeTrace{
+				RunID: "claude-run-1",
+				Subagents: &protocol.WorkflowClaudeSubagentSummary{
+					AgentCount:      2,
+					TranscriptCount: 2,
+					AgentTypes:      map[string]int64{"general-purpose": 2},
+				},
+			},
+		},
 		RecoverySuggestedActions: []protocol.WorkflowRunSuggestedAction{
 			{
 				Action:    "retry_workflow_node",
@@ -417,6 +435,19 @@ func TestServiceRecordsWorkflowEventsForGoal(t *testing.T) {
 		events[1].Payload["redispatch_active_node_count"] != 1 ||
 		events[1].Payload["node_status"] != string(protocol.WorkflowNodeRunStatusSucceeded) {
 		t.Fatalf("workflow goal event payload = %+v", events[1].Payload)
+	}
+	provenance, ok := events[1].Payload["workflow_provenance"].(map[string]any)
+	if !ok {
+		t.Fatalf("workflow provenance payload = %+v", events[1].Payload["workflow_provenance"])
+	}
+	claudeTrace, _ := provenance["claude_trace"].(map[string]any)
+	if provenance["definition_source"] != "file" ||
+		provenance["file_path"] != "/Users/test/.claude/workflows/deep-research.js" ||
+		provenance["trace_path"] != "/Users/test/.claude/projects/nexus/workflows/run-claude.json" ||
+		goalTestNumber(provenance["subagent_count"]) != 2 ||
+		goalTestNumber(provenance["transcript_count"]) != 2 ||
+		claudeTrace["run_id"] != "claude-run-1" {
+		t.Fatalf("workflow provenance payload = %+v", provenance)
 	}
 	suggestedActions, ok := events[1].Payload["recovery_suggested_actions"].([]map[string]any)
 	if !ok || len(suggestedActions) != 3 {
@@ -877,5 +908,18 @@ func TestServiceRejectsOversizedObjective(t *testing.T) {
 		assertGoalInvalidInputMessage(t, err, goalObjectiveTooLongMessage)
 	} else {
 		t.Fatal("Update oversized objective error = nil, want ErrGoalInvalidInput")
+	}
+}
+
+func goalTestNumber(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	default:
+		return 0
 	}
 }

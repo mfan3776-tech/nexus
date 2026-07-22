@@ -1078,10 +1078,24 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
     event("e1", "2026-07-04T12:00:00Z", {
       action: "run_created",
       workflow_id: "wf-a",
-      run_id: "run-a",
-      command_name: "modernize-harden",
-      status: "running",
-    }),
+	      run_id: "run-a",
+	      command_name: "modernize-harden",
+	      status: "running",
+	      workflow_provenance: {
+	        definition_source: "file",
+	        file_path: "/Users/test/.claude/workflows/modernize-harden.js",
+	        trace_path: "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+	        subagent_count: 2,
+	        transcript_count: 2,
+	        claude_trace: {
+	          run_id: "claude-run-1",
+	          subagents: {
+	            agent_count: 2,
+	            transcript_count: 2,
+	          },
+	        },
+	      },
+	    }),
     event("e2", "2026-07-04T12:01:00Z", {
       action: "node_task_succeeded",
       workflow_id: "wf-a",
@@ -1198,9 +1212,15 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
   assert.deepEqual(activities[1].retryableNodeRunIds, ["node-run-verify"]);
   assert.equal(activities[1].latestAttempt, 2);
   assert.equal(activities[1].latestPhase, "Verification");
-  assert.equal(activities[1].latestAgentType, "code-modernization:legacy-analyst");
-  assert.equal(activities[1].commandName, "modernize-harden");
-  assert.equal(activities[1].recoverySuggestedActions.length, 4);
+	  assert.equal(activities[1].latestAgentType, "code-modernization:legacy-analyst");
+	  assert.equal(activities[1].commandName, "modernize-harden");
+	  assert.equal(activities[1].workflowSource, "file");
+	  assert.equal(activities[1].workflowFilePath, "/Users/test/.claude/workflows/modernize-harden.js");
+	  assert.equal(activities[1].workflowTracePath, "/Users/test/.claude/projects/nexus/workflows/run-claude.json");
+	  assert.equal(activities[1].workflowClaudeRunId, "claude-run-1");
+	  assert.equal(activities[1].workflowSubagentCount, 2);
+	  assert.equal(activities[1].workflowTranscriptCount, 2);
+	  assert.equal(activities[1].recoverySuggestedActions.length, 4);
   assert.equal(activities[1].recoverySuggestion.sourceAction, "retry_workflow_node");
   assert.equal(activities[1].recoverySuggestion.phase, "Verification");
   assert.equal(activities[1].recoverySuggestedActions[1].nodeContexts[0].agentType, "general-purpose");

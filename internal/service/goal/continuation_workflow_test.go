@@ -26,6 +26,18 @@ func TestWorkflowContinuationSummaryIncludesReadyToCallToolHints(t *testing.T) {
 				"recovery_state":       "retryable_node",
 				"recovery_next_action": "retry_workflow_node",
 				"recovery_can_retry":   true,
+				"workflow_provenance": map[string]any{
+					"definition_source": "file",
+					"file_source_type":  "claude_project_run_trace",
+					"file_path":         "/Users/test/.claude/workflows/deep-research.js",
+					"trace_path":        "/Users/test/.claude/projects/nexus/workflows/run-claude.json",
+					"subagent_count":    2,
+					"transcript_count":  2,
+					"capabilities":      []string{"agent", "parallel"},
+					"claude_trace": map[string]any{
+						"run_id": "claude-run-1",
+					},
+				},
 				"recovery_suggested_actions": []map[string]any{
 					{
 						"action":      "retry_workflow_node",
@@ -43,6 +55,7 @@ func TestWorkflowContinuationSummaryIncludesReadyToCallToolHints(t *testing.T) {
 				"phase Verify",
 				"dispatch_phase Verification",
 				"agent_type code-modernization:legacy-analyst",
+				"provenance source file file_type claude_project_run_trace file /Users/test/.claude/workflows/deep-research.js trace /Users/test/.claude/projects/nexus/workflows/run-claude.json claude_run claude-run-1 subagents 2 transcripts 2 workflow_capabilities agent,parallel",
 				"suggested_actions retry_workflow_node tool retry_workflow_node priority 10 kind primary node node-failed phase Verification agent_type code-modernization:legacy-analyst args {\"node_run_id\":\"node-failed\",\"run_id\":\"run-retry\"}",
 				"inspect_tool mcp__nexus_workflow__get_workflow_run args {\"run_id\":\"run-retry\"}",
 				"next_tool mcp__nexus_workflow__retry_workflow_node args",

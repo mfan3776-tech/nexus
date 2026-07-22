@@ -1134,6 +1134,9 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["goal_task_id"] = run.GoalTaskID
 	item["summary"] = run.Summary
 	item["error"] = run.Error
+	if run.Provenance != nil {
+		item["workflow_provenance"] = run.Provenance
+	}
 	if decision := workflowRunLaunchDecisionOutput(run.Decision); len(decision) > 0 {
 		item["launch_decision"] = decision
 	}

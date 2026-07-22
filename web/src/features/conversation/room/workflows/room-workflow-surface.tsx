@@ -117,6 +117,7 @@ import type {
   WorkflowNode,
   WorkflowNodeRun,
   WorkflowRunGoalScope,
+  WorkflowRunProvenance,
   WorkflowRun,
   WorkflowRunStatus,
   WorkflowTemplate,
@@ -1556,6 +1557,85 @@ function WorkflowTraceChip({
   );
 }
 
+function WorkflowRunProvenanceStrip({ provenance }: { provenance: WorkflowRunProvenance }) {
+  const { t } = useI18n();
+  const chips = workflow_run_provenance_chips(provenance, {
+    claudeRun: t("room.workflow_run_claude_run"),
+    file: t("room.workflow_source_file"),
+    saved: t("room.workflow_source_saved"),
+    script: t("room.workflow_run_script"),
+    subagents: t("room.workflow_claude_trace_subagents"),
+    trace: t("room.workflow_run_trace"),
+    transcripts: t("room.workflow_claude_trace_transcripts"),
+  });
+  if (chips.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-2 flex min-w-0 flex-wrap gap-1.5">
+      {chips.map((chip) => (
+        <WorkflowTraceChip
+          key={chip.key}
+          label={chip.label}
+          value={chip.value}
+          wide={chip.wide}
+        />
+      ))}
+    </div>
+  );
+}
+
+function workflow_run_provenance_chips(
+  provenance: WorkflowRunProvenance,
+  labels: {
+    claudeRun: string;
+    file: string;
+    saved: string;
+    script: string;
+    subagents: string;
+    trace: string;
+    transcripts: string;
+  },
+): Array<{ key: string; label: string; value: string; wide?: boolean }> {
+  const chips: Array<{ key: string; label: string; value: string; wide?: boolean }> = [];
+  const source_label = provenance.definition_source === "file"
+    ? labels.file
+    : provenance.definition_source
+      ? provenance.definition_source
+      : labels.saved;
+  chips.push({
+    key: "source",
+    label: source_label,
+    value: provenance.title || provenance.name || provenance.workflow_id || provenance.command_name || "workflow",
+  });
+  const script_path = provenance.source_script_path || provenance.script_path;
+  if (script_path) {
+    chips.push({ key: "script", label: labels.script, value: script_path, wide: true });
+  } else if (provenance.file_path) {
+    chips.push({ key: "file", label: labels.file, value: provenance.file_path, wide: true });
+  }
+  if (provenance.trace_path) {
+    chips.push({ key: "trace", label: labels.trace, value: provenance.trace_path, wide: true });
+  }
+  const claude_run_id = provenance.claude_trace?.run_id;
+  if (claude_run_id) {
+    chips.push({ key: "claude_run", label: labels.claudeRun, value: claude_run_id });
+  }
+  const subagent_count = workflow_number_value(
+    provenance.subagent_count ?? provenance.claude_trace?.subagents?.agent_count ?? provenance.claude_trace?.agent_count,
+  );
+  if (subagent_count !== null && subagent_count > 0) {
+    chips.push({ key: "subagents", label: labels.subagents, value: format_workflow_count(subagent_count) });
+  }
+  const transcript_count = workflow_number_value(
+    provenance.transcript_count ?? provenance.claude_trace?.subagents?.transcript_count,
+  );
+  if (transcript_count !== null && transcript_count > 0) {
+    chips.push({ key: "transcripts", label: labels.transcripts, value: format_workflow_count(transcript_count) });
+  }
+  return chips;
+}
+
 function WorkflowNodeRail({ nodes }: { nodes: WorkflowNode[] }) {
   const { t } = useI18n();
   if (nodes.length === 0) {
@@ -1934,6 +2014,9 @@ function WorkflowRunItem({
           </span>
         </div>
       ) : null}
+      {run.workflow_provenance ? (
+        <WorkflowRunProvenanceStrip provenance={run.workflow_provenance} />
+      ) : null}
       {node_runs.length > 0 ? (
         <>
           <div className="mt-2 flex items-center justify-between gap-2">
@@ -2038,6 +2121,11 @@ function WorkflowRunItem({
             <summary className="cursor-pointer select-none text-[10.5px] font-semibold uppercase text-(--text-soft)">
               {t("room.workflow_run_detail")}
             </summary>
+            {run.workflow_provenance?.claude_trace ? (
+              <div className="mt-2 border-t border-(--divider-subtle-color) pt-2">
+                <WorkflowClaudeTracePanel trace={run.workflow_provenance.claude_trace} />
+              </div>
+            ) : null}
             <WorkflowNodeRunDetailList nodeRuns={node_runs} relatedRuns={relatedRuns} />
             <WorkflowCompletedResultList rows={completed_result_rows} />
             <WorkflowRunStateList rows={state_rows} />
