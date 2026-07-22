@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
@@ -192,6 +193,20 @@ func workflowValidateHumanCheckpointSchemaValue(value any, schema map[string]any
 			return []string{path + " object"}
 		}
 		return workflowValidateHumanCheckpointObjectSchema(record, schema, path)
+	case "array":
+		items, ok := value.([]any)
+		if !ok {
+			return []string{path + " array"}
+		}
+		itemSchema, ok := workflowMap(schema["items"])
+		if !ok || len(itemSchema) == 0 {
+			return nil
+		}
+		issues := []string{}
+		for index, item := range items {
+			issues = append(issues, workflowValidateHumanCheckpointSchemaValue(item, itemSchema, path+"["+strconv.Itoa(index)+"]")...)
+		}
+		return issues
 	case "string":
 		if _, ok := value.(string); !ok {
 			return []string{path + " string"}

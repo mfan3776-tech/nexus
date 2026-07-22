@@ -420,6 +420,226 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	}
 }
 
+func TestWorkflowRoomTaskEventSchemaValidationFailsInvalidStructuredOutput(t *testing.T) {
+	schema := map[string]any{
+		"type":     "object",
+		"required": []any{"findings"},
+		"properties": map[string]any{
+			"findings": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []any{"title", "severity"},
+					"properties": map[string]any{
+						"title":    map[string]any{"type": "string"},
+						"severity": map[string]any{"enum": []any{"High", "Low"}},
+					},
+				},
+			},
+		},
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-schema",
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-schema",
+				NodeKey:   "find",
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				Input:     map[string]any{"schema": schema},
+			},
+		},
+	}
+	event := workflowRoomTaskEvent{
+		TaskID:    "task-schema",
+		NodeRunID: "node-schema",
+		Status:    protocol.WorkflowNodeRunStatusSucceeded,
+		StatusRaw: "completed",
+		Output: map[string]any{
+			"content": `{"findings":[{"title":12,"severity":"Medium"}]}`,
+		},
+	}
+
+	validated := workflowRoomTaskEventWithSchemaValidation(run, event, "")
+	if validated.Status != protocol.WorkflowNodeRunStatusFailed ||
+		validated.StatusRaw != "schema_invalid" ||
+		!strings.Contains(validated.Error, "output.findings[0].title string") ||
+		!strings.Contains(validated.Error, "output.findings[0].severity enum") {
+		t.Fatalf("validated event = %+v", validated)
+	}
+	validation, _ := workflowMap(validated.Output["schema_validation"])
+	issues, _ := validation["issues"].([]string)
+	if workflowString(validation["status"]) != "failed" ||
+		!workflowStringSliceContains(issues, "output.findings[0].title string") ||
+		!workflowStringSliceContains(issues, "output.findings[0].severity enum") {
+		t.Fatalf("schema validation output = %+v", validated.Output)
+	}
+}
+
+func TestWorkflowRoomTaskEventSchemaValidationAcceptsFencedStructuredOutput(t *testing.T) {
+	schema := map[string]any{
+		"type":     "object",
+		"required": []any{"findings"},
+		"properties": map[string]any{
+			"findings": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []any{"title", "severity"},
+					"properties": map[string]any{
+						"title":    map[string]any{"type": "string"},
+						"severity": map[string]any{"enum": []any{"High", "Low"}},
+					},
+				},
+			},
+		},
+	}
+	run := protocol.WorkflowRun{
+		RunID: "run-schema",
+		NodeRuns: []protocol.WorkflowNodeRun{
+			{
+				NodeRunID: "node-schema",
+				NodeKey:   "find",
+				Status:    protocol.WorkflowNodeRunStatusRunning,
+				Input:     map[string]any{"schema": schema},
+			},
+		},
+	}
+	event := workflowRoomTaskEvent{
+		TaskID:    "task-schema",
+		NodeRunID: "node-schema",
+		Status:    protocol.WorkflowNodeRunStatusSucceeded,
+		StatusRaw: "completed",
+		Output: map[string]any{
+			"content": "```json\n{\"findings\":[{\"title\":\"SQL injection\",\"severity\":\"High\"}]}\n```",
+		},
+	}
+
+	validated := workflowRoomTaskEventWithSchemaValidation(run, event, "")
+	if validated.Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		validated.Error != "" ||
+		validated.Output["schema_validation"] != nil {
+		t.Fatalf("validated event = %+v", validated)
+	}
+}
+
+func TestWorkflowRoomTaskObserverPersistsSchemaInvalidOutputAsFailedNode(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 9, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-schema-%d", prefix, idCounter)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	schema := map[string]any{
+		"type":     "object",
+		"required": []any{"findings"},
+		"properties": map[string]any{
+			"findings": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []any{"title"},
+					"properties": map[string]any{
+						"title": map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+	}
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
+		if len(run.NodeRuns) > 0 && workflowNodeRunStatusTerminal(run.NodeRuns[0].Status) {
+			return workflowScriptResult{Value: map[string]any{"status": "failed"}}, nil
+		}
+		return workflowScriptResult{
+			AgentCalls: []workflowScriptAgentCall{
+				{
+					Key:    "v2:find",
+					Prompt: "find security issues",
+					Label:  "find",
+					Schema: schema,
+					Metadata: map[string]string{
+						"node_key":    "find",
+						"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "find"),
+					},
+				},
+			},
+		}, nil
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "schema-flow",
+		Title:       "Schema flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "find", Title: "Find", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 || room.requests[0].EventObserver == nil {
+		t.Fatalf("room requests = %+v", room.requests)
+	}
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"content": `{"findings":[{}]}`,
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-schema-invalid",
+				"status":  "completed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 9, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+
+	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedRun.NodeRuns) != 1 ||
+		updatedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusFailed ||
+		!strings.Contains(updatedRun.NodeRuns[0].Error, "output.findings[0].title required") {
+		t.Fatalf("node run after schema invalid completion = %+v", updatedRun.NodeRuns)
+	}
+	validation, _ := workflowMap(updatedRun.NodeRuns[0].Output["schema_validation"])
+	issues, _ := validation["issues"].([]any)
+	if workflowString(validation["status"]) != "failed" ||
+		len(issues) != 1 ||
+		workflowString(issues[0]) != "output.findings[0].title required" {
+		t.Fatalf("schema validation output = %+v", updatedRun.NodeRuns[0].Output)
+	}
+	if updatedRun.Recovery == nil ||
+		!updatedRun.Recovery.CanRetry ||
+		len(updatedRun.Recovery.RetryableNodeRunIDs) != 1 ||
+		updatedRun.Recovery.RetryableNodeRunIDs[0] != updatedRun.NodeRuns[0].NodeRunID {
+		t.Fatalf("recovery = %+v", updatedRun.Recovery)
+	}
+}
+
 func TestWorkflowAgentTypeTargetsRoomMemberAndRetryPreservesTarget(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)

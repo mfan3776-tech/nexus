@@ -45,6 +45,7 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 		if err != nil || currentRun == nil || currentRun.Status == protocol.WorkflowRunStatusCancelled {
 			return
 		}
+		taskEvent = workflowRoomTaskEventWithSchemaValidation(*currentRun, taskEvent, preferred)
 		startedAt := taskEvent.EventTime
 		var finishedAt *time.Time
 		if workflowNodeRunStatusTerminal(taskEvent.Status) {
@@ -309,6 +310,74 @@ func workflowTaskError(status protocol.WorkflowNodeRunStatus, statusRaw string, 
 		return content
 	}
 	return statusRaw
+}
+
+func workflowRoomTaskEventWithSchemaValidation(
+	run protocol.WorkflowRun,
+	taskEvent workflowRoomTaskEvent,
+	preferredNodeRunID string,
+) workflowRoomTaskEvent {
+	if taskEvent.Status != protocol.WorkflowNodeRunStatusSucceeded {
+		return taskEvent
+	}
+	nodeRun, ok := workflowRoomTaskEventNodeRun(run, taskEvent, preferredNodeRunID)
+	if !ok {
+		return taskEvent
+	}
+	issues := workflowValidateWorkflowNodeRunOutputSchema(nodeRun, taskEvent.Output)
+	if len(issues) == 0 {
+		return taskEvent
+	}
+	next := taskEvent
+	next.Status = protocol.WorkflowNodeRunStatusFailed
+	next.StatusRaw = "schema_invalid"
+	next.Error = "Workflow node output does not match schema: " + strings.Join(issues, ", ")
+	next.Output = cloneMap(taskEvent.Output)
+	next.Output["schema_validation"] = map[string]any{
+		"status": "failed",
+		"issues": issues,
+	}
+	return next
+}
+
+func workflowRoomTaskEventNodeRun(
+	run protocol.WorkflowRun,
+	taskEvent workflowRoomTaskEvent,
+	preferredNodeRunID string,
+) (protocol.WorkflowNodeRun, bool) {
+	for _, nodeRunID := range []string{taskEvent.NodeRunID, preferredNodeRunID} {
+		if nodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRunID); ok {
+			return nodeRun, true
+		}
+	}
+	taskID := strings.TrimSpace(taskEvent.TaskID)
+	if taskID != "" {
+		for _, nodeRun := range run.NodeRuns {
+			if strings.TrimSpace(nodeRun.TaskID) == taskID {
+				return nodeRun, true
+			}
+		}
+	}
+	nodeKey := strings.TrimSpace(taskEvent.NodeKey)
+	if nodeKey != "" {
+		for _, nodeRun := range run.NodeRuns {
+			if strings.TrimSpace(nodeRun.NodeKey) == nodeKey && workflowNodeRunStatusActive(nodeRun.Status) {
+				return nodeRun, true
+			}
+		}
+	}
+	return protocol.WorkflowNodeRun{}, false
+}
+
+func workflowValidateWorkflowNodeRunOutputSchema(nodeRun protocol.WorkflowNodeRun, output map[string]any) []string {
+	schema, ok := workflowMap(nodeRun.Input["schema"])
+	if !ok || len(schema) == 0 {
+		return nil
+	}
+	candidate := nodeRun
+	candidate.Output = cloneMap(output)
+	value := workflowNodeRunResultValue(candidate)
+	return workflowValidateHumanCheckpointSchemaValue(value, cloneMap(schema), "output")
 }
 
 func workflowRoomEventTime(event protocol.EventMessage, fallback time.Time) time.Time {
