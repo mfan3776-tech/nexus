@@ -190,6 +190,8 @@ export const zhConversationMessages = {
   "room.workflow_launch_decision_current_goal_runs": "当前 Goal 运行",
   "room.workflow_launch_decision_match": "匹配",
   "room.workflow_launch_decision_next_tools": "下一步工具",
+  "room.workflow_launch_decision_not_checked": "未检查",
+  "room.workflow_launch_decision_preflight": "启动前检查",
   "room.workflow_launch_decision_score": "分数",
   "room.workflow_launch_decision_trigger": "触发",
   "room.workflow_launch_decision_workflow": "Workflow",

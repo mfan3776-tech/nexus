@@ -193,6 +193,8 @@ export const enConversationMessages = {
   "room.workflow_launch_decision_current_goal_runs": "Current Goal runs",
   "room.workflow_launch_decision_match": "Match",
   "room.workflow_launch_decision_next_tools": "Next tools",
+  "room.workflow_launch_decision_not_checked": "not checked",
+  "room.workflow_launch_decision_preflight": "Preflight",
   "room.workflow_launch_decision_score": "score",
   "room.workflow_launch_decision_trigger": "Trigger",
   "room.workflow_launch_decision_workflow": "Workflow",

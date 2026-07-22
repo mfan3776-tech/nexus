@@ -1808,6 +1808,8 @@ function WorkflowRunItem({
     currentGoalRuns: t("room.workflow_launch_decision_current_goal_runs"),
     match: t("room.workflow_launch_decision_match"),
     nextTools: t("room.workflow_launch_decision_next_tools"),
+    notChecked: t("room.workflow_launch_decision_not_checked"),
+    preflight: t("room.workflow_launch_decision_preflight"),
     score: t("room.workflow_launch_decision_score"),
     trigger: t("room.workflow_launch_decision_trigger"),
     workflow: t("room.workflow_launch_decision_workflow"),

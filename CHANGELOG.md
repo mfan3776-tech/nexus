@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Routed Room Workflow slash-command launches through the shared recommendation preflight so current-Goal duplicate runs open the Workflow surface for recovery instead of starting another run, while new runs persist the recommendation decision snapshot.
 - Focused existing Workflow runs from Room slash-command preflight so duplicate current-Goal launches land directly on the recoverable run in the Workflow surface.
 - Surfaced Workflow launch decision snapshots in Room run details and model-visible run details so users and agents can audit the recommendation, current-Goal preflight, and next-tool evidence behind a run.
+- Surfaced direct MCP `start_workflow` preflight state in Room run launch decisions so users can tell when a run was started without duplicate-run recommendation preflight.
 - Added runtime helper and recovery rule contracts to Workflow templates so UI and model-facing tools can explain how reusable JS workflows dispatch subagents, call tools, pause, resume, and retry.
 - Added a Workflow composition template that launches a child reusable workflow through `slash(...)` and synthesizes the child result back into the parent Room/Goal context.
 - Added a Claude-style Workflow command center and runtime contract panel in the Room Workflow surface so reusable command, live run, recovery, helper, and rule evidence is visible before reading the JS script.

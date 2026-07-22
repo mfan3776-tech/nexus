@@ -382,6 +382,66 @@ test("Workflow slash-command preflight records unbound Room runs without Goal-sp
   assert.match(rows.find((row) => row.key === "workflow_runs")?.value ?? "", /1 checked/);
 });
 
+test("Workflow launch decision rows expose direct MCP start preflight state", async () => {
+  const {
+    workflowRunLaunchDecisionRows,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/room/workflows/room-workflow-decision-model.ts",
+  );
+
+  const rows = workflowRunLaunchDecisionRows({
+    decision: {
+      workflow_recommendation: {
+        preflight: {
+          checked: false,
+          goal_scope: "unbound",
+          reason: "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight.",
+          recommended_tool: "recommend_workflows",
+        },
+        scope: {
+          conversation_id: "conversation-1",
+          goal_scope: "unbound",
+          room_id: "room-1",
+        },
+        selected: {
+          name: "release-orchestrator",
+          suggested_next_tools: [
+            {
+              args: { name: "release-orchestrator" },
+              name: "start_workflow",
+              reason: "Already launched through model-visible start_workflow.",
+            },
+          ],
+        },
+        trigger: "mcp_start_workflow",
+      },
+    },
+  }, {
+    checked: "checked",
+    currentGoalRuns: "Current Goal runs",
+    match: "Match",
+    nextTools: "Next tools",
+    notChecked: "not checked",
+    preflight: "Preflight",
+    score: "score",
+    trigger: "Trigger",
+    workflow: "Workflow",
+    workflowRuns: "Workflow runs",
+  });
+
+  assert.deepEqual(rows.map((row) => row.key), [
+    "trigger",
+    "workflow",
+    "preflight",
+    "next_tools",
+  ]);
+  assert.equal(rows.find((row) => row.key === "workflow")?.value, "release-orchestrator");
+  assert.equal(rows.find((row) => row.key === "preflight")?.label, "Preflight");
+  assert.match(rows.find((row) => row.key === "preflight")?.value ?? "", /not checked/);
+  assert.match(rows.find((row) => row.key === "preflight")?.value ?? "", /recommend_workflows/);
+  assert.match(rows.find((row) => row.key === "next_tools")?.value ?? "", /start_workflow/);
+});
+
 test("Workflow command center summarizes live runs and runtime contracts", async () => {
   const {
     workflowCommandCenterMetrics,

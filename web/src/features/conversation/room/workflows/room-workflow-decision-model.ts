@@ -11,6 +11,8 @@ export interface WorkflowLaunchDecisionLabels {
   currentGoalRuns: string;
   match: string;
   nextTools: string;
+  notChecked?: string;
+  preflight?: string;
   score: string;
   trigger: string;
   workflow: string;
@@ -25,6 +27,12 @@ export interface WorkflowLaunchDecisionRow {
 }
 
 interface WorkflowLaunchDecisionSnapshot {
+  preflight?: {
+    checked?: unknown;
+    goal_scope?: unknown;
+    reason?: unknown;
+    recommended_tool?: unknown;
+  };
   run_preflight?: {
     count?: unknown;
     goal_scope?: unknown;
@@ -84,6 +92,23 @@ export function workflowRunLaunchDecisionRows(
       key: "match",
       label: labels.match,
       value: [confidence, score !== null ? `${labels.score} ${score}` : ""].filter(Boolean).join(", "),
+    });
+  }
+  const directPreflight = snapshot.preflight;
+  if (directPreflight) {
+    const checked = workflowDecisionBoolean(directPreflight.checked);
+    const goalScope = workflowDecisionString(directPreflight.goal_scope);
+    const recommendedTool = workflowDecisionString(directPreflight.recommended_tool);
+    const reason = workflowDecisionString(directPreflight.reason);
+    rows.push({
+      key: "preflight",
+      label: labels.preflight ?? labels.workflowRuns ?? labels.currentGoalRuns,
+      title: reason,
+      value: [
+        checked === true ? labels.checked : checked === false ? labels.notChecked ?? "not checked" : "",
+        workflowDecisionReadableIdentifier(goalScope),
+        recommendedTool,
+      ].filter(Boolean).join(", "),
     });
   }
   const preflight = snapshot.run_preflight ?? snapshot.current_goal_run_preflight;
@@ -146,6 +171,10 @@ function workflowDecisionString(value: unknown): string {
 
 function workflowDecisionNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function workflowDecisionBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
 }
 
 function workflowDecisionReadableIdentifier(value: string): string {
