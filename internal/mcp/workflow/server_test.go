@@ -1880,12 +1880,14 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 							"checkpoint": "approval",
 							"phase":      "Review",
 							"prompt":     "Approve continuation",
+							"schema":     map[string]any{"type": "object"},
 						}},
 						"state": map[string]any{
 							"__human_checkpoints": map[string]any{
 								"human:approval": map[string]any{
 									"status": "waiting",
 									"prompt": "Approve continuation",
+									"schema": map[string]any{"type": "object"},
 								},
 							},
 						},
@@ -2108,12 +2110,14 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 	}
 	humanRecovery := workflowRunItemByID(t, items, "run-human")["recovery"].(map[string]any)
 	waitingHuman := humanRecovery["waiting_human_checkpoint"].(map[string]any)
+	waitingHumanSchema := waitingHuman["schema"].(map[string]any)
 	humanSuggestedTools := humanRecovery["suggested_tools"].([]any)
 	resumeArgs := humanSuggestedTools[0].(map[string]any)["args"].(map[string]any)
 	if humanRecovery["state"] != "waiting_for_human" ||
 		humanRecovery["next_action"] != "resume_workflow" ||
 		waitingHuman["key"] != "human:approval" ||
 		waitingHuman["prompt"] != "Approve continuation" ||
+		waitingHumanSchema["type"] != "object" ||
 		resumeArgs["checkpoint_key"] != "human:approval" {
 		t.Fatalf("human checkpoint recovery 摘要不正确: recovery=%+v suggested=%+v", humanRecovery, humanSuggestedTools)
 	}

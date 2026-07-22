@@ -146,7 +146,7 @@ func workflowHumanCallSummaries(calls []workflowScriptHumanCall) []map[string]an
 	}
 	result := make([]map[string]any, 0, len(calls))
 	for index, call := range calls {
-		result = append(result, map[string]any{
+		item := map[string]any{
 			"index":      index,
 			"key":        call.Key,
 			"label":      call.Label,
@@ -154,7 +154,11 @@ func workflowHumanCallSummaries(calls []workflowScriptHumanCall) []map[string]an
 			"phase":      call.Phase,
 			"prompt":     call.Prompt,
 			"metadata":   cloneMap(call.StructuredMetadata),
-		})
+		}
+		if len(call.Schema) > 0 {
+			item["schema"] = cloneMap(call.Schema)
+		}
+		result = append(result, item)
 	}
 	return result
 }

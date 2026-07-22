@@ -4193,11 +4193,21 @@ func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 							"key":        "approve",
 							"checkpoint": "Approval",
 							"phase":      "Review",
+							"schema": map[string]any{
+								"type":       "object",
+								"properties": map[string]any{"approved": map[string]any{"type": "boolean"}},
+							},
 						},
 					},
 					"state": map[string]any{
 						"__human_checkpoints": map[string]any{
-							"approve": map[string]any{"status": "waiting"},
+							"approve": map[string]any{
+								"status": "waiting",
+								"schema": map[string]any{
+									"type":       "object",
+									"properties": map[string]any{"approved": map[string]any{"type": "boolean"}},
+								},
+							},
 						},
 					},
 				},
@@ -4214,7 +4224,9 @@ func TestWorkflowRunWithRecoverySummarizesWaitingHumanCheckpoint(t *testing.T) {
 		!decorated.Recovery.CanResume {
 		t.Fatalf("recovery = %+v", decorated.Recovery)
 	}
-	if workflowString(decorated.Recovery.WaitingHumanCheckpoint["key"]) != "approve" {
+	schema, _ := workflowMap(decorated.Recovery.WaitingHumanCheckpoint["schema"])
+	if workflowString(decorated.Recovery.WaitingHumanCheckpoint["key"]) != "approve" ||
+		workflowString(schema["type"]) != "object" {
 		t.Fatalf("waiting human checkpoint = %+v", decorated.Recovery.WaitingHumanCheckpoint)
 	}
 	action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "resume_human_checkpoint")
@@ -4732,6 +4744,7 @@ const approval = await human("Approve " + input.topic, {
   key: "approval",
   label: "approval",
   phase: "Review",
+  schema: { type: "object", properties: { note: { type: "string" } } },
   metadata: { topic: input.topic },
 });
 state("approval_note", approval.note || String(approval));
@@ -4750,13 +4763,16 @@ return { status: "succeeded", summary: state("approval_note") };`,
 	if !result.Pending ||
 		len(result.HumanCalls) != 1 ||
 		result.HumanCalls[0].Key != "human:approval" ||
-		result.HumanCalls[0].Prompt != "Approve release" {
+		result.HumanCalls[0].Prompt != "Approve release" ||
+		workflowString(result.HumanCalls[0].Schema["type"]) != "object" {
 		t.Fatalf("human checkpoint result = %+v", result)
 	}
 	checkpoints, _ := workflowMap(result.State["__human_checkpoints"])
 	approval, _ := workflowMap(checkpoints["human:approval"])
+	schema, _ := workflowMap(approval["schema"])
 	if workflowString(approval["status"]) != "waiting" ||
-		workflowString(approval["prompt"]) != "Approve release" {
+		workflowString(approval["prompt"]) != "Approve release" ||
+		workflowString(schema["type"]) != "object" {
 		t.Fatalf("human checkpoint state = %+v", result.State)
 	}
 

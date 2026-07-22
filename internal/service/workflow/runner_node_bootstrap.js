@@ -580,16 +580,20 @@ async function main() {
       }
     }
 
+    const checkpoint_state = {
+      status: "waiting",
+      prompt: call.prompt,
+      label: call.label,
+      checkpoint: call.checkpoint,
+      phase: call.phase,
+      metadata: call.metadata,
+    };
+    if (call.schema !== null && call.schema !== undefined) {
+      checkpoint_state.schema = call.schema;
+    }
     workflow_state.__human_checkpoints = {
       ...checkpoints_state,
-      [call.key]: {
-        status: "waiting",
-        prompt: call.prompt,
-        label: call.label,
-        checkpoint: call.checkpoint,
-        phase: call.phase,
-        metadata: call.metadata,
-      },
+      [call.key]: checkpoint_state,
     };
     if (!human_call_keys.has(call.key)) {
       human_calls.push(call);

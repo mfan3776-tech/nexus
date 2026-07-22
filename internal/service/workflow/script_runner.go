@@ -410,6 +410,9 @@ func normalizeWorkflowScriptHumanCalls(calls []workflowScriptHumanCall) []workfl
 		call.Label = strings.TrimSpace(call.Label)
 		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
 		call.Phase = strings.TrimSpace(call.Phase)
+		if len(call.Schema) > 0 {
+			call.Schema = cloneMap(call.Schema)
+		}
 		call.StructuredMetadata = normalizeWorkflowScriptStructuredMetadata(call.StructuredMetadata)
 		call.Metadata = normalizeWorkflowScriptStringMetadata(call.Metadata)
 		if len(call.Metadata) == 0 && len(call.StructuredMetadata) > 0 {
