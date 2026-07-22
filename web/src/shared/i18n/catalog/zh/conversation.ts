@@ -173,6 +173,7 @@ export const zhConversationMessages = {
   "room.workflow_human_response": "响应",
   "room.workflow_human_response_placeholder": "JSON 或文本响应",
   "room.workflow_human_raw_response": "原始响应",
+  "room.workflow_human_response_invalid": "请补全断点响应：{fields}",
   "room.workflow_human_structured_response": "结构化响应",
   "room.workflow_recover_stale_node": "恢复卡住节点",
   "room.workflow_cancel_run": "取消运行",

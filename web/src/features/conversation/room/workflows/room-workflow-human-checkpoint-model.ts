@@ -21,6 +21,17 @@ export interface WorkflowHumanCheckpointResponseInput {
   response?: unknown;
 }
 
+export interface WorkflowHumanCheckpointResponseIssue {
+  code: "invalid_enum" | "invalid_number" | "invalid_object" | "invalid_type" | "required";
+  key: string;
+  title: string;
+}
+
+export interface WorkflowHumanCheckpointResponseValidation {
+  issues: WorkflowHumanCheckpointResponseIssue[];
+  valid: boolean;
+}
+
 export type WorkflowHumanCheckpointResponseFieldKind = "checkbox" | "number" | "select" | "text";
 
 export interface WorkflowHumanCheckpointResponseField {
@@ -68,6 +79,69 @@ export function parseWorkflowHumanCheckpointResponseDraft(raw: string): Workflow
       response: trimmed,
     };
   }
+}
+
+export function workflowHumanCheckpointResponseInputFromDraft(
+  checkpoint: WorkflowHumanCheckpointSurface,
+  raw: string,
+): WorkflowHumanCheckpointResponseInput {
+  if (!raw.trim() && workflowHumanCheckpointResponseFields(checkpoint).length > 0) {
+    return { hasResponse: true, response: {} };
+  }
+  return parseWorkflowHumanCheckpointResponseDraft(raw);
+}
+
+export function validateWorkflowHumanCheckpointResponseDraft(
+  checkpoint: WorkflowHumanCheckpointSurface,
+  raw: string,
+): WorkflowHumanCheckpointResponseValidation {
+  const fields = workflowHumanCheckpointResponseFields(checkpoint);
+  if (fields.length === 0) {
+    return { issues: [], valid: true };
+  }
+  const parsed = workflowHumanCheckpointResponseInputFromDraft(checkpoint, raw);
+  const response = workflowRecord(parsed.response);
+  if (!response) {
+    const issue = {
+      code: "invalid_object" as const,
+      key: "__response",
+      title: checkpoint.label || checkpoint.checkpoint || checkpoint.key || "response",
+    };
+    return { issues: [issue], valid: false };
+  }
+  const issues: WorkflowHumanCheckpointResponseIssue[] = [];
+  for (const field of fields) {
+    const value = response[field.key];
+    if (workflowHumanCheckpointFieldMissing(value)) {
+      if (field.required) {
+        issues.push({ code: "required", key: field.key, title: field.title });
+      }
+      continue;
+    }
+    switch (field.kind) {
+      case "checkbox":
+        if (typeof value !== "boolean") {
+          issues.push({ code: "invalid_type", key: field.key, title: field.title });
+        }
+        break;
+      case "number":
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          issues.push({ code: "invalid_number", key: field.key, title: field.title });
+        }
+        break;
+      case "select":
+        if (!field.options.includes(String(value))) {
+          issues.push({ code: "invalid_enum", key: field.key, title: field.title });
+        }
+        break;
+      case "text":
+        if (typeof value !== "string") {
+          issues.push({ code: "invalid_type", key: field.key, title: field.title });
+        }
+        break;
+    }
+  }
+  return { issues, valid: issues.length === 0 };
 }
 
 export function workflowHumanCheckpointResponseFields(
@@ -219,4 +293,8 @@ function workflowHumanCheckpointFieldTitle(key: string): string {
 function workflowResponseDraftRecord(raw: string): Record<string, unknown> | null {
   const parsed = parseWorkflowHumanCheckpointResponseDraft(raw);
   return workflowRecord(parsed.response);
+}
+
+function workflowHumanCheckpointFieldMissing(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
 }

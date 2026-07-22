@@ -81,11 +81,13 @@ import {
   type WorkflowLaunchDecisionRow,
 } from "./room-workflow-decision-model";
 import {
-  parseWorkflowHumanCheckpointResponseDraft,
   updateWorkflowHumanCheckpointResponseDraft,
+  validateWorkflowHumanCheckpointResponseDraft,
   workflowHumanCheckpointFromRun,
+  workflowHumanCheckpointResponseInputFromDraft,
   workflowHumanCheckpointResponseFields,
   workflowHumanCheckpointResponseFieldValue,
+  type WorkflowHumanCheckpointResponseIssue,
   type WorkflowHumanCheckpointResponseField,
   type WorkflowHumanCheckpointResponseInput,
   type WorkflowHumanCheckpointSurface,
@@ -480,6 +482,11 @@ export function RoomWorkflowSurface({
     });
   };
 
+  const handle_human_checkpoint_response_invalid = (issues: WorkflowHumanCheckpointResponseIssue[]) => {
+    const fields = issues.map((issue) => issue.title).filter((title) => title.trim()).join(", ");
+    set_error_message(t("room.workflow_human_response_invalid", { fields }));
+  };
+
   const handle_resume_run = async (
     run: WorkflowRun,
     response_input?: WorkflowHumanCheckpointResponseInput,
@@ -693,6 +700,7 @@ export function RoomWorkflowSurface({
             onResumeRun={(run, response_input) => void handle_resume_run(run, response_input)}
             humanCheckpointResponseDrafts={human_checkpoint_response_drafts}
             onHumanCheckpointResponseChange={handle_human_checkpoint_response_change}
+            onHumanCheckpointResponseInvalid={handle_human_checkpoint_response_invalid}
             onPauseRun={(run) => void handle_pause_run(run)}
             onCancelRun={(run) => void handle_cancel_run(run)}
             onRedispatchActiveRun={(run) => void handle_redispatch_active_run(run)}
@@ -929,6 +937,7 @@ function WorkflowDetail({
   onResumeRun,
   humanCheckpointResponseDrafts,
   onHumanCheckpointResponseChange,
+  onHumanCheckpointResponseInvalid,
   onPauseRun,
   onCancelRun,
   onRedispatchActiveRun,
@@ -950,6 +959,7 @@ function WorkflowDetail({
   onResumeRun: (run: WorkflowRun, response_input?: WorkflowHumanCheckpointResponseInput) => void;
   humanCheckpointResponseDrafts: Record<string, string>;
   onHumanCheckpointResponseChange: (run_id: string, value: string) => void;
+  onHumanCheckpointResponseInvalid: (issues: WorkflowHumanCheckpointResponseIssue[]) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
   onRedispatchActiveRun: (run: WorkflowRun) => void;
@@ -1228,6 +1238,7 @@ function WorkflowDetail({
                   isFocused={run.run_id === focusedRunId}
                   onCancelRun={onCancelRun}
                   onHumanCheckpointResponseChange={onHumanCheckpointResponseChange}
+                  onHumanCheckpointResponseInvalid={onHumanCheckpointResponseInvalid}
                   onPauseRun={onPauseRun}
                   onRedispatchActiveRun={onRedispatchActiveRun}
                   onResumeRun={onResumeRun}
@@ -1814,6 +1825,7 @@ function WorkflowRunItem({
   onResumeRun,
   humanCheckpointResponseDraft,
   onHumanCheckpointResponseChange,
+  onHumanCheckpointResponseInvalid,
   onPauseRun,
   onCancelRun,
   onRedispatchActiveRun,
@@ -1830,6 +1842,7 @@ function WorkflowRunItem({
   onResumeRun: (run: WorkflowRun, response_input?: WorkflowHumanCheckpointResponseInput) => void;
   humanCheckpointResponseDraft: string;
   onHumanCheckpointResponseChange: (run_id: string, value: string) => void;
+  onHumanCheckpointResponseInvalid: (issues: WorkflowHumanCheckpointResponseIssue[]) => void;
   onPauseRun: (run: WorkflowRun) => void;
   onCancelRun: (run: WorkflowRun) => void;
   onRedispatchActiveRun: (run: WorkflowRun) => void;
@@ -1869,8 +1882,18 @@ function WorkflowRunItem({
   const can_cancel = workflowRunCanCancelFromSurface(run);
   const human_checkpoint = workflowHumanCheckpointFromRun(run);
   const human_checkpoint_response_input = human_checkpoint
-    ? parseWorkflowHumanCheckpointResponseDraft(humanCheckpointResponseDraft)
+    ? workflowHumanCheckpointResponseInputFromDraft(human_checkpoint, humanCheckpointResponseDraft)
     : undefined;
+  const human_checkpoint_response_validation = human_checkpoint
+    ? validateWorkflowHumanCheckpointResponseDraft(human_checkpoint, humanCheckpointResponseDraft)
+    : { issues: [], valid: true };
+  const resume_human_checkpoint = () => {
+    if (human_checkpoint && !human_checkpoint_response_validation.valid) {
+      onHumanCheckpointResponseInvalid(human_checkpoint_response_validation.issues);
+      return;
+    }
+    onResumeRun(run, human_checkpoint_response_input);
+  };
   useEffect(() => {
     if (!isFocused) {
       return;
@@ -1942,7 +1965,7 @@ function WorkflowRunItem({
                   <button
                     className="inline-flex h-6 max-w-[124px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
                     disabled={resumingRunId === run.run_id}
-                    onClick={() => onResumeRun(run, human_checkpoint_response_input)}
+                    onClick={resume_human_checkpoint}
                     title={resume_label}
                     type="button"
                   >
@@ -2031,7 +2054,8 @@ function WorkflowRunItem({
           disabled={resumingRunId === run.run_id}
           draft={humanCheckpointResponseDraft}
           onDraftChange={(value) => onHumanCheckpointResponseChange(run.run_id, value)}
-          onResume={() => onResumeRun(run, parseWorkflowHumanCheckpointResponseDraft(humanCheckpointResponseDraft))}
+          onResume={resume_human_checkpoint}
+          validationIssues={human_checkpoint_response_validation.issues}
         />
       ) : null}
     </div>
@@ -2044,12 +2068,14 @@ function WorkflowHumanCheckpointPanel({
   draft,
   onDraftChange,
   onResume,
+  validationIssues,
 }: {
   checkpoint: WorkflowHumanCheckpointSurface;
   disabled: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
   onResume: () => void;
+  validationIssues: WorkflowHumanCheckpointResponseIssue[];
 }) {
   const { t } = useI18n();
   const rows = workflow_human_checkpoint_rows(checkpoint, {
@@ -2106,6 +2132,13 @@ function WorkflowHumanCheckpointPanel({
               />
             ))}
           </div>
+        </div>
+      ) : null}
+      {validationIssues.length > 0 ? (
+        <div className="mt-2 rounded-[6px] border border-[color:color-mix(in_srgb,#d97757_34%,var(--divider-subtle-color)_66%)] bg-[color:color-mix(in_srgb,#d97757_8%,transparent)] px-2 py-1.5 text-[10.5px] font-semibold text-[#b45f48]">
+          {t("room.workflow_human_response_invalid", {
+            fields: workflow_human_checkpoint_issue_titles(validationIssues),
+          })}
         </div>
       ) : null}
       {response_fields.length > 0 ? (
@@ -2228,6 +2261,10 @@ function WorkflowHumanCheckpointRawResponseInput({
       />
     </label>
   );
+}
+
+function workflow_human_checkpoint_issue_titles(issues: WorkflowHumanCheckpointResponseIssue[]): string {
+  return issues.map((issue) => issue.title).filter((title) => title.trim()).join(", ");
 }
 
 interface WorkflowHumanCheckpointRow {

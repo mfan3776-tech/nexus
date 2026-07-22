@@ -176,6 +176,7 @@ export const enConversationMessages = {
   "room.workflow_human_response": "Response",
   "room.workflow_human_response_placeholder": "JSON or text response",
   "room.workflow_human_raw_response": "Raw response",
+  "room.workflow_human_response_invalid": "Complete checkpoint response: {fields}",
   "room.workflow_human_structured_response": "Structured response",
   "room.workflow_recover_stale_node": "Recover stuck node",
   "room.workflow_cancel_run": "Cancel run",

@@ -804,7 +804,9 @@ test("Room Workflow human checkpoint model parses resume response drafts", async
   const {
     parseWorkflowHumanCheckpointResponseDraft,
     updateWorkflowHumanCheckpointResponseDraft,
+    validateWorkflowHumanCheckpointResponseDraft,
     workflowHumanCheckpointFromRun,
+    workflowHumanCheckpointResponseInputFromDraft,
     workflowHumanCheckpointResponseFields,
     workflowHumanCheckpointResponseFieldValue,
   } = await server.ssrLoadModule(
@@ -872,12 +874,29 @@ test("Room Workflow human checkpoint model parses resume response drafts", async
     ["risk", "select", false, "risk"],
     ["confidence", "number", false, "confidence"],
   ]);
+  assert.deepEqual(validateWorkflowHumanCheckpointResponseDraft(checkpoint, ""), {
+    issues: [{ code: "required", key: "approved", title: "Approved" }],
+    valid: false,
+  });
   let draft = updateWorkflowHumanCheckpointResponseDraft("", fields[0], true);
   draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[1], "ship it");
   draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[2], "low");
   draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[3], "0.92");
   assert.equal(workflowHumanCheckpointResponseFieldValue(draft, fields[0]), true);
   assert.equal(workflowHumanCheckpointResponseFieldValue(draft, fields[1]), "ship it");
+  assert.deepEqual(validateWorkflowHumanCheckpointResponseDraft(checkpoint, draft), {
+    issues: [],
+    valid: true,
+  });
+  assert.deepEqual(workflowHumanCheckpointResponseInputFromDraft(checkpoint, draft), {
+    hasResponse: true,
+    response: {
+      approved: true,
+      note: "ship it",
+      risk: "low",
+      confidence: 0.92,
+    },
+  });
   assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft(draft), {
     hasResponse: true,
     response: {
@@ -886,6 +905,11 @@ test("Room Workflow human checkpoint model parses resume response drafts", async
       risk: "low",
       confidence: 0.92,
     },
+  });
+  const invalidNumberDraft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[3], "not-a-number");
+  assert.deepEqual(validateWorkflowHumanCheckpointResponseDraft(checkpoint, invalidNumberDraft), {
+    issues: [{ code: "invalid_number", key: "confidence", title: "confidence" }],
+    valid: false,
   });
   assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft('{"approved":true,"note":"ship"}'), {
     hasResponse: true,
