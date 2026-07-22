@@ -177,10 +177,11 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 		Status:         protocol.WorkflowRunStatusPaused,
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
-				NodeRunID: "node-failed",
-				NodeKey:   "verify",
-				Attempt:   1,
-				Status:    protocol.WorkflowNodeRunStatusFailed,
+				NodeRunID:    "node-failed",
+				NodeKey:      "verify",
+				Attempt:      1,
+				Status:       protocol.WorkflowNodeRunStatusFailed,
+				ExecutorType: protocol.WorkflowExecutorTypeAgent,
 				Input: map[string]any{
 					"agent_type":          "code-modernization:legacy-analyst",
 					"phase":               "Verification",
@@ -358,7 +359,82 @@ func workflowTestProjectedRun(run protocol.WorkflowRun) protocol.WorkflowRun {
 	if run.Recovery == nil {
 		run.Recovery = workflowTestRunRecovery(run)
 	}
+	if len(run.CompletedResults) == 0 {
+		run.CompletedResults = workflowTestCompletedResults(run)
+	}
 	return run
+}
+
+func workflowTestCompletedResults(run protocol.WorkflowRun) map[string]protocol.WorkflowRunCompletedResult {
+	result := map[string]protocol.WorkflowRunCompletedResult{}
+	for _, nodeRun := range workflowTestLatestNodeRuns(run.NodeRuns) {
+		callKey := workflowTestNodeRunCallKey(nodeRun)
+		if callKey == "" || !workflowTestNodeStatusCompleted(nodeRun.Status) {
+			continue
+		}
+		result[callKey] = protocol.WorkflowRunCompletedResult{
+			CallKey:      callKey,
+			NodeRunID:    nodeRun.NodeRunID,
+			NodeKey:      nodeRun.NodeKey,
+			Status:       nodeRun.Status,
+			ExecutorType: nodeRun.ExecutorType,
+			Attempt:      nodeRun.Attempt,
+			Value:        workflowTestNodeRunResultValue(nodeRun),
+			Error:        nodeRun.Error,
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func workflowTestNodeStatusCompleted(status protocol.WorkflowNodeRunStatus) bool {
+	return status == protocol.WorkflowNodeRunStatusSucceeded ||
+		status == protocol.WorkflowNodeRunStatusFailed ||
+		status == protocol.WorkflowNodeRunStatusCancelled ||
+		status == protocol.WorkflowNodeRunStatusSkipped
+}
+
+func workflowTestNodeRunCallKey(nodeRun protocol.WorkflowNodeRun) string {
+	for _, source := range []map[string]any{nodeRun.Input, nodeRun.Output} {
+		for _, key := range []string{"call_key", "workflow_call_key"} {
+			if value := stringValueForTest(source[key]); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func workflowTestNodeRunResultValue(nodeRun protocol.WorkflowNodeRun) any {
+	if patch, ok := nodeRun.Output["patch"].(map[string]any); ok && len(patch) > 0 {
+		result := workflowTestCloneMap(patch)
+		if _, exists := result["status"]; !exists {
+			result["status"] = string(nodeRun.Status)
+		}
+		if strings.TrimSpace(nodeRun.Error) != "" {
+			if _, exists := result["error"]; !exists {
+				result["error"] = strings.TrimSpace(nodeRun.Error)
+			}
+		}
+		return result
+	}
+	if len(nodeRun.Output) > 0 {
+		return workflowTestCloneMap(nodeRun.Output)
+	}
+	return map[string]any{"status": string(nodeRun.Status)}
+}
+
+func workflowTestCloneMap(source map[string]any) map[string]any {
+	if len(source) == 0 {
+		return nil
+	}
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
 }
 
 func workflowTestRunProgress(run protocol.WorkflowRun) *protocol.WorkflowRunProgress {
@@ -2303,6 +2379,20 @@ func TestWorkflowRunManagementToolsUseCurrentRoomScope(t *testing.T) {
 		detailRetryAction["phase"] != "Verification" ||
 		detailRetryAction["agent_type"] != "code-modernization:legacy-analyst" {
 		t.Fatalf("run detail recovery action 不正确: %+v", detailRetryAction)
+	}
+	completedResults := getRun["completed_results"].(map[string]any)
+	completedVerify := completedResults["call-verify"].(map[string]any)
+	completedValue := completedVerify["value"].(map[string]any)
+	if completedVerify["call_key"] != "call-verify" ||
+		completedVerify["node_run_id"] != "node-failed" ||
+		completedVerify["node_key"] != "verify" ||
+		completedVerify["status"] != "failed" ||
+		completedVerify["executor_type"] != "agent" ||
+		completedVerify["attempt"] != float64(1) ||
+		completedVerify["error"] != "boom" ||
+		completedValue["status"] != "failed" ||
+		completedValue["error"] != "boom" {
+		t.Fatalf("run detail completed_results 未输出 runner 恢复视图: %+v", completedResults)
 	}
 	nodeRuns := getRun["node_runs"].([]any)
 	nodeRun := nodeRuns[0].(map[string]any)

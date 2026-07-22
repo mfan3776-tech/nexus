@@ -681,6 +681,30 @@ func workflowCompletedHelperResultsForScript(run protocol.WorkflowRun) map[strin
 	return results
 }
 
+func workflowCompletedHelperResultsForRun(run protocol.WorkflowRun) map[string]protocol.WorkflowRunCompletedResult {
+	states := workflowCompletedHelperResultStates(run)
+	results := map[string]protocol.WorkflowRunCompletedResult{}
+	for callKey, state := range states {
+		if !state.ready {
+			continue
+		}
+		results[callKey] = protocol.WorkflowRunCompletedResult{
+			CallKey:      callKey,
+			NodeRunID:    strings.TrimSpace(state.nodeRun.NodeRunID),
+			NodeKey:      strings.TrimSpace(state.nodeRun.NodeKey),
+			Status:       state.nodeRun.Status,
+			ExecutorType: state.nodeRun.ExecutorType,
+			Attempt:      state.nodeRun.Attempt,
+			Value:        state.value,
+			Error:        strings.TrimSpace(state.nodeRun.Error),
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
 func workflowCompletedHelperResultStates(run protocol.WorkflowRun) map[string]workflowHelperResultState {
 	states := map[string]workflowHelperResultState{}
 	for _, nodeRun := range run.NodeRuns {

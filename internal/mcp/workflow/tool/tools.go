@@ -1060,6 +1060,9 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["node_runs"] = workflowNodeRunOutputs(run.NodeRuns)
 	item["events"] = workflowEventOutputs(run.Events)
 	item["artifacts"] = workflowArtifactOutputs(run.Artifacts)
+	if completedResults := workflowCompletedResultOutputs(run.CompletedResults); len(completedResults) > 0 {
+		item["completed_results"] = completedResults
+	}
 	if state := workflowRunStateOutput(*run); len(state) > 0 {
 		item["state"] = state
 	}
@@ -1099,6 +1102,39 @@ func workflowRunDetailWithRelatedChildRuns(
 		item["missing_child_run_ids"] = missingRunIDs
 	}
 	return item
+}
+
+func workflowCompletedResultOutputs(items map[string]protocol.WorkflowRunCompletedResult) map[string]any {
+	if len(items) == 0 {
+		return nil
+	}
+	output := make(map[string]any, len(items))
+	for callKey, item := range items {
+		callKey = strings.TrimSpace(callKey)
+		if callKey == "" {
+			callKey = strings.TrimSpace(item.CallKey)
+		}
+		if callKey == "" {
+			continue
+		}
+		result := map[string]any{
+			"call_key":      callKey,
+			"node_run_id":   item.NodeRunID,
+			"node_key":      item.NodeKey,
+			"status":        item.Status,
+			"executor_type": item.ExecutorType,
+			"attempt":       item.Attempt,
+			"value":         item.Value,
+		}
+		if strings.TrimSpace(item.Error) != "" {
+			result["error"] = strings.TrimSpace(item.Error)
+		}
+		output[callKey] = result
+	}
+	if len(output) == 0 {
+		return nil
+	}
+	return output
 }
 
 func workflowRelatedChildRuns(

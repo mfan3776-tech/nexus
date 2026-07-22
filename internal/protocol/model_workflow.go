@@ -176,29 +176,42 @@ type WorkflowNode struct {
 
 // WorkflowRun 表示一次 workflow 执行记录。
 type WorkflowRun struct {
-	RunID          string               `json:"run_id"`
-	WorkflowID     string               `json:"workflow_id"`
-	OwnerUserID    string               `json:"owner_user_id,omitempty"`
-	RoomID         string               `json:"room_id,omitempty"`
-	ConversationID string               `json:"conversation_id,omitempty"`
-	SessionKey     string               `json:"session_key,omitempty"`
-	GoalID         string               `json:"goal_id,omitempty"`
-	GoalTaskID     string               `json:"goal_task_id,omitempty"`
-	Status         WorkflowRunStatus    `json:"status"`
-	Input          map[string]any       `json:"input,omitempty"`
-	Decision       map[string]any       `json:"decision,omitempty"`
-	Summary        string               `json:"summary,omitempty"`
-	Error          string               `json:"error,omitempty"`
-	LatestPhase    string               `json:"latest_phase,omitempty"`
-	Progress       *WorkflowRunProgress `json:"progress,omitempty"`
-	Recovery       *WorkflowRunRecovery `json:"recovery,omitempty"`
-	NodeRuns       []WorkflowNodeRun    `json:"node_runs,omitempty"`
-	Events         []WorkflowEvent      `json:"events,omitempty"`
-	Artifacts      []WorkflowArtifact   `json:"artifacts,omitempty"`
-	StartedAt      *time.Time           `json:"started_at,omitempty"`
-	FinishedAt     *time.Time           `json:"finished_at,omitempty"`
-	CreatedAt      time.Time            `json:"created_at"`
-	UpdatedAt      time.Time            `json:"updated_at"`
+	RunID            string                                `json:"run_id"`
+	WorkflowID       string                                `json:"workflow_id"`
+	OwnerUserID      string                                `json:"owner_user_id,omitempty"`
+	RoomID           string                                `json:"room_id,omitempty"`
+	ConversationID   string                                `json:"conversation_id,omitempty"`
+	SessionKey       string                                `json:"session_key,omitempty"`
+	GoalID           string                                `json:"goal_id,omitempty"`
+	GoalTaskID       string                                `json:"goal_task_id,omitempty"`
+	Status           WorkflowRunStatus                     `json:"status"`
+	Input            map[string]any                        `json:"input,omitempty"`
+	Decision         map[string]any                        `json:"decision,omitempty"`
+	Summary          string                                `json:"summary,omitempty"`
+	Error            string                                `json:"error,omitempty"`
+	LatestPhase      string                                `json:"latest_phase,omitempty"`
+	Progress         *WorkflowRunProgress                  `json:"progress,omitempty"`
+	Recovery         *WorkflowRunRecovery                  `json:"recovery,omitempty"`
+	CompletedResults map[string]WorkflowRunCompletedResult `json:"completed_results,omitempty"`
+	NodeRuns         []WorkflowNodeRun                     `json:"node_runs,omitempty"`
+	Events           []WorkflowEvent                       `json:"events,omitempty"`
+	Artifacts        []WorkflowArtifact                    `json:"artifacts,omitempty"`
+	StartedAt        *time.Time                            `json:"started_at,omitempty"`
+	FinishedAt       *time.Time                            `json:"finished_at,omitempty"`
+	CreatedAt        time.Time                             `json:"created_at"`
+	UpdatedAt        time.Time                             `json:"updated_at"`
+}
+
+// WorkflowRunCompletedResult 表示脚本重入时按 helper call key 注入的 latest-attempt 完成结果。
+type WorkflowRunCompletedResult struct {
+	CallKey      string                `json:"call_key"`
+	NodeRunID    string                `json:"node_run_id,omitempty"`
+	NodeKey      string                `json:"node_key,omitempty"`
+	Status       WorkflowNodeRunStatus `json:"status"`
+	ExecutorType WorkflowExecutorType  `json:"executor_type,omitempty"`
+	Attempt      int                   `json:"attempt,omitempty"`
+	Value        any                   `json:"value,omitempty"`
+	Error        string                `json:"error,omitempty"`
 }
 
 // WorkflowRunProgress 表示 workflow run 的 latest-attempt 进度摘要。

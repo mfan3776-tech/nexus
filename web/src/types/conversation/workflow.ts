@@ -231,6 +231,17 @@ export interface WorkflowRunRecovery {
   suggested_actions?: WorkflowRunSuggestedAction[];
 }
 
+export interface WorkflowRunCompletedResult {
+  call_key: string;
+  node_run_id?: string;
+  node_key?: string;
+  status: WorkflowNodeRunStatus;
+  executor_type?: WorkflowExecutorType;
+  attempt?: number;
+  value?: unknown;
+  error?: string;
+}
+
 export interface WorkflowRun {
   run_id: string;
   workflow_id: string;
@@ -248,6 +259,7 @@ export interface WorkflowRun {
   latest_phase?: string;
   progress?: WorkflowRunProgress;
   recovery?: WorkflowRunRecovery;
+  completed_results?: Record<string, WorkflowRunCompletedResult>;
   node_runs?: WorkflowNodeRun[];
   events?: WorkflowEvent[];
   artifacts?: WorkflowArtifact[];

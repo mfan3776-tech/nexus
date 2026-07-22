@@ -4135,6 +4135,8 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 				Attempt:      1,
 				Status:       protocol.WorkflowNodeRunStatusFailed,
 				ExecutorType: protocol.WorkflowExecutorTypeAgent,
+				Input:        map[string]any{"call_key": "agent:verify"},
+				Output:       map[string]any{"patch": map[string]any{"summary": "stale"}},
 			},
 			{
 				NodeRunID:    "node-verify-latest",
@@ -4142,7 +4144,9 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 				Attempt:      2,
 				Status:       protocol.WorkflowNodeRunStatusFailed,
 				ExecutorType: protocol.WorkflowExecutorTypeAgent,
-				Input:        map[string]any{"phase": "Verify", "agent_type": "code-modernization:legacy-analyst"},
+				Input:        map[string]any{"call_key": "agent:verify", "phase": "Verify", "agent_type": "code-modernization:legacy-analyst"},
+				Output:       map[string]any{"patch": map[string]any{"summary": "latest failure"}},
+				Error:        "verify failed",
 			},
 			{
 				NodeRunID:    "node-agent",
@@ -4185,6 +4189,19 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 	}
 	if decorated.Recovery.State != "retryable_node" || decorated.Recovery.NextAction != "retry_workflow_node" {
 		t.Fatalf("recovery = %+v", decorated.Recovery)
+	}
+	completed := decorated.CompletedResults["agent:verify"]
+	value, _ := completed.Value.(map[string]any)
+	if completed.CallKey != "agent:verify" ||
+		completed.NodeRunID != "node-verify-latest" ||
+		completed.NodeKey != "verify" ||
+		completed.Attempt != 2 ||
+		completed.Status != protocol.WorkflowNodeRunStatusFailed ||
+		completed.ExecutorType != protocol.WorkflowExecutorTypeAgent ||
+		completed.Error != "verify failed" ||
+		workflowString(value["summary"]) != "latest failure" ||
+		workflowString(value["status"]) != "failed" {
+		t.Fatalf("completed results = %+v value=%+v", decorated.CompletedResults, value)
 	}
 	if !decorated.Recovery.CanRetry || !decorated.Recovery.CanRedispatchActive || !decorated.Recovery.CanPause || !decorated.Recovery.CanCancel {
 		t.Fatalf("recovery capabilities = %+v", decorated.Recovery)
