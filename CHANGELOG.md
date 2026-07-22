@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Surfaced Workflow human checkpoint response schemas and response fields through recovery suggested actions, Goal continuation guidance, MCP suggested tools/actions, and Goal rail parsing so structured checkpoints cannot be resumed from Goal context without an explicit matching response.
 - Promoted JS Workflow `parallel(tasks, { concurrency, failFast })` into the Room DAG template runtime contract so Claude-style fan-out/fan-in scripts expose bounded parallel subagent dispatch and retry-aware failed-node summaries.
 - Surfaced Workflow runtime helpers and recovery rules as first-class command and definition inspection fields so Room agents can see the JS orchestration contract from `list_workflows` and `get_workflow_definition` without digging through raw metadata.
+- Added generic JS Workflow `completedResults[callKey]` runtime context so resumed scripts can inspect raw agent, room, tool, and child-workflow result envelopes while helper `await` calls keep returning clean values.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
 - Added JS Workflow `tool()` / `Tool()` calls backed by in-process Nexus MCP tools so scripts can execute tool executor nodes with durable node attempts, structured outputs, retries, and resume.
 - Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.
@@ -161,9 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.
 - Rejected failed, cancelled, or skipped completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
 - Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
-- Added terminal Workflow node status to completed agent results when subagent patches omit it.
+- Added terminal Workflow node status to completed helper results when subagent patches omit it.
 - Preserved terminal Workflow node output evidence in JS recovery values so failed child workflows keep `child_run_id`, `child_workflow_id`, summary, and error details inside parent `.catch(...)` branches.
-- Parsed structured JSON Workflow node content as completed agent results when no explicit patch metadata is available.
+- Parsed structured JSON Workflow node content as completed helper results when no explicit patch metadata is available.
 - Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
 - Sent Claude command aliases back through command orchestration when their structured args templates cannot be fully rendered from the slash-command invocation.
 - Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.

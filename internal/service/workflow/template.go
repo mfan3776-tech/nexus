@@ -42,7 +42,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Parallel work", Detail: "Fan out independent work to Room members or subagents."},
 			{Title: "Synthesis", Detail: "Merge node outputs back into the Room Goal and decide the next action."},
 		},
-		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "parallel", "pipeline", "room", "artifact"),
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "agent", "parallel", "pipeline", "room", "artifact"),
 		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "completed-results", "parallel-fan-in", "retry-latest", "room-synthesis"),
 		Script:         roomDAGWorkflowScript,
 	},
@@ -63,7 +63,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Execution", Detail: "Dispatch a focused agent with the tool output and objective."},
 			{Title: "Result", Detail: "Return a durable summary for Room/Goal recovery."},
 		},
-		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "tool", "agent", "artifact"),
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "tool", "agent", "artifact"),
 		RecoveryRules:  workflowTemplateRecoveryRules("state-cache", "completed-results", "tool-auto-resume", "retry-latest"),
 		Script:         toolPreflightWorkflowScript,
 	},
@@ -85,7 +85,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Human checkpoint", Detail: "Pause until a user approves, rejects, or supplies changes."},
 			{Title: "Release synthesis", Detail: "Resume and publish the approved summary into the Room."},
 		},
-		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "agent", "human", "room", "artifact"),
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "agent", "human", "room", "artifact"),
 		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "human-checkpoint", "completed-results", "room-synthesis"),
 		Script:         humanGatedWorkflowScript,
 	},
@@ -106,7 +106,7 @@ var workflowTemplateSpecs = []workflowTemplateSpec{
 			{Title: "Child workflow", Detail: "Launch a reusable child workflow by slash command name and wait for its durable run result."},
 			{Title: "Synthesis", Detail: "Merge the child workflow output back into the parent Room and Goal context."},
 		},
-		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "phase", "slash", "workflow", "room", "artifact"),
+		RuntimeHelpers: workflowTemplateRuntimeHelpers("state", "completedResults", "phase", "slash", "workflow", "room", "artifact"),
 		RecoveryRules:  workflowTemplateRecoveryRules("stable-keys", "child-workflow", "completed-results", "room-synthesis"),
 		Script:         workflowCompositionScript,
 	},
@@ -127,6 +127,13 @@ func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateR
 			Signature:        "artifact(kind, title, content, options)",
 			Description:      "Persist a structured workflow artifact that remains attached to the run for Room and Goal review.",
 			RecoveryBehavior: "Artifacts are inserted with stable ids during script completion and remain available after resume.",
+		}
+	case "completedresults", "completed_results":
+		return protocol.WorkflowTemplateRuntimeHelper{
+			Name:             "completedResults",
+			Signature:        "completedResults[callKey]",
+			Description:      "Read the raw persisted helper-result envelope for completed agent, room, tool, and child workflow calls.",
+			RecoveryBehavior: "The map is rebuilt from latest node attempts before every script rerun; ordinary `await helper(...)` calls still return the clean value.",
 		}
 	case "human":
 		return protocol.WorkflowTemplateRuntimeHelper{

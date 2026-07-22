@@ -1294,8 +1294,8 @@ func TestWorkflowNodeFailureAutoRetriesFromRetryPolicy(t *testing.T) {
 	}
 }
 
-func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *testing.T) {
-	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+func TestWorkflowCompletedHelperResultsPreservesFailedPatchForRetryDecision(t *testing.T) {
+	results := workflowCompletedHelperResults(protocol.WorkflowRun{
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
 				NodeRunID: "node-failed",
@@ -1315,7 +1315,7 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 	if !ok ||
 		workflowString(patch["status"]) != "failed" ||
 		workflowString(patch["summary"]) != "evidence missing" {
-		t.Fatalf("completed agent results = %+v", results)
+		t.Fatalf("completed helper results = %+v", results)
 	}
 
 	status, summary, errorMessage := workflowRunStatusFromScriptValue(map[string]any{
@@ -1344,8 +1344,8 @@ func TestWorkflowCompletedAgentResultsPreservesFailedPatchForRetryDecision(t *te
 	}
 }
 
-func TestWorkflowCompletedAgentResultsPreservesFailedNodeOutputEvidence(t *testing.T) {
-	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+func TestWorkflowCompletedHelperResultsPreservesFailedNodeOutputEvidence(t *testing.T) {
+	results := workflowCompletedHelperResults(protocol.WorkflowRun{
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
 				NodeRunID: "node-child",
@@ -1374,8 +1374,8 @@ func TestWorkflowCompletedAgentResultsPreservesFailedNodeOutputEvidence(t *testi
 	}
 }
 
-func TestWorkflowCompletedAgentResultsParsesStructuredContent(t *testing.T) {
-	results := workflowCompletedAgentResults(protocol.WorkflowRun{
+func TestWorkflowCompletedHelperResultsParsesStructuredContent(t *testing.T) {
+	results := workflowCompletedHelperResults(protocol.WorkflowRun{
 		NodeRuns: []protocol.WorkflowNodeRun{
 			{
 				NodeRunID: "node-content",
@@ -1393,7 +1393,7 @@ func TestWorkflowCompletedAgentResultsParsesStructuredContent(t *testing.T) {
 	if !ok ||
 		workflowString(value["summary"]) != "facts" ||
 		workflowString(value["confidence"]) != "high" {
-		t.Fatalf("completed agent results = %+v", results)
+		t.Fatalf("completed helper results = %+v", results)
 	}
 }
 
@@ -1420,7 +1420,7 @@ func TestWorkflowRunResumesAfterRetriedNodeCompletionWithoutReturnedCallMetadata
 	notifier := &fakeWorkflowChangeNotifier{}
 	service.SetChangeNotifier(notifier)
 	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
-		results := workflowCompletedAgentResults(run)
+		results := workflowCompletedHelperResults(run)
 		audit, auditDone := results["v2:audit"]
 		auditResult, _ := audit.(map[string]any)
 		if !auditDone || auditResult == nil || workflowString(auditResult["summary"]) == "" {
@@ -1885,7 +1885,7 @@ func TestWorkflowRunResumesScriptAfterNodeResult(t *testing.T) {
 	seenScripts := []string{}
 	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
 		seenScripts = append(seenScripts, definition.Script)
-		results := workflowCompletedAgentResults(run)
+		results := workflowCompletedHelperResults(run)
 		first, firstDone := results["v2:first"]
 		if !firstDone {
 			return workflowScriptResult{
@@ -3505,7 +3505,7 @@ func TestPauseRunKeepsParentPausedWhenChildWorkflowCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.scriptExecutor = func(_ context.Context, definition protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
-		results := workflowCompletedAgentResults(run)
+		results := workflowCompletedHelperResults(run)
 		switch definition.WorkflowID {
 		case child.WorkflowID:
 			if _, done := results["child:first"]; !done {
@@ -3936,7 +3936,7 @@ func TestStopWorkflowRunTasksRecordsStopErrors(t *testing.T) {
 
 func twoStepResumeScript(firstKey string, secondKey string) workflowScriptExecutor {
 	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
-		results := workflowCompletedAgentResults(run)
+		results := workflowCompletedHelperResults(run)
 		first, firstDone := results[firstKey]
 		if !firstDone {
 			return workflowScriptResult{
@@ -4025,7 +4025,7 @@ func humanCheckpointResumeScript(checkpointKey string) workflowScriptExecutor {
 
 func roomDispatchScript(callKey string) workflowScriptExecutor {
 	return func(_ context.Context, _ protocol.WorkflowDefinition, run protocol.WorkflowRun) (workflowScriptResult, error) {
-		if result, ok := workflowCompletedAgentResults(run)[callKey]; ok {
+		if result, ok := workflowCompletedHelperResults(run)[callKey]; ok {
 			value, _ := result.(map[string]any)
 			return workflowScriptResult{
 				Value: map[string]any{
@@ -4953,7 +4953,16 @@ func TestExecuteWorkflowScriptWithNodeCapturesToolCalls(t *testing.T) {
   retry: { maxAttempts: 2 },
   metadata: { node_key: "publish", audience: "room" },
 });
-return { status: "succeeded", summary: result.structured_content.message };`,
+const cached = completedResults["tool:publish"] || {};
+const legacy = completed_agent_results["tool:publish"] || {};
+return {
+  status: "succeeded",
+  summary: result.structured_content.message,
+  executor_type: cached.executor_type,
+  node_key: cached.node_key,
+  generic_marker: cached.__nexus_workflow_result === true,
+  legacy_marker: legacy.__nexus_workflow_agent_result === true,
+};`,
 	}
 	run := protocol.WorkflowRun{
 		RunID: "run-tool-call",
@@ -4989,6 +4998,7 @@ return { status: "succeeded", summary: result.structured_content.message };`,
 		{
 			NodeRunID:    "nr-publish",
 			NodeKey:      "publish",
+			Attempt:      1,
 			Status:       protocol.WorkflowNodeRunStatusSucceeded,
 			ExecutorType: protocol.WorkflowExecutorTypeTool,
 			Input:        map[string]any{"call_key": "tool:publish"},
@@ -5007,7 +5017,11 @@ return { status: "succeeded", summary: result.structured_content.message };`,
 	if result.Pending ||
 		len(result.ToolCalls) != 0 ||
 		!ok ||
-		value["summary"] != "published" {
+		value["summary"] != "published" ||
+		value["executor_type"] != string(protocol.WorkflowExecutorTypeTool) ||
+		value["node_key"] != "publish" ||
+		value["generic_marker"] != true ||
+		value["legacy_marker"] != true {
 		t.Fatalf("resumed tool call result = %+v", result)
 	}
 }
@@ -7366,6 +7380,7 @@ func TestWorkflowTemplatesListAndCreateDefinition(t *testing.T) {
 		roomTemplate.CommandName != "room-flow" ||
 		!workflowStringSliceContains(roomTemplate.Capabilities, "parallel") ||
 		!workflowTemplateHelperContains(roomTemplate.RuntimeHelpers, "parallel") ||
+		!workflowTemplateHelperContains(roomTemplate.RuntimeHelpers, "completedResults") ||
 		!workflowTemplateRuleContains(roomTemplate.RecoveryRules, "Parallel fan-in preserves failed node evidence") {
 		t.Fatalf("room template runtime contract = %+v", roomTemplate)
 	}

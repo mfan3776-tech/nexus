@@ -127,14 +127,18 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 	waitCtx, cancel := context.WithTimeout(ctx, workflowScriptTimeout)
 	defer cancel()
 
+	completedResults := workflowCompletedHelperResultsForScript(run)
 	payload := map[string]any{
-		"script":                  definition.Script,
-		"input":                   run.Input,
-		"args":                    workflowScriptArgs(run.Input),
-		"workflow":                definition,
-		"run":                     run,
-		"node_runs":               run.NodeRuns,
-		"completed_agent_results": workflowCompletedAgentResultsForScript(run),
+		"script":            definition.Script,
+		"input":             run.Input,
+		"args":              workflowScriptArgs(run.Input),
+		"workflow":          definition,
+		"run":               run,
+		"node_runs":         run.NodeRuns,
+		"completed_results": completedResults,
+		// Legacy alias kept so older workflow scripts generated before the helper
+		// result bus rename can still resume from persisted node attempts.
+		"completed_agent_results": completedResults,
 		"state":                   workflowScriptState(run),
 		"budget":                  workflowScriptBudget(run.Input),
 		"timeout_ms":              workflowScriptSandboxMillis,
@@ -632,14 +636,14 @@ func normalizeWorkflowScriptArtifacts(artifacts []workflowScriptArtifact) []work
 	return result
 }
 
-type workflowAgentResultState struct {
+type workflowHelperResultState struct {
 	nodeRun protocol.WorkflowNodeRun
 	value   any
 	ready   bool
 }
 
-func workflowCompletedAgentResults(run protocol.WorkflowRun) map[string]any {
-	states := workflowCompletedAgentResultStates(run)
+func workflowCompletedHelperResults(run protocol.WorkflowRun) map[string]any {
+	states := workflowCompletedHelperResultStates(run)
 	results := map[string]any{}
 	for callKey, state := range states {
 		if state.ready {
@@ -652,19 +656,23 @@ func workflowCompletedAgentResults(run protocol.WorkflowRun) map[string]any {
 	return results
 }
 
-func workflowCompletedAgentResultsForScript(run protocol.WorkflowRun) map[string]any {
-	states := workflowCompletedAgentResultStates(run)
+func workflowCompletedHelperResultsForScript(run protocol.WorkflowRun) map[string]any {
+	states := workflowCompletedHelperResultStates(run)
 	results := map[string]any{}
 	for callKey, state := range states {
 		if !state.ready {
 			continue
 		}
 		results[callKey] = map[string]any{
+			"__nexus_workflow_result":       true,
 			"__nexus_workflow_agent_result": true,
 			"status":                        string(state.nodeRun.Status),
 			"value":                         state.value,
 			"error":                         strings.TrimSpace(state.nodeRun.Error),
 			"node_run_id":                   strings.TrimSpace(state.nodeRun.NodeRunID),
+			"node_key":                      strings.TrimSpace(state.nodeRun.NodeKey),
+			"executor_type":                 string(state.nodeRun.ExecutorType),
+			"attempt":                       state.nodeRun.Attempt,
 		}
 	}
 	if len(results) == 0 {
@@ -673,8 +681,8 @@ func workflowCompletedAgentResultsForScript(run protocol.WorkflowRun) map[string
 	return results
 }
 
-func workflowCompletedAgentResultStates(run protocol.WorkflowRun) map[string]workflowAgentResultState {
-	states := map[string]workflowAgentResultState{}
+func workflowCompletedHelperResultStates(run protocol.WorkflowRun) map[string]workflowHelperResultState {
+	states := map[string]workflowHelperResultState{}
 	for _, nodeRun := range run.NodeRuns {
 		callKey := workflowNodeRunCallKey(nodeRun)
 		if callKey == "" {
@@ -684,7 +692,7 @@ func workflowCompletedAgentResultStates(run protocol.WorkflowRun) map[string]wor
 		if exists && !workflowNodeRunNewer(nodeRun, state.nodeRun) {
 			continue
 		}
-		next := workflowAgentResultState{nodeRun: nodeRun}
+		next := workflowHelperResultState{nodeRun: nodeRun}
 		switch nodeRun.Status {
 		case protocol.WorkflowNodeRunStatusSucceeded:
 			next.value = workflowNodeRunResultValue(nodeRun)

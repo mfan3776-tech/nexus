@@ -326,26 +326,28 @@ function pending_agent_result() {
   return result;
 }
 
-function completed_agent_result(value) {
+function completed_helper_result(value) {
   return Boolean(
     value &&
     typeof value === "object" &&
     !Array.isArray(value) &&
-    value.__nexus_workflow_agent_result === true
+    (value.__nexus_workflow_result === true || value.__nexus_workflow_agent_result === true)
   );
 }
 
-function completed_agent_error(result) {
+function completed_helper_error(result) {
   const status = String(result.status || "failed");
-  const message = String(result.error || ("workflow agent " + status));
+  const message = String(result.error || ("workflow helper " + status));
   const error = new Error(message);
+  error.workflowHelperStatus = status;
+  error.workflowHelperValue = result.value;
   error.workflowAgentStatus = status;
   error.workflowAgentValue = result.value;
   error.workflowNodeRunId = String(result.node_run_id || "");
   return error;
 }
 
-function completed_agent_rejected(result) {
+function completed_helper_rejected(result) {
   return ["failed", "cancelled", "canceled", "skipped"].includes(String(result.status || "").toLowerCase());
 }
 
@@ -379,7 +381,10 @@ async function main() {
   const checkpoints = [];
   const artifacts = [];
   const logs = [];
-  const completed_agent_results = request.completed_agent_results || {};
+  const completed_results = request.completed_results ||
+    request.completed_helper_results ||
+    request.completed_agent_results ||
+    {};
   const workflow_budget = normalize_budget(request.budget);
   const workflow_state = normalize_state(request.state);
 
@@ -415,11 +420,11 @@ async function main() {
     call.key = explicit_key
       ? call_key_with_occurrence(base_key, occurrence)
       : (occurrence === 0 ? base_key : workflow_agent_call_key(call, occurrence));
-    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
-      const completed = completed_agent_results[call.key];
-      if (completed_agent_result(completed)) {
-        if (completed_agent_rejected(completed)) {
-          return Promise.reject(completed_agent_error(completed));
+    if (Object.prototype.hasOwnProperty.call(completed_results, call.key)) {
+      const completed = completed_results[call.key];
+      if (completed_helper_result(completed)) {
+        if (completed_helper_rejected(completed)) {
+          return Promise.reject(completed_helper_error(completed));
         }
         return Promise.resolve(completed.value ?? null);
       }
@@ -451,11 +456,11 @@ async function main() {
     call.key = explicit_key
       ? call_key_with_occurrence(base_key, occurrence)
       : (occurrence === 0 ? base_key : workflow_room_call_key(call, occurrence));
-    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
-      const completed = completed_agent_results[call.key];
-      if (completed_agent_result(completed)) {
-        if (completed_agent_rejected(completed)) {
-          return Promise.reject(completed_agent_error(completed));
+    if (Object.prototype.hasOwnProperty.call(completed_results, call.key)) {
+      const completed = completed_results[call.key];
+      if (completed_helper_result(completed)) {
+        if (completed_helper_rejected(completed)) {
+          return Promise.reject(completed_helper_error(completed));
         }
         return Promise.resolve(completed.value ?? null);
       }
@@ -529,11 +534,11 @@ async function main() {
     call.key = explicit_key
       ? call_key_with_occurrence(base_key, occurrence)
       : (occurrence === 0 ? base_key : workflow_tool_call_key(call, occurrence));
-    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
-      const completed = completed_agent_results[call.key];
-      if (completed_agent_result(completed)) {
-        if (completed_agent_rejected(completed)) {
-          return Promise.reject(completed_agent_error(completed));
+    if (Object.prototype.hasOwnProperty.call(completed_results, call.key)) {
+      const completed = completed_results[call.key];
+      if (completed_helper_result(completed)) {
+        if (completed_helper_rejected(completed)) {
+          return Promise.reject(completed_helper_error(completed));
         }
         return Promise.resolve(completed.value ?? null);
       }
@@ -642,11 +647,11 @@ async function main() {
     call.key = explicit_key
       ? call_key_with_occurrence(base_key, occurrence)
       : (occurrence === 0 ? base_key : workflow_child_call_key(call, occurrence));
-    if (Object.prototype.hasOwnProperty.call(completed_agent_results, call.key)) {
-      const completed = completed_agent_results[call.key];
-      if (completed_agent_result(completed)) {
-        if (completed_agent_rejected(completed)) {
-          return Promise.reject(completed_agent_error(completed));
+    if (Object.prototype.hasOwnProperty.call(completed_results, call.key)) {
+      const completed = completed_results[call.key];
+      if (completed_helper_result(completed)) {
+        if (completed_helper_rejected(completed)) {
+          return Promise.reject(completed_helper_error(completed));
         }
         return Promise.resolve(completed.value ?? null);
       }
@@ -843,6 +848,10 @@ async function main() {
     run: request.run || {},
     nodeRuns: request.node_runs || [],
     node_runs: request.node_runs || [],
+    completedResults: safe_json(completed_results),
+    completed_results: safe_json(completed_results),
+    completedAgentResults: safe_json(completed_results),
+    completed_agent_results: safe_json(completed_results),
     agent,
     room,
     tool,
