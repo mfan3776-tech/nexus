@@ -803,7 +803,10 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
 test("Room Workflow human checkpoint model parses resume response drafts", async () => {
   const {
     parseWorkflowHumanCheckpointResponseDraft,
+    updateWorkflowHumanCheckpointResponseDraft,
     workflowHumanCheckpointFromRun,
+    workflowHumanCheckpointResponseFields,
+    workflowHumanCheckpointResponseFieldValue,
   } = await server.ssrLoadModule(
     "/src/features/conversation/room/workflows/room-workflow-human-checkpoint-model.ts",
   );
@@ -827,7 +830,17 @@ test("Room Workflow human checkpoint model parses resume response drafts", async
         phase: "Review",
         prompt: "Approve release?",
         metadata: { risk: "low" },
-        schema: { type: "object" },
+        schema: {
+          type: "object",
+          required: ["approved"],
+          properties: {
+            approved: { type: "boolean", title: "Approved" },
+            note: { type: "string", description: "Decision note" },
+            risk: { enum: ["low", "medium", "high"] },
+            confidence: { type: "number" },
+            ignored: { type: "array" },
+          },
+        },
       },
     },
   };
@@ -839,7 +852,40 @@ test("Room Workflow human checkpoint model parses resume response drafts", async
     metadata: { risk: "low" },
     phase: "Review",
     prompt: "Approve release?",
-    schema: { type: "object" },
+    schema: {
+      type: "object",
+      required: ["approved"],
+      properties: {
+        approved: { type: "boolean", title: "Approved" },
+        note: { type: "string", description: "Decision note" },
+        risk: { enum: ["low", "medium", "high"] },
+        confidence: { type: "number" },
+        ignored: { type: "array" },
+      },
+    },
+  });
+  const checkpoint = workflowHumanCheckpointFromRun(run);
+  const fields = workflowHumanCheckpointResponseFields(checkpoint);
+  assert.deepEqual(fields.map((field) => [field.key, field.kind, field.required, field.title]), [
+    ["approved", "checkbox", true, "Approved"],
+    ["note", "text", false, "note"],
+    ["risk", "select", false, "risk"],
+    ["confidence", "number", false, "confidence"],
+  ]);
+  let draft = updateWorkflowHumanCheckpointResponseDraft("", fields[0], true);
+  draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[1], "ship it");
+  draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[2], "low");
+  draft = updateWorkflowHumanCheckpointResponseDraft(draft, fields[3], "0.92");
+  assert.equal(workflowHumanCheckpointResponseFieldValue(draft, fields[0]), true);
+  assert.equal(workflowHumanCheckpointResponseFieldValue(draft, fields[1]), "ship it");
+  assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft(draft), {
+    hasResponse: true,
+    response: {
+      approved: true,
+      note: "ship it",
+      risk: "low",
+      confidence: 0.92,
+    },
   });
   assert.deepEqual(parseWorkflowHumanCheckpointResponseDraft('{"approved":true,"note":"ship"}'), {
     hasResponse: true,

@@ -82,7 +82,11 @@ import {
 } from "./room-workflow-decision-model";
 import {
   parseWorkflowHumanCheckpointResponseDraft,
+  updateWorkflowHumanCheckpointResponseDraft,
   workflowHumanCheckpointFromRun,
+  workflowHumanCheckpointResponseFields,
+  workflowHumanCheckpointResponseFieldValue,
+  type WorkflowHumanCheckpointResponseField,
   type WorkflowHumanCheckpointResponseInput,
   type WorkflowHumanCheckpointSurface,
 } from "./room-workflow-human-checkpoint-model";
@@ -2055,6 +2059,7 @@ function WorkflowHumanCheckpointPanel({
     phase: t("room.workflow_phase"),
     schema: t("room.workflow_schema"),
   });
+  const response_fields = workflowHumanCheckpointResponseFields(checkpoint);
   return (
     <div className="mt-2 rounded-[7px] border border-[color:color-mix(in_srgb,var(--accent)_34%,var(--divider-subtle-color)_66%)] bg-[color:color-mix(in_srgb,var(--accent)_6%,var(--surface-panel-background)_94%)] px-2 py-2">
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -2086,16 +2091,43 @@ function WorkflowHumanCheckpointPanel({
           ))}
         </div>
       ) : null}
-      <label className="mt-2 block min-w-0 text-[10.5px] font-semibold uppercase text-(--text-soft)">
-        {t("room.workflow_human_response")}
-        <textarea
-          className="mt-1 min-h-16 w-full resize-y rounded-[7px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5 text-[11.5px] normal-case leading-5 text-(--text-strong) outline-none focus:border-[var(--accent)]"
-          onChange={(event) => onDraftChange(event.target.value)}
+      {response_fields.length > 0 ? (
+        <div className="mt-2 min-w-0">
+          <div className="mb-1 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+            {t("room.workflow_human_structured_response")}
+          </div>
+          <div className="grid min-w-0 grid-cols-2 gap-2 max-sm:grid-cols-1">
+            {response_fields.map((field) => (
+              <WorkflowHumanCheckpointResponseFieldControl
+                field={field}
+                key={field.key}
+                onChange={(value) => onDraftChange(updateWorkflowHumanCheckpointResponseDraft(draft, field, value))}
+                value={workflowHumanCheckpointResponseFieldValue(draft, field)}
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {response_fields.length > 0 ? (
+        <details className="mt-2 rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5">
+          <summary className="cursor-pointer select-none text-[10.5px] font-semibold uppercase text-(--text-soft)">
+            {t("room.workflow_human_raw_response")}
+          </summary>
+          <WorkflowHumanCheckpointRawResponseInput
+            draft={draft}
+            label={t("room.workflow_human_response")}
+            onDraftChange={onDraftChange}
+            placeholder={t("room.workflow_human_response_placeholder")}
+          />
+        </details>
+      ) : (
+        <WorkflowHumanCheckpointRawResponseInput
+          draft={draft}
+          label={t("room.workflow_human_response")}
+          onDraftChange={onDraftChange}
           placeholder={t("room.workflow_human_response_placeholder")}
-          spellCheck={false}
-          value={draft}
         />
-      </label>
+      )}
       <div className="mt-2 flex justify-end">
         <button
           className="inline-flex h-6 max-w-[132px] items-center gap-1 rounded-[6px] border border-(--divider-subtle-color) px-2 text-[10.5px] font-semibold text-(--text-strong) transition hover:border-(--surface-interactive-hover-border) hover:bg-(--surface-hover-background) disabled:cursor-not-allowed disabled:opacity-60"
@@ -2113,6 +2145,88 @@ function WorkflowHumanCheckpointPanel({
         </button>
       </div>
     </div>
+  );
+}
+
+function WorkflowHumanCheckpointResponseFieldControl({
+  field,
+  onChange,
+  value,
+}: {
+  field: WorkflowHumanCheckpointResponseField;
+  onChange: (value: boolean | string) => void;
+  value: boolean | string;
+}) {
+  const label = field.required ? `${field.title} *` : field.title;
+  if (field.kind === "checkbox") {
+    return (
+      <label
+        className="flex min-w-0 items-center gap-2 rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5 text-[11.5px] font-semibold text-(--text-default)"
+        title={field.description || field.title}
+      >
+        <input
+          checked={value === true}
+          className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+          onChange={(event) => onChange(event.target.checked)}
+          type="checkbox"
+        />
+        <span className="truncate">{label}</span>
+      </label>
+    );
+  }
+  return (
+    <label
+      className="block min-w-0 text-[10.5px] font-semibold uppercase text-(--text-soft)"
+      title={field.description || field.title}
+    >
+      {label}
+      {field.kind === "select" ? (
+        <select
+          className="mt-1 h-7 w-full rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 text-[11.5px] normal-case text-(--text-strong) outline-none focus:border-[var(--accent)]"
+          onChange={(event) => onChange(event.target.value)}
+          value={typeof value === "string" ? value : ""}
+        >
+          {!field.required ? <option value="" /> : null}
+          {field.options.map((option) => (
+            <option key={option} value={option}>
+              {option}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          className="mt-1 h-7 w-full rounded-[6px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 text-[11.5px] normal-case text-(--text-strong) outline-none focus:border-[var(--accent)]"
+          onChange={(event) => onChange(event.target.value)}
+          type={field.kind === "number" ? "number" : "text"}
+          value={typeof value === "string" ? value : ""}
+        />
+      )}
+    </label>
+  );
+}
+
+function WorkflowHumanCheckpointRawResponseInput({
+  draft,
+  label,
+  onDraftChange,
+  placeholder,
+}: {
+  draft: string;
+  label: string;
+  onDraftChange: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <label className="mt-2 block min-w-0 text-[10.5px] font-semibold uppercase text-(--text-soft)">
+      {label}
+      <textarea
+        className="mt-1 min-h-16 w-full resize-y rounded-[7px] border border-(--divider-subtle-color) bg-(--surface-panel-background) px-2 py-1.5 text-[11.5px] normal-case leading-5 text-(--text-strong) outline-none focus:border-[var(--accent)]"
+        onChange={(event) => onDraftChange(event.target.value)}
+        placeholder={placeholder}
+        spellCheck={false}
+        value={draft}
+      />
+    </label>
   );
 }
 

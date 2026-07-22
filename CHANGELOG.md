@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
 - Added Room Workflow human checkpoint response controls so users can resume waiting JS `human()` / `waitForUser()` / `confirm()` calls with JSON or text responses from the run surface.
 - Preserved JS Workflow human checkpoint response schemas in durable checkpoint state, recovery summaries, model-visible Workflow run details, and Room Workflow checkpoint panels.
+- Added schema-aware Room Workflow human checkpoint response fields for simple object schemas, while retaining raw JSON/text response editing as a fallback.
 - Added JS Workflow `room()` calls and Room executor dispatch so DAG synthesis nodes can resume through Room-level orchestration instead of being treated as ordinary agent nodes.
 - Added JS Workflow `tool()` / `Tool()` calls backed by in-process Nexus MCP tools so scripts can execute tool executor nodes with durable node attempts, structured outputs, retries, and resume.
 - Added JS Workflow `slash()` / `command()` helpers so scripts can invoke reusable slash commands while still using durable child workflow runs, node attempts, and recovery.
