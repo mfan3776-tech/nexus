@@ -80,6 +80,7 @@ type workflowScriptWorkflowCall struct {
 	Key                string            `json:"key,omitempty"`
 	Name               string            `json:"name,omitempty"`
 	WorkflowID         string            `json:"workflow_id,omitempty"`
+	ScriptPath         string            `json:"script_path,omitempty"`
 	ResumeFromRunID    string            `json:"resume_from_run_id,omitempty"`
 	Label              string            `json:"label,omitempty"`
 	Checkpoint         string            `json:"checkpoint,omitempty"`
@@ -330,6 +331,7 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 		call.Key = strings.TrimSpace(call.Key)
 		call.Name = strings.TrimLeft(strings.TrimSpace(call.Name), "/")
 		call.WorkflowID = strings.TrimSpace(call.WorkflowID)
+		call.ScriptPath = strings.TrimSpace(call.ScriptPath)
 		call.ResumeFromRunID = strings.TrimSpace(call.ResumeFromRunID)
 		call.Label = strings.TrimSpace(call.Label)
 		call.Checkpoint = strings.TrimSpace(call.Checkpoint)
@@ -345,7 +347,7 @@ func normalizeWorkflowScriptWorkflowCalls(calls []workflowScriptWorkflowCall) []
 		if len(call.Retry) > 0 {
 			call.Retry = cloneMap(call.Retry)
 		}
-		if call.Name == "" && call.WorkflowID == "" && call.ResumeFromRunID == "" {
+		if call.Name == "" && call.WorkflowID == "" && call.ScriptPath == "" && call.ResumeFromRunID == "" {
 			continue
 		}
 		result = append(result, call)

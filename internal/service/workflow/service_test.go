@@ -5404,6 +5404,44 @@ func TestExecuteWorkflowScriptWithNodeCapturesWorkflowResumeFromRunID(t *testing
 	}
 }
 
+func TestExecuteWorkflowScriptWithNodeCapturesWorkflowScriptPath(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-parent-script-path",
+		Name:       "parent-script-path-flow",
+		Title:      "Parent script path flow",
+		Script: `return await Workflow({
+  scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js",
+  args: { system: "billing" },
+  label: "harden",
+  checkpoint: "child:harden",
+  phase: "Security",
+});`,
+	}
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-parent-script-path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Pending || len(result.WorkflowCalls) != 1 {
+		t.Fatalf("scriptPath workflow call result = %+v", result)
+	}
+	call := result.WorkflowCalls[0]
+	args, _ := workflowMap(call.Args)
+	if call.Name != "" ||
+		call.WorkflowID != "" ||
+		call.ScriptPath != "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js" ||
+		call.Label != "harden" ||
+		call.Checkpoint != "child:harden" ||
+		call.Phase != "Security" ||
+		workflowString(args["system"]) != "billing" ||
+		call.Key == "" {
+		t.Fatalf("scriptPath workflow call = %+v", call)
+	}
+}
+
 func TestExecuteWorkflowScriptWithNodeCapturesSlashCommandCalls(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
@@ -5572,6 +5610,90 @@ return {
 	}
 	if _, ok := workflowRunEventByType(run.Events, "workflow_child_run_completed"); !ok {
 		t.Fatalf("workflow_child_run_completed event missing: %+v", run.Events)
+	}
+}
+
+func TestCreateRunDispatchesWorkflowScriptPathChild(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 12, 30, 0, 0, time.UTC)
+	}
+	service.scriptExecutor = executeWorkflowScriptWithNode
+	service.SetRoomRunner(&fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	})
+	workflowDir := filepath.Join(t.TempDir(), "workflows")
+	if err := os.MkdirAll(workflowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	childScriptPath := filepath.Join(workflowDir, "child-file.js")
+	if err := os.WriteFile(childScriptPath, []byte(`export const meta = { name: "child-file-flow" }
+return { status: "succeeded", summary: "file child " + args.topic };`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service.SetWorkflowFileDirs([]string{workflowDir})
+
+	parent, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "parent-script-path-child",
+		Title:       "Parent scriptPath child",
+		Script: `const child = await Workflow({
+  scriptPath: "${CLAUDE_PLUGIN_ROOT}/workflows/child-file.js",
+  args: { topic: "handoff" },
+  label: "file-child",
+});
+return {
+  status: "succeeded",
+  summary: child.summary,
+  child_run_id: child.child_run_id,
+};`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, parent.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != protocol.WorkflowRunStatusSucceeded || run.Summary != "file child handoff" {
+		t.Fatalf("scriptPath child parent run = %+v", run)
+	}
+	var nodeRun protocol.WorkflowNodeRun
+	for _, candidate := range run.NodeRuns {
+		if candidate.ExecutorType == protocol.WorkflowExecutorTypeWorkflow && workflowString(candidate.Output["child_run_id"]) != "" {
+			nodeRun = candidate
+			break
+		}
+	}
+	if nodeRun.NodeRunID == "" ||
+		workflowString(nodeRun.Input["script_path"]) != "${CLAUDE_PLUGIN_ROOT}/workflows/child-file.js" ||
+		workflowString(nodeRun.Output["script_path"]) != "${CLAUDE_PLUGIN_ROOT}/workflows/child-file.js" {
+		t.Fatalf("scriptPath child node run = %+v", nodeRun)
+	}
+	childRun, err := service.GetRun(ctx, "owner-1", workflowString(nodeRun.Output["child_run_id"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childArgs, _ := workflowMap(childRun.Input["args"])
+	if childRun.WorkflowID == "" ||
+		childRun.Input["script_path"] != "${CLAUDE_PLUGIN_ROOT}/workflows/child-file.js" ||
+		workflowString(childArgs["topic"]) != "handoff" {
+		t.Fatalf("scriptPath child run = %+v", childRun)
 	}
 }
 
@@ -6888,6 +7010,81 @@ Workflow({
 		if !strings.Contains(orchestrationRequest.Content, expected) {
 			t.Fatalf("orchestration request content missing %q:\n%s", expected, orchestrationRequest.Content)
 		}
+	}
+}
+
+func TestCreateRunFromClaudeScriptPathResolvesFileWorkflow(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 8, 9, 0, 0, 0, time.UTC)
+	}
+	idCounter := 0
+	service.idFactory = func(prefix string) string {
+		idCounter++
+		return fmt.Sprintf("%s-script-path-%d", prefix, idCounter)
+	}
+	pluginRoot := t.TempDir()
+	workflowDir := filepath.Join(pluginRoot, "workflows")
+	if err := os.MkdirAll(workflowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(workflowDir, "harden-scan.js")
+	script := `export const meta = {
+  name: 'modernize-harden-scan',
+  description: 'Security scan workflow',
+  whenToUse: 'Invoked by /modernize-harden when the Workflow tool is available.',
+}
+if (!args || args.system !== "billing") {
+  throw new Error("structured args required")
+}
+return await agent("scan " + args.system, { key: "scan", label: "scan", phase: "Scan" })
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.SetWorkflowFileDirs([]string{workflowDir})
+	service.scriptExecutor = executeWorkflowScriptWithNode
+
+	definition, err := service.ResolveDefinitionFromScriptPath(ctx, "owner-1", "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definition.Name != "modernize-harden-scan" ||
+		workflowString(definition.Metadata["file_path"]) != scriptPath {
+		t.Fatalf("scriptPath definition = %+v", definition)
+	}
+
+	run, err := service.CreateRunFromScriptPath(ctx, "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js", protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+		Input:          map[string]any{"args": map[string]any{"system": "billing"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.WorkflowID != definition.WorkflowID ||
+		run.Input["script_path"] != "${CLAUDE_PLUGIN_ROOT}/workflows/harden-scan.js" ||
+		len(room.requests) != 1 ||
+		!strings.Contains(room.requests[0].Content, "Workflow node prompt:\nscan billing") {
+		t.Fatalf("scriptPath run = %+v requests=%+v", run, room.requests)
+	}
+
+	if _, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID: "owner-1",
+		ScriptPath:  filepath.Join(pluginRoot, "workflows", "other.js"),
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("mismatched scriptPath error = %v", err)
 	}
 }
 

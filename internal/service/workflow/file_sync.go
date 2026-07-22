@@ -175,6 +175,172 @@ func (s *Service) definitionFromWorkflowFile(path string, ownerUserID string) (p
 	}, nil
 }
 
+// ResolveDefinitionFromScriptPath resolves a Claude Workflow({scriptPath}) target
+// against the synced workflow file allow-list.
+func (s *Service) ResolveDefinitionFromScriptPath(ctx context.Context, ownerUserID string, scriptPath string) (*protocol.WorkflowDefinition, error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	scriptPath = strings.TrimSpace(scriptPath)
+	if s == nil || s.repo == nil || ownerUserID == "" || scriptPath == "" {
+		return nil, ErrDefinitionNotFound
+	}
+	seenFiles, err := s.syncFileDefinitionsForRequest(ctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	definitions, err := s.repo.ListDefinitions(ctx, ownerUserID, "")
+	if err != nil {
+		return nil, err
+	}
+	definitions = filterVisibleFileDefinitions(definitions, seenFiles)
+	candidates := workflowScriptPathCandidates(scriptPath)
+	suffixes := workflowScriptPathSuffixes(scriptPath)
+	var suffixMatch *protocol.WorkflowDefinition
+	for _, definition := range definitions {
+		if workflowString(definition.Metadata["source"]) != "file" {
+			continue
+		}
+		if workflowDefinitionMatchesScriptPath(definition, candidates, nil) {
+			definition = workflowDefinitionWithTraceSummary(definition)
+			return &definition, nil
+		}
+		if len(suffixes) == 0 || !workflowDefinitionMatchesScriptPath(definition, nil, suffixes) {
+			continue
+		}
+		if suffixMatch != nil && suffixMatch.WorkflowID != definition.WorkflowID {
+			return nil, newInvalidInputError("script_path 匹配多个 workflow 文件")
+		}
+		match := definition
+		suffixMatch = &match
+	}
+	if suffixMatch != nil {
+		*suffixMatch = workflowDefinitionWithTraceSummary(*suffixMatch)
+		return suffixMatch, nil
+	}
+	return nil, ErrDefinitionNotFound
+}
+
+func workflowDefinitionMatchesScriptPath(definition protocol.WorkflowDefinition, candidates []string, suffixes []string) bool {
+	for _, path := range workflowDefinitionScriptPaths(definition) {
+		cleanPath := workflowCleanScriptPath(path)
+		for _, candidate := range candidates {
+			if cleanPath != "" && cleanPath == candidate {
+				return true
+			}
+		}
+		slashPath := filepath.ToSlash(cleanPath)
+		for _, suffix := range suffixes {
+			if slashPath != "" && suffix != "" && strings.HasSuffix(slashPath, suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func workflowDefinitionScriptPaths(definition protocol.WorkflowDefinition) []string {
+	paths := []string{
+		workflowString(definition.Metadata["file_path"]),
+		workflowString(definition.Metadata["source_script_path"]),
+		workflowString(definition.Metadata["trace_path"]),
+	}
+	if definition.ClaudeTrace != nil {
+		paths = append(paths, definition.ClaudeTrace.ScriptPath)
+	}
+	return paths
+}
+
+func workflowScriptPathCandidates(raw string) []string {
+	values := []string{strings.TrimSpace(raw)}
+	if expanded := workflowExpandEnvPreserve(raw); expanded != "" {
+		values = append(values, expanded)
+	}
+	if homeExpanded := workflowExpandHome(raw); homeExpanded != "" {
+		values = append(values, homeExpanded)
+	}
+	result := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		clean := workflowCleanScriptPath(value)
+		if clean == "" {
+			continue
+		}
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		result = append(result, clean)
+	}
+	return result
+}
+
+func workflowScriptPathSuffixes(raw string) []string {
+	slash := filepath.ToSlash(strings.TrimSpace(workflowExpandEnvPreserve(raw)))
+	if slash == "" {
+		return nil
+	}
+	result := []string{}
+	for _, marker := range []string{"/workflows/scripts/", "/workflows/"} {
+		if index := strings.Index(slash, marker); index >= 0 {
+			result = append(result, strings.TrimPrefix(slash[index+1:], "/"))
+		}
+	}
+	if strings.HasPrefix(slash, "workflows/") {
+		result = append(result, slash)
+	}
+	if base := filepath.Base(slash); base != "." && base != "/" && base != "" {
+		result = append(result, base)
+	}
+	compact := make([]string, 0, len(result))
+	seen := map[string]struct{}{}
+	for _, item := range result {
+		item = filepath.ToSlash(filepath.Clean(item))
+		if item == "." || item == "" {
+			continue
+		}
+		if _, exists := seen[item]; exists {
+			continue
+		}
+		seen[item] = struct{}{}
+		compact = append(compact, item)
+	}
+	return compact
+}
+
+func workflowCleanScriptPath(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return filepath.Clean(value)
+}
+
+func workflowExpandEnvPreserve(value string) string {
+	return os.Expand(strings.TrimSpace(value), func(key string) string {
+		if env, ok := os.LookupEnv(key); ok {
+			return env
+		}
+		return "${" + key + "}"
+	})
+}
+
+func workflowExpandHome(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || value[0] != '~' {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	if value == "~" {
+		return home
+	}
+	if strings.HasPrefix(value, "~/") {
+		return filepath.Join(home, strings.TrimPrefix(value, "~/"))
+	}
+	return ""
+}
+
 func workflowFileCommandAliases(path string, primaryCommandName string) []workflowCommandAlias {
 	commandDir := filepath.Join(filepath.Dir(filepath.Dir(path)), "commands")
 	entries, err := os.ReadDir(commandDir)

@@ -597,6 +597,7 @@ type CreateWorkflowRunRequest struct {
 	SessionKey      string         `json:"session_key,omitempty"`
 	GoalID          string         `json:"goal_id,omitempty"`
 	GoalTaskID      string         `json:"goal_task_id,omitempty"`
+	ScriptPath      string         `json:"script_path,omitempty"`
 	ResumeFromRunID string         `json:"resume_from_run_id,omitempty"`
 	Input           map[string]any `json:"input,omitempty"`
 	Decision        map[string]any `json:"decision,omitempty"`

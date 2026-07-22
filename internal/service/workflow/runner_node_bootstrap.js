@@ -182,6 +182,7 @@ function workflow_child_call_key(call, occurrence = 0) {
   const payload = {
     name: call.name,
     workflow_id: call.workflow_id,
+    script_path: call.script_path,
     resume_from_run_id: call.resume_from_run_id,
     args: call.args,
     label: call.label,
@@ -617,6 +618,12 @@ async function main() {
     const retry = retry_option === undefined || retry_option === null ? null : safe_json(retry_option);
     const name = String(value.name || value.command_name || value.workflow || options.name || "");
     const workflow_id = String(value.workflow_id || value.workflowId || options.workflow_id || options.workflowId || "");
+    const script_path = String(first_defined(
+      value.scriptPath,
+      value.script_path,
+      options.scriptPath,
+      options.script_path,
+    ) || "");
     const resume_from_run_id = String(first_defined(
       value.resumeFromRunId,
       value.resume_from_run_id,
@@ -625,7 +632,7 @@ async function main() {
       options.resume_from_run_id,
       options.run_id,
     ) || "");
-    const label = String(value.label || options.label || name || workflow_id || "workflow");
+    const label = String(value.label || options.label || name || workflow_id || script_path || "workflow");
     const explicit_key = explicit_call_key(
       first_defined(value.key, value.callKey, value.call_key, options.key, options.callKey, options.call_key),
       "workflow",
@@ -637,6 +644,7 @@ async function main() {
     const call = {
       name: name.replace(/^\/+/, ""),
       workflow_id,
+      script_path,
       resume_from_run_id,
       args: safe_json(value.args === undefined ? options.args : value.args),
       label,
@@ -648,8 +656,8 @@ async function main() {
     if (retry !== null) {
       call.retry = retry;
     }
-    if (!call.name && !call.workflow_id && !call.resume_from_run_id) {
-      throw new Error("Workflow(...) requires name, workflow_id, or resumeFromRunId");
+    if (!call.name && !call.workflow_id && !call.script_path && !call.resume_from_run_id) {
+      throw new Error("Workflow(...) requires name, workflow_id, scriptPath, or resumeFromRunId");
     }
     const base_key = explicit_key || workflow_child_call_key(call);
     const occurrence = workflow_call_occurrences.get(base_key) || 0;

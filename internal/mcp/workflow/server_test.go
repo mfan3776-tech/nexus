@@ -43,6 +43,8 @@ type stubWorkflowMCPService struct {
 
 	getDefinitionOwnerUserID string
 	getDefinitionWorkflowID  string
+	resolveScriptPathOwner   string
+	resolveScriptPath        string
 
 	pauseRunID   string
 	pauseRequest protocol.PauseWorkflowRunRequest
@@ -115,6 +117,27 @@ func (s *stubWorkflowMCPService) GetDefinition(_ context.Context, ownerUserID st
 		CommandEnabled: true,
 		Status:         protocol.WorkflowDefinitionStatusActive,
 		Script:         "return await agent(\"launch\")",
+	}, nil
+}
+
+func (s *stubWorkflowMCPService) ResolveDefinitionFromScriptPath(_ context.Context, ownerUserID string, scriptPath string) (*protocol.WorkflowDefinition, error) {
+	s.resolveScriptPathOwner = ownerUserID
+	s.resolveScriptPath = scriptPath
+	if s.definition != nil {
+		return s.definition, nil
+	}
+	return &protocol.WorkflowDefinition{
+		WorkflowID:     "wf-script",
+		OwnerUserID:    ownerUserID,
+		Scope:          "user",
+		Name:           "script-flow",
+		Title:          "Script flow",
+		Description:    "Script workflow",
+		CommandName:    "script-flow",
+		CommandEnabled: true,
+		Status:         protocol.WorkflowDefinitionStatusActive,
+		Script:         "return await agent(\"script\")",
+		Metadata:       map[string]any{"source": "file", "file_path": scriptPath},
 	}, nil
 }
 
@@ -1802,6 +1825,40 @@ func TestStartWorkflowCanUseWorkflowIDFromListWorkflows(t *testing.T) {
 	run := payload["run"].(map[string]any)
 	if run["workflow_id"] != "wf-listed" || run["goal_id"] != "goal-1" {
 		t.Fatalf("run 输出不正确: %+v", run)
+	}
+}
+
+func TestStartWorkflowResolvesClaudeScriptPath(t *testing.T) {
+	svc := &stubWorkflowMCPService{}
+	scriptPath := "/workspace/.claude/plugins/code-modernization/workflows/harden-scan.js"
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"scriptPath": scriptPath,
+		"args":       map[string]any{"system": "billing"},
+	})
+	if isError {
+		t.Fatalf("scriptPath start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.resolveScriptPathOwner != "user-1" || svc.resolveScriptPath != scriptPath {
+		t.Fatalf("scriptPath resolve scope = owner %s path %s", svc.resolveScriptPathOwner, svc.resolveScriptPath)
+	}
+	if svc.createWorkflowID != "wf-script" || svc.createRequest.ScriptPath != scriptPath {
+		t.Fatalf("scriptPath should create resolved workflow run: workflow=%q request=%+v", svc.createWorkflowID, svc.createRequest)
+	}
+	if svc.listRunGoalScope != protocol.WorkflowRunGoalScopeCurrentGoal ||
+		svc.listRunLimit != 10 {
+		t.Fatalf("scriptPath should still run duplicate preflight: goalScope=%s limit=%d", svc.listRunGoalScope, svc.listRunLimit)
+	}
+	if svc.createRequest.Input["script_path"] != scriptPath ||
+		svc.createRequest.Input["command_name"] != "script-flow" ||
+		!strings.Contains(svc.createRequest.Input["raw"].(string), `"scriptPath":"`+scriptPath+`"`) {
+		t.Fatalf("scriptPath input = %+v", svc.createRequest.Input)
+	}
+	decision := svc.createRequest.Decision["workflow_recommendation"].(map[string]any)
+	selected := decision["selected"].(map[string]any)
+	if selected["workflow_id"] != "wf-script" ||
+		selected["name"] != "script-flow" ||
+		selected["script_path"] != scriptPath {
+		t.Fatalf("scriptPath decision = %+v", decision)
 	}
 }
 

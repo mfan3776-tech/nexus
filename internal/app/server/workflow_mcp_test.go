@@ -31,6 +31,10 @@ func (stubWorkflowMCPAppService) GetDefinition(context.Context, string, string) 
 	return &protocol.WorkflowDefinition{}, nil
 }
 
+func (stubWorkflowMCPAppService) ResolveDefinitionFromScriptPath(context.Context, string, string) (*protocol.WorkflowDefinition, error) {
+	return &protocol.WorkflowDefinition{}, nil
+}
+
 func (stubWorkflowMCPAppService) CreateDefinition(context.Context, protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error) {
 	return &protocol.WorkflowDefinition{}, nil
 }

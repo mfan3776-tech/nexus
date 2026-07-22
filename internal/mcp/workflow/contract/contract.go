@@ -30,6 +30,7 @@ type Service interface {
 	ListCommands(ctx context.Context, ownerUserID string, roomID string) (protocol.WorkflowCommandList, error)
 	RecommendWorkflows(ctx context.Context, request protocol.RecommendWorkflowRequest) (protocol.WorkflowRecommendationList, error)
 	GetDefinition(ctx context.Context, ownerUserID string, workflowID string) (*protocol.WorkflowDefinition, error)
+	ResolveDefinitionFromScriptPath(ctx context.Context, ownerUserID string, scriptPath string) (*protocol.WorkflowDefinition, error)
 	CreateDefinition(ctx context.Context, request protocol.CreateWorkflowDefinitionRequest) (*protocol.WorkflowDefinition, error)
 	ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error)
 	ListScopedRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, goalScope protocol.WorkflowRunGoalScope, limit int) (protocol.WorkflowRunList, error)

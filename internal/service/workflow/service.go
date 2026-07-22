@@ -368,6 +368,9 @@ func (s *Service) CreateRun(ctx context.Context, workflowID string, request prot
 	if err != nil {
 		return nil, err
 	}
+	if err := validateCreateRunScriptPath(*definition, request.ScriptPath); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(request.ResumeFromRunID) != "" {
 		return s.resumeRunFromCreateRequest(ctx, *definition, request)
 	}
@@ -389,7 +392,7 @@ func (s *Service) createRunWithDefinition(ctx context.Context, definition protoc
 		GoalID:         strings.TrimSpace(request.GoalID),
 		GoalTaskID:     strings.TrimSpace(request.GoalTaskID),
 		Status:         protocol.WorkflowRunStatusQueued,
-		Input:          cloneMap(request.Input),
+		Input:          workflowRunInputWithScriptPath(request.Input, request.ScriptPath),
 		Decision:       workflowRunDecisionWithDefinitionSnapshot(request.Decision, definition),
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -428,6 +431,9 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 	if err != nil {
 		return nil, err
 	}
+	if err := validateCreateRunScriptPath(*definition, request.ScriptPath); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(request.ResumeFromRunID) != "" {
 		return s.resumeRunFromCreateRequest(ctx, *definition, request)
 	}
@@ -441,6 +447,19 @@ func (s *Service) CreateRunFromCommand(ctx context.Context, commandName string, 
 				return s.createRunWithDefinition(ctx, orchestrationDefinition, request)
 			}
 		}
+	}
+	return s.createRunWithDefinition(ctx, *definition, request)
+}
+
+// CreateRunFromScriptPath creates or resumes a run from a Claude Workflow({scriptPath}) target.
+func (s *Service) CreateRunFromScriptPath(ctx context.Context, scriptPath string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
+	definition, err := s.ResolveDefinitionFromScriptPath(ctx, request.OwnerUserID, scriptPath)
+	if err != nil {
+		return nil, err
+	}
+	request.ScriptPath = strings.TrimSpace(scriptPath)
+	if strings.TrimSpace(request.ResumeFromRunID) != "" {
+		return s.resumeRunFromCreateRequest(ctx, *definition, request)
 	}
 	return s.createRunWithDefinition(ctx, *definition, request)
 }
@@ -493,6 +512,28 @@ func validateResumeRunCreateScope(run protocol.WorkflowRun, request protocol.Cre
 		return newInvalidInputError("resume_from_run_id 不属于当前 Goal")
 	}
 	return nil
+}
+
+func validateCreateRunScriptPath(definition protocol.WorkflowDefinition, scriptPath string) error {
+	scriptPath = strings.TrimSpace(scriptPath)
+	if scriptPath == "" {
+		return nil
+	}
+	if !workflowDefinitionMatchesScriptPath(definition, workflowScriptPathCandidates(scriptPath), workflowScriptPathSuffixes(scriptPath)) {
+		return newInvalidInputError("script_path 不属于当前 workflow")
+	}
+	return nil
+}
+
+func workflowRunInputWithScriptPath(input map[string]any, scriptPath string) map[string]any {
+	next := cloneMap(input)
+	if scriptPath = strings.TrimSpace(scriptPath); scriptPath != "" {
+		if next == nil {
+			next = map[string]any{}
+		}
+		next["script_path"] = scriptPath
+	}
+	return next
 }
 
 func normalizeWorkflowCommandRunInput(input map[string]any) map[string]any {

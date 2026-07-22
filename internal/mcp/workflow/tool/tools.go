@@ -164,8 +164,8 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	return sdktool.Tool{
 		Name: "start_workflow",
 		Description: "Start a reusable Nexus workflow from this Room. This is the model-visible equivalent of Claude Code " +
-			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. It checks matching active or recoverable runs in the current Goal/unbound Room scope before creating a new run and returns start_workflow_preflight_required when recovery should happen first; use allow_duplicate=true only after deciding a separate run is intentional. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
-		SearchHint:  "Workflow({name,args}) start workflow workflow_id dynamic workflows slash command subagent checkpoint room goal",
+			"Workflow({name,args}) or Workflow({scriptPath,args}); pass workflow_id from list_workflows, a slash command name, or a Claude workflow scriptPath. It checks matching active or recoverable runs in the current Goal/unbound Room scope before creating a new run and returns start_workflow_preflight_required when recovery should happen first; use allow_duplicate=true only after deciding a separate run is intentional. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
+		SearchHint:  "Workflow({name,args}) Workflow({scriptPath,args}) start workflow workflow_id dynamic workflows slash command subagent checkpoint room goal",
 		AlwaysLoad:  true,
 		InputSchema: startWorkflowSchema(),
 		Handler: func(ctx context.Context, args map[string]any) (sdktool.ToolResult, error) {
@@ -178,11 +178,22 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			}
 			workflowID := workflowIDArg(args)
 			commandName := workflowNameArg(args)
+			scriptPath := workflowScriptPathArg(args)
 			resumeFromRunID := workflowResumeFromRunIDArg(args)
-			if workflowID == "" && commandName == "" && resumeFromRunID == "" {
-				return errorResult(errors.New("missing workflow name, workflow_id, or resume_from_run_id")), nil
+			if workflowID == "" && commandName == "" && scriptPath == "" && resumeFromRunID == "" {
+				return errorResult(errors.New("missing workflow name, workflow_id, script_path, or resume_from_run_id")), nil
 			}
-			if resumeFromRunID != "" && workflowID == "" && commandName == "" {
+			if scriptPath != "" && workflowID == "" {
+				definition, err := svc.ResolveDefinitionFromScriptPath(scopedToolContext(ctx, sctx), ownerUserID, scriptPath)
+				if err != nil {
+					return errorResult(err), nil
+				}
+				workflowID = definition.WorkflowID
+				if commandName == "" {
+					commandName = workflowNameArg(map[string]any{"name": definition.CommandName})
+				}
+			}
+			if resumeFromRunID != "" && workflowID == "" && commandName == "" && scriptPath == "" {
 				run, err := workflowResumeFromRunID(ctx, svc, sctx, resumeFromRunID, args)
 				if err != nil {
 					return errorResult(err), nil
@@ -196,7 +207,7 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			goalID, goalScope := workflowStartPreflightScope(sctx)
 			allowDuplicate := boolArg(args, "allow_duplicate", false)
 			if !allowDuplicate && resumeFromRunID == "" {
-				preflight, err := workflowStartPreflight(ctx, svc, sctx, ownerUserID, roomID, conversationID, goalID, goalScope, workflowID, commandName)
+				preflight, err := workflowStartPreflight(ctx, svc, sctx, ownerUserID, roomID, conversationID, goalID, goalScope, workflowID, commandName, scriptPath)
 				if err != nil {
 					return errorResult(err), nil
 				}
@@ -215,13 +226,14 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			var run *protocol.WorkflowRun
 			if workflowID != "" {
 				request.Input = workflowRunInputForWorkflowID(workflowID, commandName, args, sctx)
+				request.ScriptPath = scriptPath
 				request.ResumeFromRunID = resumeFromRunID
-				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, sctx, !allowDuplicate, allowDuplicate)
+				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, scriptPath, sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRun(scopedToolContext(ctx, sctx), workflowID, request)
 			} else {
 				request.Input = workflowRunInput(commandName, args, sctx)
 				request.ResumeFromRunID = resumeFromRunID
-				request.Decision = workflowStartWorkflowDecision("", commandName, sctx, !allowDuplicate, allowDuplicate)
+				request.Decision = workflowStartWorkflowDecision("", commandName, "", sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, request)
 			}
 			if err != nil {
@@ -513,7 +525,11 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	if resumeFromRunID := workflowResumeFromRunIDArg(args); resumeFromRunID != "" {
 		input["resume_from_run_id"] = resumeFromRunID
 	}
-	input["raw"] = workflowRawCall(commandName, input["args"])
+	scriptPath := workflowScriptPathArg(args)
+	if scriptPath != "" {
+		input["script_path"] = scriptPath
+	}
+	input["raw"] = workflowRawCall(commandName, input["args"], scriptPath)
 	if len(sctx.GoalBudget) > 0 {
 		input["goal_budget"] = sctx.GoalBudget
 	}
@@ -522,6 +538,10 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 
 func workflowResumeFromRunIDArg(args map[string]any) string {
 	return strings.TrimSpace(firstStringArg(args, "resume_from_run_id", "resumeFromRunId", "resume_run_id", "run_id"))
+}
+
+func workflowScriptPathArg(args map[string]any) string {
+	return strings.TrimSpace(firstStringArg(args, "script_path", "scriptPath"))
 }
 
 func workflowResumeFromRunIDReason(args map[string]any) string {
@@ -542,6 +562,7 @@ func workflowStartPreflight(
 	goalScope protocol.WorkflowRunGoalScope,
 	workflowID string,
 	commandName string,
+	scriptPath string,
 ) (map[string]any, error) {
 	runs, err := svc.ListScopedRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, goalID, goalScope, 10)
 	if err != nil {
@@ -571,7 +592,7 @@ func workflowStartPreflight(
 		"suggested_next_tools": workflowStartPreflightSuggestedTools(attentionRuns, goalScope),
 		"override": map[string]any{
 			"tool":   "start_workflow",
-			"args":   workflowStartWorkflowOverrideArgs(workflowID, commandName),
+			"args":   workflowStartWorkflowOverrideArgs(workflowID, commandName, scriptPath),
 			"reason": "Pass allow_duplicate=true only after inspecting the matching runs and deciding a separate run is intentional.",
 		},
 	}, nil
@@ -644,7 +665,7 @@ func workflowStartPreflightSuggestedTools(runs []protocol.WorkflowRun, goalScope
 	return result
 }
 
-func workflowStartWorkflowDecision(workflowID string, commandName string, sctx contract.ServerContext, preflightChecked bool, allowDuplicate bool) map[string]any {
+func workflowStartWorkflowDecision(workflowID string, commandName string, scriptPath string, sctx contract.ServerContext, preflightChecked bool, allowDuplicate bool) map[string]any {
 	goalScope := "unbound"
 	goalID := strings.TrimSpace(sctx.CurrentGoalID)
 	if goalID != "" {
@@ -654,7 +675,7 @@ func workflowStartWorkflowDecision(workflowID string, commandName string, sctx c
 		"suggested_next_tools": []map[string]any{
 			{
 				"name":   "start_workflow",
-				"args":   workflowStartWorkflowDecisionStartArgs(workflowID, commandName),
+				"args":   workflowStartWorkflowDecisionStartArgs(workflowID, commandName, scriptPath),
 				"reason": "Already launched through model-visible start_workflow.",
 			},
 		},
@@ -664,6 +685,9 @@ func workflowStartWorkflowDecision(workflowID string, commandName string, sctx c
 	}
 	if commandName != "" {
 		selected["name"] = commandName
+	}
+	if scriptPath != "" {
+		selected["script_path"] = scriptPath
 	}
 	return map[string]any{
 		"workflow_recommendation": map[string]any{
@@ -697,7 +721,7 @@ func workflowStartWorkflowDecisionPreflightReason(preflightChecked bool, allowDu
 	return "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight."
 }
 
-func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName string) map[string]any {
+func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName string, scriptPath string) map[string]any {
 	args := map[string]any{}
 	if workflowID != "" {
 		args["workflow_id"] = workflowID
@@ -705,11 +729,14 @@ func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName strin
 	if commandName != "" {
 		args["name"] = commandName
 	}
+	if scriptPath != "" {
+		args["script_path"] = scriptPath
+	}
 	return args
 }
 
-func workflowStartWorkflowOverrideArgs(workflowID string, commandName string) map[string]any {
-	args := workflowStartWorkflowDecisionStartArgs(workflowID, commandName)
+func workflowStartWorkflowOverrideArgs(workflowID string, commandName string, scriptPath string) map[string]any {
+	args := workflowStartWorkflowDecisionStartArgs(workflowID, commandName, scriptPath)
 	args["allow_duplicate"] = true
 	return args
 }
@@ -727,12 +754,16 @@ func workflowRunInputForWorkflowID(workflowID string, commandName string, args m
 	return input
 }
 
-func workflowRawCall(commandName string, args any) string {
-	payload, _ := json.Marshal(map[string]any{
-		"name": commandName,
-		"args": args,
-	})
-	return "Workflow(" + string(payload) + ")"
+func workflowRawCall(commandName string, args any, scriptPath string) string {
+	payload := map[string]any{"args": args}
+	if commandName != "" {
+		payload["name"] = commandName
+	}
+	if scriptPath != "" {
+		payload["scriptPath"] = scriptPath
+	}
+	body, _ := json.Marshal(payload)
+	return "Workflow(" + string(body) + ")"
 }
 
 func scopedWorkflowRun(ctx context.Context, svc contract.Service, sctx contract.ServerContext, runID string, args map[string]any) (*protocol.WorkflowRun, error) {
@@ -2120,7 +2151,15 @@ func startWorkflowSchema() map[string]any {
 		},
 		"name": map[string]any{
 			"type":        "string",
-			"description": "Workflow command name without the leading slash, for example deep-research. Required when workflow_id is not provided.",
+			"description": "Workflow command name without the leading slash, for example deep-research. Required when workflow_id and script_path are not provided.",
+		},
+		"script_path": map[string]any{
+			"type":        "string",
+			"description": "Claude-compatible Workflow({scriptPath,args}) target. Must point to a synced Claude workflow file such as a .claude workflow or plugin workflow.",
+		},
+		"scriptPath": map[string]any{
+			"type":        "string",
+			"description": "Camel-case alias for script_path used by Claude workflow command docs.",
 		},
 		"args": map[string]any{
 			"description": "Workflow arguments. Use a string for slash-command style input, or JSON object/array for structured scripts.",

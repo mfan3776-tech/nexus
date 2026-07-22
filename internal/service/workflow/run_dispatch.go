@@ -912,6 +912,9 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		"child_run_id":      childRun.RunID,
 		"child_status":      childRun.Status,
 	}
+	if call.ScriptPath != "" {
+		payload["script_path"] = call.ScriptPath
+	}
 	if retryOfNodeRunID := workflowString(childRun.Input["retry_of_node_run_id"]); retryOfNodeRunID != "" {
 		payload["retry_of_node_run_id"] = retryOfNodeRunID
 	}
@@ -1128,6 +1131,9 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		"child_run_id":      childRun.RunID,
 		"child_status":      childRun.Status,
 	}
+	if call.ScriptPath != "" {
+		payload["script_path"] = call.ScriptPath
+	}
 	if retryOfNodeRunID := workflowNodeRunRetryOfNodeRunID(nodeRun); retryOfNodeRunID != "" {
 		payload["retry_of_node_run_id"] = retryOfNodeRunID
 	}
@@ -1236,6 +1242,7 @@ func workflowNodeRunWorkflowCallInput(input map[string]any, call workflowScriptW
 	workflowSetNodeRunInputString(input, "phase", call.Phase)
 	workflowSetNodeRunInputString(input, "workflow_name", call.Name)
 	workflowSetNodeRunInputString(input, "workflow_id", call.WorkflowID)
+	workflowSetNodeRunInputString(input, "script_path", call.ScriptPath)
 	workflowSetNodeRunInputString(input, "resume_from_run_id", call.ResumeFromRunID)
 	if call.Args != nil {
 		input["args"] = call.Args
@@ -1278,10 +1285,11 @@ func (s *Service) createWorkflowChildRun(
 		SessionKey:      parentRun.SessionKey,
 		GoalID:          parentRun.GoalID,
 		GoalTaskID:      parentRun.GoalTaskID,
+		ScriptPath:      call.ScriptPath,
 		ResumeFromRunID: call.ResumeFromRunID,
 		Input:           workflowChildRunInput(parentRun, parentNodeRun, call),
 	}
-	if request.ResumeFromRunID != "" && strings.TrimSpace(call.WorkflowID) == "" && normalizeCommandName(call.Name) == "" {
+	if request.ResumeFromRunID != "" && strings.TrimSpace(call.WorkflowID) == "" && normalizeCommandName(call.Name) == "" && strings.TrimSpace(call.ScriptPath) == "" {
 		run, err := s.resumeWorkflowChildRunFromID(ctx, request.ResumeFromRunID, request)
 		return run, false, err
 	}
@@ -1293,7 +1301,11 @@ func (s *Service) createWorkflowChildRun(
 		run, err := s.CreateRunFromCommand(ctx, name, request)
 		return run, false, err
 	}
-	return nil, false, newInvalidInputError("workflow child call 缺少 workflow_id 或 name")
+	if scriptPath := strings.TrimSpace(call.ScriptPath); scriptPath != "" {
+		run, err := s.CreateRunFromScriptPath(ctx, scriptPath, request)
+		return run, false, err
+	}
+	return nil, false, newInvalidInputError("workflow child call 缺少 workflow_id、name 或 script_path")
 }
 
 func (s *Service) resumeWorkflowChildRunFromID(ctx context.Context, runID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
@@ -1360,6 +1372,9 @@ func workflowChildRunInput(parentRun protocol.WorkflowRun, parentNodeRun protoco
 	if call.WorkflowID != "" {
 		input["workflow_id"] = call.WorkflowID
 	}
+	if call.ScriptPath != "" {
+		input["script_path"] = call.ScriptPath
+	}
 	if call.Name != "" {
 		input["command_name"] = normalizeCommandName(call.Name)
 	}
@@ -1395,6 +1410,9 @@ func workflowChildRunNodeOutput(call workflowScriptWorkflowCall, childRun protoc
 	}
 	if call.WorkflowID != "" {
 		output["workflow_id"] = call.WorkflowID
+	}
+	if call.ScriptPath != "" {
+		output["script_path"] = call.ScriptPath
 	}
 	if call.Name != "" {
 		output["workflow_name"] = normalizeCommandName(call.Name)
@@ -1443,6 +1461,7 @@ func workflowWorkflowCallFromParentNodeRun(nodeRun protocol.WorkflowNodeRun, chi
 		Key:                workflowNodeRunCallKey(nodeRun),
 		Name:               workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_name"]), workflowString(childRun.Input["command_name"])),
 		WorkflowID:         workflowFirstNonEmpty(workflowString(nodeRun.Input["workflow_id"]), childRun.WorkflowID),
+		ScriptPath:         workflowFirstNonEmpty(workflowString(nodeRun.Input["script_path"]), workflowString(childRun.Input["script_path"])),
 		Label:              workflowString(nodeRun.Input["label"]),
 		Checkpoint:         workflowString(nodeRun.Input["checkpoint"]),
 		Phase:              workflowString(nodeRun.Input["phase"]),
@@ -2109,6 +2128,7 @@ func workflowChildCallSummaries(calls []workflowScriptWorkflowCall) []map[string
 			"key":         call.Key,
 			"name":        call.Name,
 			"workflow_id": call.WorkflowID,
+			"script_path": call.ScriptPath,
 			"label":       call.Label,
 			"checkpoint":  call.Checkpoint,
 			"phase":       call.Phase,
@@ -2491,6 +2511,9 @@ func workflowChildCallExecutorRef(call workflowScriptWorkflowCall) string {
 	}
 	if name := normalizeCommandName(call.Name); name != "" {
 		return "/" + name
+	}
+	if scriptPath := strings.TrimSpace(call.ScriptPath); scriptPath != "" {
+		return scriptPath
 	}
 	return ""
 }
