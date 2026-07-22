@@ -66,7 +66,7 @@ func (s *Service) dispatchCreatedRun(ctx context.Context, definition protocol.Wo
 		if resumeErr != nil {
 			return nil, resumeErr
 		}
-		return s.recordRunScriptFailure(ctx, *current, err)
+		return s.recordRunScriptFailure(ctx, *current, err, scriptResult)
 	}
 	if len(scriptResult.HumanCalls) > 0 {
 		current := *run
@@ -824,17 +824,47 @@ func workflowScriptPhaseNames(checkpoints []workflowScriptCheckpoint) []string {
 	return names
 }
 
-func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.WorkflowRun, cause error) (*protocol.WorkflowRun, error) {
+func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.WorkflowRun, cause error, results ...workflowScriptResult) (*protocol.WorkflowRun, error) {
 	now := s.nowFn()
 	message := "Workflow JS script could not be executed."
 	if cause != nil {
 		message = cause.Error()
+	}
+	var result workflowScriptResult
+	if len(results) > 0 {
+		result = results[0]
+	}
+	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)
+	if err != nil {
+		return nil, err
+	}
+	phases := workflowScriptPhaseNames(result.Checkpoints)
+	payload := map[string]any{
+		"error":            message,
+		"pending":          result.Pending,
+		"agent_calls":      workflowAgentCallSummaries(result.AgentCalls),
+		"workflow_calls":   workflowChildCallSummaries(result.WorkflowCalls),
+		"room_calls":       workflowRoomCallSummaries(result.RoomCalls),
+		"tool_calls":       workflowToolCallSummaries(result.ToolCalls),
+		"human_calls":      workflowHumanCallSummaries(result.HumanCalls),
+		"checkpoint_count": len(result.Checkpoints),
+		"checkpoints":      result.Checkpoints,
+		"phase_count":      len(phases),
+		"phases":           phases,
+		"artifact_count":   len(artifacts),
+		"artifacts":        workflowArtifactSummaries(artifacts),
+		"log_count":        len(result.Logs),
+		"logs":             result.Logs,
+	}
+	if len(result.State) > 0 {
+		payload["state"] = cloneMap(result.State)
 	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
 		RunID:     run.RunID,
 		EventType: "script_failed",
 		Message:   message,
+		Payload:   payload,
 		CreatedAt: now,
 	}
 	failedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusFailed, "", message, nil, &now, event)

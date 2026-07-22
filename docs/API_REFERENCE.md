@@ -465,6 +465,8 @@ Workflow API 负责可复用 JS workflow 定义、Claude-style 斜杠命令、Ro
 
 内建模板和已保存 workflow 的 `runtime_helpers` / `recovery_rules` 是模型和 UI 共用的脚本契约，会作为 `list_workflows` command 项与 `get_workflow_definition` definition 项的一等字段输出，并保留在 definition metadata 中作为审计来源。`parallel(tasks, { concurrency?, failFast? })` 用于 bounded fan-out/fan-in 子任务派发，适合 Claude-style 多 subagent 并行工作；`failFast:false` 会把失败节点作为结果数组元素返回，让脚本生成 retry-aware summary，同时由 `recovery.suggested_actions` 指向具体失败 `node_run_id`。`pipeline(items, ...steps, options)` 用于多阶段映射，底层同样通过 durable helper call key 在 resume 时回放已完成节点。`agent(..., { schema })` 会把结构化输出 schema 写入节点指令；Room task 完成后，Workflow 会先按该 schema 校验将要 replay 给脚本的结构化结果，失败时把该 attempt 持久化为 failed node，并在 `output.schema_validation.issues` 暴露原因，后续走普通 retry/recovery。`completedResults[callKey]` 暴露 agent、room、tool、child workflow 的 raw completed-result envelope，用于高级恢复判断和调试；普通 `await agent(...)` / `await room(...)` / `await tool(...)` / `await Workflow(...)` 仍返回干净的业务值。HTTP `WorkflowRun.completed_results` 和 MCP `get_workflow_run.run.completed_results` 暴露同一份 latest-attempt 恢复快照，让模型和 UI 可以直接看到下一次脚本重入会读取的 call-key 结果。
 
+如果 JS script 在执行中抛错，runtime 会把抛错前已经记录的 `state()`、checkpoint、logs、pending helper call summaries 和 artifacts 写入 `script_failed` 事件；artifacts 同样会作为 run artifacts 持久化，供 Room/Goal 和 MCP run details 审计。`script_failed` 中的 state 目前只作为失败证据展示，不会被普通 resume 自动当成下一轮运行状态。
+
 | 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
 |------|------|------|---------------|---------|
 | GET | `/workflow-templates` | 内建 workflow 创建模板目录，包含模板 ID、阶段、能力和建议命令前缀；生成脚本会写入 durable `state()` cursor 与摘要 checkpoint | — | `listWorkflowTemplatesApi` |

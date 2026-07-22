@@ -911,6 +911,7 @@ async function main() {
   });
   let value;
   let pending = false;
+  let script_error = "";
   try {
     value = await vm.runInContext(wrapped, sandbox, {
       timeout: Number(request.timeout_ms || 1000),
@@ -918,14 +919,16 @@ async function main() {
     });
   } catch (error) {
     if (!is_workflow_pending(error)) {
-      throw error;
+      script_error = String(error && error.stack ? error.stack : error);
+    } else {
+      pending = true;
     }
-    pending = true;
   }
 
   process.stdout.write(
     JSON.stringify({
-      ok: true,
+      ok: script_error === "",
+      error: script_error,
       pending,
       value: safe_json(value),
       agent_calls: safe_json(agent_calls),

@@ -182,19 +182,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 			return workflowScriptResult{}, fmt.Errorf("workflow JS runtime returned invalid JSON: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
 		}
 	}
-	if runErr != nil {
-		if response.Error != "" {
-			return workflowScriptResult{}, errors.New(response.Error)
-		}
-		return workflowScriptResult{}, fmt.Errorf("workflow JS runtime failed: %w; stderr: %s", runErr, strings.TrimSpace(stderr.String()))
-	}
-	if !response.OK {
-		if response.Error != "" {
-			return workflowScriptResult{}, errors.New(response.Error)
-		}
-		return workflowScriptResult{}, errors.New("workflow JS runtime did not complete")
-	}
-	return workflowScriptResult{
+	result := workflowScriptResult{
 		Value:         response.Value,
 		Pending:       response.Pending,
 		State:         normalizeWorkflowScriptState(response.State),
@@ -206,7 +194,20 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		Checkpoints:   response.Checkpoints,
 		Artifacts:     normalizeWorkflowScriptArtifacts(response.Artifacts),
 		Logs:          response.Logs,
-	}, nil
+	}
+	if runErr != nil {
+		if response.Error != "" {
+			return result, errors.New(response.Error)
+		}
+		return result, fmt.Errorf("workflow JS runtime failed: %w; stderr: %s", runErr, strings.TrimSpace(stderr.String()))
+	}
+	if !response.OK {
+		if response.Error != "" {
+			return result, errors.New(response.Error)
+		}
+		return result, errors.New("workflow JS runtime did not complete")
+	}
+	return result, nil
 }
 
 func workflowScriptState(run protocol.WorkflowRun) map[string]any {

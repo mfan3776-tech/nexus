@@ -187,6 +187,94 @@ func TestCreateRunPersistsScriptArtifacts(t *testing.T) {
 	}
 }
 
+func TestCreateRunPersistsPartialScriptFailureEvidence(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 9, 30, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-1", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	service.scriptExecutor = func(_ context.Context, _ protocol.WorkflowDefinition, _ protocol.WorkflowRun) (workflowScriptResult, error) {
+		return workflowScriptResult{
+			State: map[string]any{
+				"cursor": map[string]any{"phase": "scan", "index": float64(2)},
+			},
+			Checkpoints: []workflowScriptCheckpoint{
+				{Name: "Scan", Data: map[string]any{"type": "phase"}},
+				{Name: "before-crash", Data: map[string]any{"count": float64(2)}},
+			},
+			Logs: []workflowScriptLog{
+				{Level: "log", Message: "scan started"},
+			},
+			Artifacts: []workflowScriptArtifact{
+				{Kind: "markdown", Title: "Crash notes", Content: "partial evidence", NodeKey: "scan"},
+			},
+		}, errors.New("scan crashed after partial evidence")
+	}
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-1",
+		Scope:       "room",
+		RoomID:      "room-1",
+		Name:        "failure-evidence-flow",
+		Title:       "Failure evidence flow",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "scan", Title: "Scan", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    "owner-1",
+		RoomID:         "room-1",
+		ConversationID: "conversation-1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "scan crashed after partial evidence") {
+		t.Fatalf("CreateRun error = %v", err)
+	}
+	if run == nil || run.Status != protocol.WorkflowRunStatusFailed || len(run.Artifacts) != 1 {
+		t.Fatalf("failed run = %+v", run)
+	}
+	event, ok := workflowRunEventByType(run.Events, "script_failed")
+	if !ok {
+		t.Fatalf("script_failed event missing: %+v", run.Events)
+	}
+	if workflowString(event.Payload["error"]) != "scan crashed after partial evidence" ||
+		workflowString(event.Payload["log_count"]) != "1" ||
+		workflowString(event.Payload["checkpoint_count"]) != "2" ||
+		workflowString(event.Payload["phase_count"]) != "1" ||
+		workflowString(event.Payload["artifact_count"]) != "1" {
+		t.Fatalf("script_failed payload = %+v", event.Payload)
+	}
+	state, _ := workflowMap(event.Payload["state"])
+	cursor, _ := workflowMap(state["cursor"])
+	if workflowString(cursor["phase"]) != "scan" || workflowString(cursor["index"]) != "2" {
+		t.Fatalf("script_failed state = %+v", event.Payload["state"])
+	}
+	logs, _ := event.Payload["logs"].([]any)
+	if len(logs) != 1 {
+		t.Fatalf("script_failed logs = %+v", event.Payload["logs"])
+	}
+	loaded, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Artifacts) != 1 ||
+		loaded.Artifacts[0].Title != "Crash notes" ||
+		loaded.Artifacts[0].NodeID != run.NodeRuns[0].NodeID {
+		t.Fatalf("loaded failed run artifacts = %+v", loaded.Artifacts)
+	}
+}
+
 func TestDisablingWorkflowCommandReleasesCommandName(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -4973,6 +5061,47 @@ return { status: "succeeded", summary };`,
 		result.Artifacts[0].NodeKey != "write" ||
 		result.Artifacts[1].URI != "file://workflow-log.md" {
 		t.Fatalf("completed artifacts = %+v", result.Artifacts)
+	}
+}
+
+func TestExecuteWorkflowScriptWithNodeReturnsPartialResultOnError(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	ctx := context.Background()
+	definition := protocol.WorkflowDefinition{
+		WorkflowID: "wf-js-failure",
+		Name:       "js-failure-flow",
+		Title:      "JS failure flow",
+		Script: `phase("Scan");
+log("scan started");
+state("cursor", { phase: "scan", index: 2 });
+artifact("markdown", "Crash notes", "partial evidence");
+await checkpoint("before-crash", { count: 2 });
+throw new Error("scan crashed after partial evidence");`,
+	}
+
+	result, err := executeWorkflowScriptWithNode(ctx, definition, protocol.WorkflowRun{RunID: "run-js-failure"})
+	if err == nil || !strings.Contains(err.Error(), "scan crashed after partial evidence") {
+		t.Fatalf("script error = %v", err)
+	}
+	if len(result.Logs) != 1 || result.Logs[0].Message != "scan started" {
+		t.Fatalf("partial logs = %+v", result.Logs)
+	}
+	if len(result.Checkpoints) != 2 ||
+		result.Checkpoints[0].Name != "Scan" ||
+		result.Checkpoints[1].Name != "before-crash" {
+		t.Fatalf("partial checkpoints = %+v", result.Checkpoints)
+	}
+	cursor, _ := workflowMap(result.State["cursor"])
+	if workflowString(cursor["phase"]) != "scan" || workflowString(cursor["index"]) != "2" {
+		t.Fatalf("partial state = %+v", result.State)
+	}
+	if len(result.Artifacts) != 1 ||
+		result.Artifacts[0].Kind != "markdown" ||
+		result.Artifacts[0].Title != "Crash notes" ||
+		result.Artifacts[0].Content != "partial evidence" {
+		t.Fatalf("partial artifacts = %+v", result.Artifacts)
 	}
 }
 

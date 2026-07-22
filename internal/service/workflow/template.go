@@ -126,7 +126,7 @@ func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateR
 			Name:             "artifact",
 			Signature:        "artifact(kind, title, content, options)",
 			Description:      "Persist a structured workflow artifact that remains attached to the run for Room and Goal review.",
-			RecoveryBehavior: "Artifacts are inserted with stable ids during script completion and remain available after resume.",
+			RecoveryBehavior: "Artifacts are inserted with stable ids during yields, human checkpoints, completion, or script failure and remain available after reload.",
 		}
 	case "completedresults", "completed_results":
 		return protocol.WorkflowTemplateRuntimeHelper{
