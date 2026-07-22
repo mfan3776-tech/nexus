@@ -423,6 +423,7 @@ export async function resumeWorkflowRunApi(
         checkpoint_key: input.checkpoint_key,
         response: input.response,
         redispatch_active: input.redispatch_active,
+        retry_failed_script: input.retry_failed_script,
       },
     },
   );

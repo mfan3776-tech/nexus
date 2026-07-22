@@ -134,6 +134,15 @@ export function workflowRunProgressFromSurface(run: WorkflowRun): WorkflowRunPro
   };
 }
 
+export function workflowRunHasRecoveryActionsFromSurface(run: WorkflowRun): boolean {
+  const progress = workflowRunProgressFromSurface(run);
+  return workflowRunCanResumeFromSurface(run)
+    || workflowRunCanRedispatchActiveFromSurface(run)
+    || workflowRunCanPauseFromSurface(run)
+    || workflowRunCanCancelFromSurface(run)
+    || progress.retryableNodeRuns.length > 0;
+}
+
 export function workflowRunRecoveryRequestFromSurface(
   run: WorkflowRun,
   action: "retry",

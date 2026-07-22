@@ -152,6 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserved failed-script retry intent through the browser Workflow resume API and kept recovery controls visible when a script fails before creating any node runs.
 - Kept `make check` Go tests isolated from worktree `.env` runtime-kind defaults so development ports and nxs runtime settings do not make Claude client-option tests inherit nxs behavior.
 - Removed nested frontend `pnpm` invocation from `web` test scripts so `make check` uses the pinned package manager consistently.
 - Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.

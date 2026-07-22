@@ -68,6 +68,7 @@ import {
   workflowRunCanPauseFromSurface,
   workflowRunCanRedispatchActiveFromSurface,
   workflowRunCanResumeFromSurface,
+  workflowRunHasRecoveryActionsFromSurface,
   workflowRunProgressFromSurface,
   workflowRunRecoveryRequestFromSurface,
 } from "./room-workflow-recovery-model";
@@ -1968,6 +1969,7 @@ function WorkflowRunItem({
     : run.status === "paused" ? t("room.workflow_resume") : t("room.workflow_resume_checkpoint");
   const can_pause = workflowRunCanPauseFromSurface(run);
   const can_cancel = workflowRunCanCancelFromSurface(run);
+  const has_recovery_actions = workflowRunHasRecoveryActionsFromSurface(run);
   const human_checkpoint = workflowHumanCheckpointFromRun(run);
   const human_checkpoint_response_input = human_checkpoint
     ? workflowHumanCheckpointResponseInputFromDraft(human_checkpoint, humanCheckpointResponseDraft)
@@ -2020,21 +2022,23 @@ function WorkflowRunItem({
       {run.workflow_provenance ? (
         <WorkflowRunProvenanceStrip provenance={run.workflow_provenance} />
       ) : null}
-      {node_runs.length > 0 ? (
+      {node_runs.length > 0 || has_recovery_actions ? (
         <>
           <div className="mt-2 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-(--text-soft)">
-              <GitBranch className="h-3 w-3 shrink-0 text-(--icon-muted)" />
-              <span className="truncate">
-                {t("room.workflow_node_attempts", {
-                  completed: progress.completedNodeCount,
-                  total: progress.nodeCount,
-                  failed: progress.failedNodeCount,
-                  running: progress.runningNodeCount,
-                })}
-              </span>
-            </div>
-            {can_resume || can_redispatch_active || can_pause || can_cancel || progress.retryableNodeRuns.length > 0 ? (
+            {node_runs.length > 0 ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-(--text-soft)">
+                <GitBranch className="h-3 w-3 shrink-0 text-(--icon-muted)" />
+                <span className="truncate">
+                  {t("room.workflow_node_attempts", {
+                    completed: progress.completedNodeCount,
+                    total: progress.nodeCount,
+                    failed: progress.failedNodeCount,
+                    running: progress.runningNodeCount,
+                  })}
+                </span>
+              </div>
+            ) : null}
+            {has_recovery_actions ? (
               <div className="flex shrink-0 flex-wrap justify-end gap-1">
                 {can_pause ? (
                   <button

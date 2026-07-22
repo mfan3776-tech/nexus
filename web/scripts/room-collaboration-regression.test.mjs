@@ -560,6 +560,7 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
     workflowRunProgressFromSurface,
     workflowRunCanRedispatchActiveFromSurface: canRedispatchActive,
     workflowRunCanResumeFromSurface: canResume,
+    workflowRunHasRecoveryActionsFromSurface: hasRecoveryActions,
     workflowRunRecoveryRequestFromSurface,
     workflowRunNeedsManualResume: needsManualResume,
     workflowRunHasActiveNode: hasActiveNode,
@@ -826,12 +827,53 @@ test("Room Workflow recovery controls separate checkpoint resume from active red
     },
   };
   assert.equal(canResume(failedScriptRun), true);
+  assert.equal(hasRecoveryActions(failedScriptRun), true);
   assert.deepEqual(workflowRunRecoveryRequestFromSurface(failedScriptRun, "resume"), {
     action: "resume",
     checkpointKey: undefined,
     reason: "Retry failed script from Room surface.",
     retryFailedScript: true,
     runId: "run-script-failed",
+  });
+});
+
+test("Workflow resume API preserves failed script retry requests", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestInput = "";
+  let requestInit;
+  globalThis.fetch = async (input, init) => {
+    requestInput = String(input);
+    requestInit = init;
+    return new Response(JSON.stringify({
+      data: {
+        run_id: "run-script-failed",
+        workflow_id: "wf-1",
+        status: "running",
+        created_at: "2026-07-04T12:00:00Z",
+        updated_at: "2026-07-04T12:00:01Z",
+      },
+    }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const { resumeWorkflowRunApi } = await server.ssrLoadModule(
+      "/src/lib/api/conversation/workflow-api.ts",
+    );
+    await resumeWorkflowRunApi("run-script-failed", {
+      reason: "Retry failed script from Room surface.",
+      retry_failed_script: true,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.match(requestInput, /\/workflow-runs\/run-script-failed\/resume$/);
+  assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+    reason: "Retry failed script from Room surface.",
+    retry_failed_script: true,
   });
 });
 
