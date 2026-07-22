@@ -393,9 +393,9 @@ test("Workflow launch decision rows expose direct MCP start preflight state", as
     decision: {
       workflow_recommendation: {
         preflight: {
-          checked: false,
+          checked: true,
           goal_scope: "unbound",
-          reason: "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight.",
+          reason: "Direct start_workflow checked the current launch scope before creating this run.",
           recommended_tool: "recommend_workflows",
         },
         scope: {
@@ -437,7 +437,7 @@ test("Workflow launch decision rows expose direct MCP start preflight state", as
   ]);
   assert.equal(rows.find((row) => row.key === "workflow")?.value, "release-orchestrator");
   assert.equal(rows.find((row) => row.key === "preflight")?.label, "Preflight");
-  assert.match(rows.find((row) => row.key === "preflight")?.value ?? "", /not checked/);
+  assert.match(rows.find((row) => row.key === "preflight")?.value ?? "", /checked/);
   assert.match(rows.find((row) => row.key === "preflight")?.value ?? "", /recommend_workflows/);
   assert.match(rows.find((row) => row.key === "next_tools")?.value ?? "", /start_workflow/);
 });

@@ -164,7 +164,7 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 	return sdktool.Tool{
 		Name: "start_workflow",
 		Description: "Start a reusable Nexus workflow from this Room. This is the model-visible equivalent of Claude Code " +
-			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. Prefer recommend_workflows first when choosing or recovering a workflow; direct starts persist launch evidence but do not prove duplicate-run preflight. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
+			"Workflow({name,args}); pass workflow_id from list_workflows or a slash command name. It checks matching active or recoverable runs in the current Goal/unbound Room scope before creating a new run and returns start_workflow_preflight_required when recovery should happen first; use allow_duplicate=true only after deciding a separate run is intentional. Use it for reusable multi-step work, subagent dispatch, checkpointed long-running execution, or scripted Room/Goal orchestration.",
 		SearchHint:  "Workflow({name,args}) start workflow workflow_id dynamic workflows slash command subagent checkpoint room goal",
 		AlwaysLoad:  true,
 		InputSchema: startWorkflowSchema(),
@@ -178,6 +178,20 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			}
 			workflowID := workflowIDArg(args)
 			commandName := workflowNameArg(args)
+			if workflowID == "" && commandName == "" {
+				return errorResult(errors.New("missing workflow name or workflow_id")), nil
+			}
+			goalID, goalScope := workflowStartPreflightScope(sctx)
+			allowDuplicate := boolArg(args, "allow_duplicate", false)
+			if !allowDuplicate {
+				preflight, err := workflowStartPreflight(ctx, svc, sctx, ownerUserID, roomID, conversationID, goalID, goalScope, workflowID, commandName)
+				if err != nil {
+					return errorResult(err), nil
+				}
+				if preflight != nil {
+					return jsonResult(preflight), nil
+				}
+			}
 			request := protocol.CreateWorkflowRunRequest{
 				OwnerUserID:    ownerUserID,
 				RoomID:         roomID,
@@ -189,14 +203,11 @@ func startWorkflow(svc contract.Service, sctx contract.ServerContext) sdktool.To
 			var run *protocol.WorkflowRun
 			if workflowID != "" {
 				request.Input = workflowRunInputForWorkflowID(workflowID, commandName, args, sctx)
-				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, sctx)
+				request.Decision = workflowStartWorkflowDecision(workflowID, commandName, sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRun(scopedToolContext(ctx, sctx), workflowID, request)
 			} else {
-				if commandName == "" {
-					return errorResult(errors.New("missing workflow name or workflow_id")), nil
-				}
 				request.Input = workflowRunInput(commandName, args, sctx)
-				request.Decision = workflowStartWorkflowDecision("", commandName, sctx)
+				request.Decision = workflowStartWorkflowDecision("", commandName, sctx, !allowDuplicate, allowDuplicate)
 				run, err = svc.CreateRunFromCommand(scopedToolContext(ctx, sctx), commandName, request)
 			}
 			if err != nil {
@@ -471,7 +482,120 @@ func workflowRunInput(commandName string, args map[string]any, sctx contract.Ser
 	return input
 }
 
-func workflowStartWorkflowDecision(workflowID string, commandName string, sctx contract.ServerContext) map[string]any {
+func workflowStartPreflight(
+	ctx context.Context,
+	svc contract.Service,
+	sctx contract.ServerContext,
+	ownerUserID string,
+	roomID string,
+	conversationID string,
+	goalID string,
+	goalScope protocol.WorkflowRunGoalScope,
+	workflowID string,
+	commandName string,
+) (map[string]any, error) {
+	runs, err := svc.ListScopedRoomRuns(scopedToolContext(ctx, sctx), ownerUserID, roomID, conversationID, goalID, goalScope, 10)
+	if err != nil {
+		return nil, err
+	}
+	attentionRuns := workflowStartPreflightAttentionRuns(runs.Items, workflowID, commandName)
+	if len(attentionRuns) == 0 {
+		return nil, nil
+	}
+	return map[string]any{
+		"domain": "workflow",
+		"action": "start_workflow_preflight_required",
+		"reason": "Existing matching workflow runs need recovery, waiting, retry, resume, pause, or cancellation before starting another run.",
+		"scope": map[string]any{
+			"room_id":         roomID,
+			"conversation_id": conversationID,
+			"goal_scope":      string(goalScope),
+			"goal_id":         goalID,
+		},
+		"preflight": map[string]any{
+			"checked":       true,
+			"goal_scope":    string(goalScope),
+			"count":         len(attentionRuns),
+			"checked_count": len(runs.Items),
+		},
+		"matching_runs":        workflowRunSummaries(attentionRuns),
+		"suggested_next_tools": workflowStartPreflightSuggestedTools(attentionRuns, goalScope),
+		"override": map[string]any{
+			"tool":   "start_workflow",
+			"args":   workflowStartWorkflowOverrideArgs(workflowID, commandName),
+			"reason": "Pass allow_duplicate=true only after inspecting the matching runs and deciding a separate run is intentional.",
+		},
+	}, nil
+}
+
+func workflowStartPreflightScope(sctx contract.ServerContext) (string, protocol.WorkflowRunGoalScope) {
+	if goalID := strings.TrimSpace(sctx.CurrentGoalID); goalID != "" {
+		return goalID, protocol.WorkflowRunGoalScopeCurrentGoal
+	}
+	return "", protocol.WorkflowRunGoalScopeUnbound
+}
+
+func workflowStartPreflightAttentionRuns(runs []protocol.WorkflowRun, workflowID string, commandName string) []protocol.WorkflowRun {
+	result := []protocol.WorkflowRun{}
+	for _, run := range runs {
+		if !workflowStartPreflightMatches(run, workflowID, commandName) || !workflowStartPreflightNeedsAttention(run) {
+			continue
+		}
+		result = append(result, run)
+		if len(result) >= 3 {
+			break
+		}
+	}
+	return result
+}
+
+func workflowStartPreflightMatches(run protocol.WorkflowRun, workflowID string, commandName string) bool {
+	workflowID = strings.TrimSpace(workflowID)
+	commandName = strings.TrimSpace(commandName)
+	if workflowID != "" && strings.TrimSpace(run.WorkflowID) == workflowID {
+		return true
+	}
+	if commandName != "" && strings.EqualFold(workflowStringValue(run.Input["command_name"]), commandName) {
+		return true
+	}
+	return false
+}
+
+func workflowStartPreflightNeedsAttention(run protocol.WorkflowRun) bool {
+	switch run.Status {
+	case protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning, protocol.WorkflowRunStatusPaused:
+		return true
+	}
+	if run.Recovery == nil {
+		return false
+	}
+	return run.Recovery.CanResume ||
+		run.Recovery.CanRetry ||
+		run.Recovery.CanRedispatchActive ||
+		run.Recovery.CanPause ||
+		run.Recovery.CanCancel
+}
+
+func workflowStartPreflightSuggestedTools(runs []protocol.WorkflowRun, goalScope protocol.WorkflowRunGoalScope) []map[string]any {
+	result := []map[string]any{}
+	for _, run := range runs {
+		runID := strings.TrimSpace(run.RunID)
+		if runID == "" {
+			continue
+		}
+		result = append(result, map[string]any{
+			"name": "get_workflow_run",
+			"args": map[string]any{
+				"run_id":     runID,
+				"goal_scope": string(goalScope),
+			},
+			"reason": "Inspect recovery.suggested_actions before starting another matching workflow run.",
+		})
+	}
+	return result
+}
+
+func workflowStartWorkflowDecision(workflowID string, commandName string, sctx contract.ServerContext, preflightChecked bool, allowDuplicate bool) map[string]any {
 	goalScope := "unbound"
 	goalID := strings.TrimSpace(sctx.CurrentGoalID)
 	if goalID != "" {
@@ -503,14 +627,25 @@ func workflowStartWorkflowDecision(workflowID string, commandName string, sctx c
 				"goal_scope":      goalScope,
 			},
 			"preflight": map[string]any{
-				"checked":          false,
+				"checked":          preflightChecked,
+				"allow_duplicate":  allowDuplicate,
 				"recommended_tool": "recommend_workflows",
 				"goal_scope":       goalScope,
-				"reason":           "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight.",
+				"reason":           workflowStartWorkflowDecisionPreflightReason(preflightChecked, allowDuplicate),
 			},
 			"selected": selected,
 		},
 	}
+}
+
+func workflowStartWorkflowDecisionPreflightReason(preflightChecked bool, allowDuplicate bool) string {
+	if allowDuplicate {
+		return "Direct start_workflow call explicitly allowed a duplicate after startup preflight was bypassed or handled by the caller."
+	}
+	if preflightChecked {
+		return "Direct start_workflow checked the current launch scope before creating this run."
+	}
+	return "Direct start_workflow calls persist launch evidence but do not prove duplicate-run preflight."
 }
 
 func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName string) map[string]any {
@@ -521,6 +656,12 @@ func workflowStartWorkflowDecisionStartArgs(workflowID string, commandName strin
 	if commandName != "" {
 		args["name"] = commandName
 	}
+	return args
+}
+
+func workflowStartWorkflowOverrideArgs(workflowID string, commandName string) map[string]any {
+	args := workflowStartWorkflowDecisionStartArgs(workflowID, commandName)
+	args["allow_duplicate"] = true
 	return args
 }
 
@@ -1808,6 +1949,10 @@ func startWorkflowSchema() map[string]any {
 		"correlation_id": map[string]any{
 			"type":        "string",
 			"description": "Optional caller-provided id for UI/log correlation.",
+		},
+		"allow_duplicate": map[string]any{
+			"type":        "boolean",
+			"description": "Defaults to false. Set true only after inspecting matching active or recoverable runs returned by start_workflow_preflight_required and deciding a separate duplicate run is intentional.",
 		},
 	})
 }

@@ -1530,7 +1530,7 @@ func TestStartWorkflowBindsRoomGoalAndArgs(t *testing.T) {
 		decisionScope["goal_scope"] != "current_goal" ||
 		decisionScope["goal_id"] != "goal-1" ||
 		decisionSelected["name"] != "launch-flow" ||
-		decisionPreflight["checked"] != false ||
+		decisionPreflight["checked"] != true ||
 		decisionPreflight["recommended_tool"] != "recommend_workflows" {
 		t.Fatalf("start_workflow launch decision 不正确: %+v", request.Decision)
 	}
@@ -1649,13 +1649,19 @@ func TestStartWorkflowRecordsUnboundLaunchDecisionWithoutGoal(t *testing.T) {
 	if request.GoalID != "" {
 		t.Fatalf("unbound start_workflow 不应绑定 Goal: %+v", request)
 	}
+	if svc.listRunGoalScope != protocol.WorkflowRunGoalScopeUnbound ||
+		svc.listRunGoalID != "" {
+		t.Fatalf("unbound start_workflow preflight scope 不正确: goal=%s scope=%s", svc.listRunGoalID, svc.listRunGoalScope)
+	}
 	decision := request.Decision["workflow_recommendation"].(map[string]any)
 	decisionScope := decision["scope"].(map[string]any)
 	decisionSelected := decision["selected"].(map[string]any)
+	decisionPreflight := decision["preflight"].(map[string]any)
 	if decision["trigger"] != "mcp_start_workflow" ||
 		decisionScope["goal_scope"] != "unbound" ||
 		decisionScope["goal_id"] != "" ||
-		decisionSelected["name"] != "launch-flow" {
+		decisionSelected["name"] != "launch-flow" ||
+		decisionPreflight["checked"] != true {
 		t.Fatalf("unbound start_workflow launch decision 不正确: %+v", request.Decision)
 	}
 	var payload map[string]any
@@ -1668,6 +1674,93 @@ func TestStartWorkflowRecordsUnboundLaunchDecisionWithoutGoal(t *testing.T) {
 	outputScope := recommendation["scope"].(map[string]any)
 	if outputScope["goal_scope"] != "unbound" {
 		t.Fatalf("unbound start_workflow run detail 未输出作用域: %+v", launchDecision)
+	}
+}
+
+func TestStartWorkflowRequiresPreflightResolutionForMatchingRuns(t *testing.T) {
+	svc := &stubWorkflowMCPService{runs: protocol.WorkflowRunList{Items: []protocol.WorkflowRun{
+		{
+			RunID:          "run-existing",
+			WorkflowID:     "wf-1",
+			RoomID:         "room-1",
+			ConversationID: "conversation-1",
+			GoalID:         "goal-1",
+			Status:         protocol.WorkflowRunStatusRunning,
+			Input:          map[string]any{"trigger": "workflow_tool", "command_name": "launch-flow"},
+			NodeRuns: []protocol.WorkflowNodeRun{
+				{
+					NodeRunID: "node-active",
+					NodeKey:   "research",
+					Attempt:   1,
+					Status:    protocol.WorkflowNodeRunStatusRunning,
+					TaskID:    "task-active",
+				},
+			},
+		},
+	}}}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"name":   "launch-flow",
+		"prompt": "research workflow recovery",
+	})
+	if isError {
+		t.Fatalf("start_workflow preflight should return guidance, not an error: %s", extractWorkflowText(t, result))
+	}
+	if svc.createCommandName != "" || svc.createRequest.Input != nil {
+		t.Fatalf("start_workflow should not create a duplicate before preflight resolution: command=%s request=%+v", svc.createCommandName, svc.createRequest)
+	}
+	if svc.listRunGoalScope != protocol.WorkflowRunGoalScopeCurrentGoal ||
+		svc.listRunGoalID != "goal-1" ||
+		svc.listRunLimit != 10 {
+		t.Fatalf("start_workflow preflight scope 不正确: goal=%s scope=%s limit=%d", svc.listRunGoalID, svc.listRunGoalScope, svc.listRunLimit)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("工具输出不是 JSON: %v", err)
+	}
+	if payload["action"] != "start_workflow_preflight_required" {
+		t.Fatalf("unexpected preflight payload: %+v", payload)
+	}
+	preflight := payload["preflight"].(map[string]any)
+	if preflight["checked"] != true ||
+		preflight["goal_scope"] != "current_goal" ||
+		preflight["count"] != float64(1) {
+		t.Fatalf("preflight output 不正确: %+v", preflight)
+	}
+	matchingRuns := payload["matching_runs"].([]any)
+	if len(matchingRuns) != 1 ||
+		matchingRuns[0].(map[string]any)["run_id"] != "run-existing" {
+		t.Fatalf("matching runs 不正确: %+v", matchingRuns)
+	}
+	override := payload["override"].(map[string]any)
+	overrideArgs := override["args"].(map[string]any)
+	if override["tool"] != "start_workflow" ||
+		overrideArgs["name"] != "launch-flow" ||
+		overrideArgs["allow_duplicate"] != true {
+		t.Fatalf("override guidance 不正确: %+v", override)
+	}
+	nextTools := payload["suggested_next_tools"].([]any)
+	if len(nextTools) != 1 ||
+		nextTools[0].(map[string]any)["name"] != "get_workflow_run" ||
+		nextTools[0].(map[string]any)["args"].(map[string]any)["run_id"] != "run-existing" {
+		t.Fatalf("preflight next tools 不正确: %+v", nextTools)
+	}
+
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "start_workflow", map[string]any{
+		"name":            "launch-flow",
+		"prompt":          "research workflow recovery",
+		"allow_duplicate": true,
+	})
+	if isError {
+		t.Fatalf("allow_duplicate start_workflow 不应失败: %s", extractWorkflowText(t, result))
+	}
+	if svc.createCommandName != "launch-flow" {
+		t.Fatalf("allow_duplicate should create run, command=%q", svc.createCommandName)
+	}
+	decision := svc.createRequest.Decision["workflow_recommendation"].(map[string]any)
+	decisionPreflight := decision["preflight"].(map[string]any)
+	if decisionPreflight["checked"] != false ||
+		decisionPreflight["allow_duplicate"] != true {
+		t.Fatalf("allow_duplicate decision preflight 不正确: %+v", decisionPreflight)
 	}
 }
 
