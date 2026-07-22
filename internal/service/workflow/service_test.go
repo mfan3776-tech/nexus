@@ -2421,6 +2421,23 @@ func TestResumeRunResolvesHumanCheckpointResponse(t *testing.T) {
 		t.Fatalf("initial human checkpoint run = %+v", run)
 	}
 
+	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:   "owner-1",
+		Reason:        "wrong checkpoint",
+		CheckpointKey: "human:missing",
+		Response:      map[string]any{"note": "should not apply"},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid human checkpoint resume error = %v", err)
+	}
+	stillPaused, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillPaused.Status != protocol.WorkflowRunStatusPaused ||
+		workflowRunEventCount(stillPaused.Events, "run_resumed") != 0 {
+		t.Fatalf("invalid checkpoint should not mutate run = %+v", stillPaused)
+	}
+
 	resumed, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
 		OwnerUserID:   "owner-1",
 		Reason:        "approved by lead",

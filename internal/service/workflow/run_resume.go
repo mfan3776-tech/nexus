@@ -137,6 +137,9 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 	if !s.shouldDispatchRoomRun(run) || !workflowRunStatusResumable(run.Status, options.IncludePaused) {
 		return run, nil
 	}
+	if err := workflowValidateResumeCheckpoint(*run, options.ResumeEvent); err != nil {
+		return nil, err
+	}
 	if run.Status == protocol.WorkflowRunStatusPaused && options.ResumeEvent != nil {
 		options.Dispatch = workflowDispatchOptionsForRun(*run, options.Dispatch)
 		resumed, resumeErr := s.recordRunResumed(ctx, *run, options.ResumeEvent)
@@ -158,6 +161,16 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 		dispatchOptions.ResumeEvent = options.ResumeEvent
 	}
 	return s.dispatchCreatedRun(ctx, *definition, run, dispatchOptions)
+}
+
+func workflowValidateResumeCheckpoint(run protocol.WorkflowRun, resume *workflowResumeEvent) error {
+	if resume == nil || strings.TrimSpace(resume.CheckpointKey) == "" {
+		return nil
+	}
+	if workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey)) != "" {
+		return nil
+	}
+	return newInvalidInputError("human checkpoint 不存在或已恢复")
 }
 
 func workflowRunStatusResumable(status protocol.WorkflowRunStatus, includePaused bool) bool {

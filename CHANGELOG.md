@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.
 - Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
 - Persisted Workflow resume source and reason events so manual resumes, Room recovery scans, startup recovery, and task-driven continuation remain auditable in run details.
+- Rejected stale or unknown human checkpoint keys during Workflow resume before mutating run state, preventing false `run_resumed` audit trails.
 - Prevented Workflow recovery scans from appending duplicate script-yield events when every pending node call is already tracked by an active Room task.
 - Restored paused Workflow runs to running when resumed while an existing node task is still active, without duplicating dispatches.
 - Re-dispatched Workflow node attempts during startup recovery when dispatch had reached running state before a Room task id was recorded.
