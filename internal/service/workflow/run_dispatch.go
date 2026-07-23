@@ -11,11 +11,11 @@ import (
 
 	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+	roomrealtime "github.com/nexus-research-lab/nexus/internal/service/room/realtime"
 )
 
 type roomRunner interface {
-	HandleChat(context.Context, roomsvc.ChatRequest) error
+	HandleChat(context.Context, roomrealtime.ChatRequest) error
 	GetConversationContext(context.Context, string) (*protocol.ConversationContextAggregate, error)
 }
 
@@ -1070,7 +1070,7 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 	}
 	metadata := workflowNodeCallMetadata(definition, run, nodeRun, call)
 	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
-	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
+	if err := s.room.HandleChat(ctx, roomrealtime.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,
 		ConversationID:       run.ConversationID,

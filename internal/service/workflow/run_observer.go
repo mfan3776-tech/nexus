@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+	roomrealtime "github.com/nexus-research-lab/nexus/internal/service/room/realtime"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
@@ -25,7 +25,7 @@ type workflowRoomTaskEvent struct {
 	EventTime  time.Time
 }
 
-func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNodeRunID ...string) roomsvc.RoomEventObserver {
+func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNodeRunID ...string) roomrealtime.RoomEventObserver {
 	preferred := ""
 	if len(preferredNodeRunID) > 0 {
 		preferred = strings.TrimSpace(preferredNodeRunID[0])

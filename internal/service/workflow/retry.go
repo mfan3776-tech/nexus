@@ -9,7 +9,7 @@ import (
 
 	sdkprotocol "github.com/nexus-research-lab/nexus-agent-sdk-bridge/protocol"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+	roomrealtime "github.com/nexus-research-lab/nexus/internal/service/room/realtime"
 )
 
 // RetryNodeRun 创建下一次节点尝试，并按 executor 类型派发执行。
@@ -200,7 +200,7 @@ func (s *Service) dispatchRetriedNodeRun(
 	}
 	metadata := retryNodeMetadata(definition, run, previous, retry)
 	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
-	if err := s.room.HandleChat(ctx, roomsvc.ChatRequest{
+	if err := s.room.HandleChat(ctx, roomrealtime.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,
 		ConversationID:       run.ConversationID,

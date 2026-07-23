@@ -15,7 +15,7 @@ import (
 
 	"github.com/nexus-research-lab/nexus/internal/config"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
-	roomsvc "github.com/nexus-research-lab/nexus/internal/service/room"
+	roomrealtime "github.com/nexus-research-lab/nexus/internal/service/room/realtime"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 
 	_ "modernc.org/sqlite"
@@ -8983,10 +8983,10 @@ func workflowRecoveryRuleMetadataContains(values []any, target string) bool {
 
 type fakeWorkflowRoomRunner struct {
 	contextValue *protocol.ConversationContextAggregate
-	requests     []roomsvc.ChatRequest
+	requests     []roomrealtime.ChatRequest
 }
 
-func (f *fakeWorkflowRoomRunner) HandleChat(_ context.Context, request roomsvc.ChatRequest) error {
+func (f *fakeWorkflowRoomRunner) HandleChat(_ context.Context, request roomrealtime.ChatRequest) error {
 	f.requests = append(f.requests, request)
 	return nil
 }
