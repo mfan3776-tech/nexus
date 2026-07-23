@@ -70,7 +70,7 @@ export function RoomSurfaceAuxiliaryPanel({
 }: RoomSurfaceAuxiliaryPanelProps) {
   const persistentPanels: Array<{
     content: ReactNode;
-    key: "workspace" | "about";
+    key: Exclude<RoomSurfaceTabKey, "chat" | "subagents">;
   }> = [
     {
       key: "workspace",
