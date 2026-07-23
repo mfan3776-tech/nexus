@@ -84,7 +84,7 @@ export const MentionTargetPopover = memo(function MentionTargetPopover({
 
   return createPortal(
     <div
-      className="fixed z-[9999] max-h-56 overflow-y-auto rounded-[8px]"
+      className="fixed z-[9999] surface-radius-lg max-h-48 overflow-y-auto"
       style={{
         ...layout,
         background: "var(--surface-popover-background)",

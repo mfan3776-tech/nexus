@@ -160,6 +160,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Aligned nxs and Claude Code message projection across effective result errors, empty assistant suppression, streamed tool input, nested tool ancestry, throttled shell progress, and forward-compatible content blocks so malformed or newer runtime output cannot silently end a conversation.
+- Fixed imported transcripts exposing SDK output-limit recovery prompts as repeated user messages and generating empty interrupted assistant bubbles in the conversation timeline.
+- Fixed Room Skills failing before runtime startup when legacy or imported skills did not define the removed `runtime_instructions` field; Room now injects each selected Skill's frontmatter-stripped body directly.
+- Fixed newly created custom Providers defaulting to the Anthropic Messages API format instead of the first format listed in the selector.
+- Fixed incomplete provider tool JSON terminating a DM round; nxs now returns a recoverable tool_result, lets the model retry, and keeps that internal recovery out of the user-facing timeline. Genuine runtime errors are carried by the terminal round status and restored from the durable result summary, so the frontend still shows the cause after reconnecting.
+- Fixed runtime switches failing when cleanup of the previous Claude Code or nxs process returned a stale transport error, and made generic startup guidance runtime-neutral.
+- Fixed explicit Claude Code/nxs selections being overridden by a stale process-level runtime environment, keeping provider credentials and runtime-specific settings aligned with the selected runtime.
+- Fixed runtime-scoped compaction settings so Claude Code receives its native auto-compaction threshold and model context cap, while nxs keeps Nexus-native environment keys.
+- Fixed the conversation Agent surface disappearing while context compaction is visible; the live message now keeps the Agent identity and shows the compaction activity state.
+- Fixed the desktop provider scope recovery skipping ownerless public providers created after the 00018 migration (they were mislabeled as intentional subscriptions and became uneditable), and added a last-resort pass that assigns providers referenced by no runtime or preferences to the local principal and owner users.
 - Made the macOS desktop smoke test wait for each requested launcher navigation to finish and become ready before continuing, preventing overlapping WebView loads from racing the exit command.
 - Kept subscription quota enforcement on internal Goal continuations and now project exhausted account quota as an actionable `usage_limited` Goal state instead of a generic continuation failure.
 - Fixed the Windows desktop release-notes build by explicitly selecting WPF alignment, font, color, and brush types.
@@ -172,43 +182,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sorted built-in Provider entries by English display name in the settings sidebar.
 - Fixed Provider model tests for full operation URLs and query-bearing Azure endpoints, normalized Azure resource/project roots to `/openai/v1/responses`, added Azure `api-key` authentication across model tests and lightweight backend requests, enforced `store=false` and the Responses minimum `max_output_tokens` probe value, and return an actionable error when an Azure deployment, image, or Chat Completions operation URL is selected for Responses.
 - Switched Azure OpenAI Chat Completions model tests and lightweight backend requests from `max_tokens` to `max_completion_tokens` for compatibility with newer deployments.
-- Preserved failed-script retry intent through the browser Workflow resume API and kept recovery controls visible when a script fails before creating any node runs.
-- Kept `make check` Go tests isolated from worktree `.env` runtime-kind defaults so development ports and nxs runtime settings do not make Claude client-option tests inherit nxs behavior.
-- Removed nested frontend `pnpm` invocation from `web` test scripts so `make check` uses the pinned package manager consistently.
-- Restarted runtime clients when managed Workflow MCP tool signatures change so long-lived Room sessions pick up newly added or reshaped Workflow recovery tools.
-- Restarted runtime clients when the managed Workflow MCP server appears or disappears so long-lived Room sessions can reliably see the current Workflow toolset.
-- Persisted Workflow resume source and reason events so manual resumes, Room recovery scans, startup recovery, and task-driven continuation remain auditable in run details.
-- Rejected stale or unknown human checkpoint keys during Workflow resume before mutating run state, preventing false `run_resumed` audit trails.
-- Prevented Workflow recovery scans from appending duplicate script-yield events when every pending node call is already tracked by an active Room task.
-- Restored paused Workflow runs to running when resumed while an existing node task is still active, without duplicating dispatches.
-- Re-dispatched Workflow node attempts during startup recovery when dispatch had reached running state before a Room task id was recorded.
-- Kept model-started Workflow raw call traces aligned with prompt-only and structured args input.
-- Preserved Workflow trigger and slash-command names in Workflow change events, Goal activity, and websocket broadcasts so model-started and user-started runs remain traceable.
-- Returned Workflow validation errors for duplicate definition or command names, released command names when Workflow commands are disabled, reserved the system `/workflows` command, and prevented inactive or colliding workflow commands from launching.
-- Kept workflow node identifiers, call metadata, retry metadata, failed patches, and terminal task state mapping intact across dispatch, task events, resume, and retry paths.
-- Parsed multiline Claude Workflow `meta.description` and `meta.whenToUse` strings so official plugin workflows keep command descriptions and usage guidance after file sync.
-- Kept file Workflow slash-command conflict reasons visible when a synced Claude-compatible workflow cannot publish its requested command.
-- Preserved Workflow retry policies across retry attempts so automatic retries can continue until the script-declared max attempt count is reached.
-- Prevented chained Workflow JS `agent(...).then(...).catch(...)` handlers from swallowing pending subagent calls before the run yields for dispatch.
-- Rejected failed, cancelled, or skipped completed Workflow agent calls inside JS scripts so Claude-style `.catch(...)` recovery branches can handle node errors.
-- Honored Workflow JS `parallel(..., { failFast: false })` so scripts can collect failed agent results and return retry-aware summaries.
-- Added terminal Workflow node status to completed helper results when subagent patches omit it.
-- Preserved terminal Workflow node output evidence in JS recovery values so failed child workflows keep `child_run_id`, `child_workflow_id`, summary, and error details inside parent `.catch(...)` branches.
-- Parsed structured JSON Workflow node content as completed helper results when no explicit patch metadata is available.
-- Treated Workflow script results with a top-level `error` and no explicit status as failed runs, matching Claude-style early-return errors.
-- Sent Claude command aliases back through command orchestration when their structured args templates cannot be fully rendered from the slash-command invocation.
-- Kept Workflow retry dispatch prompts aligned with the original node prompt and structured output schema.
-- Retried failed Workflow executor nodes by starting a fresh child workflow run with retry provenance instead of dispatching them as ordinary Room agent retry prompts.
-- Retried failed Workflow tool executor nodes through the original in-process MCP tool call, preserving call keys and retry provenance before parent script recovery.
-- Counted Workflow run progress and retryable-node snapshots from each node's latest attempt so stale failed attempts no longer keep Goal or model-visible recovery state in retry mode after a retry succeeds.
-- Kept model-visible child Workflow summaries aligned to each parent node's latest attempt so stale child runs from earlier attempts no longer appear as current parent recovery context.
-- Kept stale Workflow node attempts from hiding Room resume controls or surfacing obsolete retry buttons after a later attempt succeeds.
-- Kept Workflow JS `pipeline(...)` original item context across fan-out steps.
-- Kept duplicate Workflow JS `agent(...)` calls distinct across yield and resume so repeated parallel or looped subagent work does not collapse into one node.
-- Failed Workflow node dispatch and retry when an explicit JS `agentType` has no matching Room member instead of silently falling back to the host agent.
-- Parsed Claude-style object-literal Workflow `meta.phases` as structured phase cards when syncing file workflows.
-- Kept the Goal Workflow activity rail pinned to the latest Workflow events even when event sources return different ordering.
-- Refreshed Room Workflow slash-command suggestions when workflow changes arrive over websocket events.
+
+### Changed
+
+- Unified platform-owned Skills behind one global compatibility root for nxs and Claude Code; Agent records now persist selected platform `skill_ids` instead of copying platform Skill files into every workspace.
+- Realigned light-theme inputs, hover feedback, sidebar borders, and conversation-tab dividers with the restored cool-gray page background.
+- Unified control, card, overlay, and content radii around a restrained shared scale.
+- Replaced the full Room history side panel with an anchored dropdown that shows ten conversations per page while retaining rename and delete actions.
+- Made conversation tabs responsive to available header width, showing recent titles only and loading conversation content on selection.
+- Hid the AGENTS.md profile editor for the main Nexus agent, which intentionally has no workspace AGENTS.md.
+- Split Room runtime append prompts into stable and dynamic cache segments, reused warm Room slot runtimes without replaying the full public context, and kept the legacy flattened prompt for runtime compatibility.
+- Unified sidebar conversation activity around Room IDs so DM and group rows share one transient execution source, removed Agent runtime status subscriptions from chat and contacts navigation, and dropped the unused directory-side runtime projection.
+- Removed the unused Agent runtime status HTTP endpoint and the legacy runtime-only workspace subscription mode.
+
+### Added
+
+- Added the bundled `ima-skill` 1.1.8 package to the platform Skill catalog.
+- Added debug-only prompt-cache segment diagnostics with safe per-segment hashes, sizes, roles, and cache-control metadata.
+- Added a textured Nexus mascot avatar, random avatar assignment for new Agents, and stable avatar fallbacks for existing records without an avatar.
+- Added OpenAI Responses as an `nxs` Agent runtime protocol, including runtime-specific Provider selection, explicit protocol and multimodal environment projection, auxiliary vision routing, and safe startup diagnostics.
+- Added an opt-in process integration test that proves Nexus runtime configuration reaches a real nxs child and requests `/v1/responses` through the bridge.
+- Added explicit nxs passthrough for OpenAI prompt-cache enablement, mode, TTL, and legacy retention controls.
+- Added a built-in Azure OpenAI provider with resource-level v1 endpoint normalization, Chat Completions and Responses formats, and explicit deployment-name model configuration.
 
 ## [0.1.27] - 2026-07-19
 

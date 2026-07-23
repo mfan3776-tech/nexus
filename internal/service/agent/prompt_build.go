@@ -34,6 +34,7 @@ type promptBuilder struct {
 type promptBuildScope struct {
 	isMainAgent   bool
 	workspacePath string
+	skillNames    []string
 }
 
 func newPromptBuilder(cfg config.Config) *promptBuilder {
@@ -53,8 +54,7 @@ func (b *promptBuilder) Build(ctx context.Context, agentValue *protocol.Agent) (
 	for _, section := range buildAgentProfileSections(agentValue, scope) {
 		sections = appendPromptSection(sections, section)
 	}
-	sections = appendPromptSection(sections, buildManagedWorkflowUsageSection())
-	sections = appendPromptSection(sections, buildManagedSkillUsageSection(scope.workspacePath))
+	sections = appendPromptSection(sections, buildManagedSkillUsageSection(scope))
 
 	fileSections, err := loadWorkspacePromptSections(scope)
 	if err != nil {
@@ -77,6 +77,7 @@ func (b *promptBuilder) newBuildScope(agentValue *protocol.Agent) promptBuildSco
 	return promptBuildScope{
 		isMainAgent:   isMainAgentPrompt(agentValue, b.config.DefaultAgentID),
 		workspacePath: workspacePath,
+		skillNames:    append([]string(nil), agentValue.Options.SkillIDs...),
 	}
 }
 
@@ -102,13 +103,9 @@ func appendPromptSection(sections []string, section string) []string {
 	return append(sections, section)
 }
 
-func buildManagedSkillUsageSection(workspacePath string) string {
-	trimmedWorkspacePath := strings.TrimSpace(workspacePath)
-	if trimmedWorkspacePath == "" {
-		return ""
-	}
+func buildManagedSkillUsageSection(scope promptBuildScope) string {
 	sections := []string{}
-	if hasManagedSkill(trimmedWorkspacePath, "goal-manager") {
+	if hasSelectedSkill(scope, "goal-manager") {
 		sections = append(sections, strings.Join([]string{
 			"## Goal Skill 使用要求",
 			"- 用户明确要求启动、设定、继续或纠正当前会话 Goal 时，必须先使用 Skill 工具加载 goal-manager，再调用当前工具列表中可见的 Goal MCP 工具。",
@@ -126,24 +123,17 @@ func buildManagedSkillUsageSection(workspacePath string) string {
 	return strings.Join(sections, "\n\n")
 }
 
-func buildManagedWorkflowUsageSection() string {
-	return strings.Join([]string{
-		"## Workflow Tool 使用要求",
-		"- 只有当前工具列表真实暴露 mcp__nexus_workflow__* 时，才可以启动或管理 Workflow；DM/单 Agent runtime 如果没有这些工具，不要伪造 /command、nexusctl、文件或普通文本来模拟 Workflow。",
-		"- 当前可见 mcp__nexus_workflow__* 时，说明当前 Room runtime 支持模型主动启动和管理可复用 Workflow。",
-		"- 对可复用、多步骤、长时间运行、需要断点恢复、需要派发/协调多个子 agent 的任务，优先判断是否应该调用 Workflow 工具，而不是只靠文本计划继续推进。",
-		"- 如果用户明确输入或要求执行某个 Workflow slash command，调用 mcp__nexus_workflow__start_workflow；不要把 /command 当普通聊天文本发送。",
-		"- 不确定该不该使用 Workflow 或该选哪个现有 workflow 时，先调用 mcp__nexus_workflow__recommend_workflows；只需要完整目录时再调用 mcp__nexus_workflow__list_workflows。",
-		"- 启动前需要确认脚本、阶段、DAG 节点、参数或 command alias 行为时，调用 mcp__nexus_workflow__get_workflow_definition；启动时把自然语言或结构化参数放入 args，Room runtime 会自动绑定当前 Room、conversation、session 和 active Goal。",
-		"- active Goal 中启动新的长流程前，先调用 mcp__nexus_workflow__list_workflow_runs 并使用 goal_scope=current_goal，避免重复启动已有可等待、可恢复或可重试的 Workflow run。",
-		"- 需要查看长流程状态时调用 mcp__nexus_workflow__list_workflow_runs 或 mcp__nexus_workflow__get_workflow_run，并优先按返回的 recovery.suggested_actions 选择 wait、resume、retry、redispatch、pause 或 cancel。",
-		"- 需要停住自动推进时用 mcp__nexus_workflow__pause_workflow，需要终止错误流程时用 mcp__nexus_workflow__cancel_workflow，暂停后继续用 mcp__nexus_workflow__resume_workflow；失败、取消或跳过的节点用 mcp__nexus_workflow__retry_workflow_node。",
-		"- 普通一次性回答、简单文件编辑和不需要复用编排的任务不要启动 Workflow。",
-	}, "\n")
-}
-
-func hasManagedSkill(workspacePath string, skillName string) bool {
-	skillPath := filepath.Join(workspacePath, ".agents", "skills", skillName, "SKILL.md")
+func hasSelectedSkill(scope promptBuildScope, skillName string) bool {
+	for _, selected := range scope.skillNames {
+		if strings.EqualFold(strings.TrimSpace(selected), skillName) {
+			return true
+		}
+	}
+	// 兼容旧 Agent：迁移完成前仍允许从 workspace 文件判断已部署状态。
+	if strings.TrimSpace(scope.workspacePath) == "" {
+		return false
+	}
+	skillPath := filepath.Join(scope.workspacePath, ".agents", "skills", skillName, "SKILL.md")
 	_, err := os.Stat(skillPath)
 	return err == nil
 }
