@@ -51,6 +51,10 @@ func (stubWorkflowMCPAppService) GetRun(context.Context, string, string) (*proto
 	return &protocol.WorkflowRun{}, nil
 }
 
+func (stubWorkflowMCPAppService) ListRunEvents(context.Context, string, string, int64, int) (protocol.WorkflowEventPage, error) {
+	return protocol.WorkflowEventPage{}, nil
+}
+
 func (stubWorkflowMCPAppService) CreateRun(context.Context, string, protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
 	return &protocol.WorkflowRun{}, nil
 }

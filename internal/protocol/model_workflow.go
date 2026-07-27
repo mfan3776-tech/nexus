@@ -429,6 +429,38 @@ type WorkflowEvent struct {
 	CreatedAt     time.Time      `json:"created_at"`
 }
 
+// WorkflowEventCursorState 表示增量事件游标相对当前 durable 事件历史的位置。
+type WorkflowEventCursorState string
+
+const (
+	WorkflowEventCursorStateOK         WorkflowEventCursorState = "ok"
+	WorkflowEventCursorStateHistoryGap WorkflowEventCursorState = "history_gap"
+	WorkflowEventCursorStateAhead      WorkflowEventCursorState = "cursor_ahead"
+)
+
+// WorkflowEventCursorGap 明确要求消费者重读 canonical run snapshot，不能静默跨过事件缺口。
+type WorkflowEventCursorGap struct {
+	ExpectedSequence        int64 `json:"expected_sequence"`
+	AvailableSequence       int64 `json:"available_sequence"`
+	RequiresSnapshotRefresh bool  `json:"requires_snapshot_refresh"`
+}
+
+// WorkflowEventPage 返回固定 run watermark 内的 durable 审计事件页。
+// RunRevision 可能大于 LastEventSequence，因为没有审计事件的 aggregate mutation 也会推进 revision。
+type WorkflowEventPage struct {
+	RunID                  string                   `json:"run_id"`
+	AfterSequence          int64                    `json:"after_sequence"`
+	NextAfterSequence      int64                    `json:"next_after_sequence"`
+	RunRevision            int64                    `json:"run_revision"`
+	LastEventSequence      int64                    `json:"last_event_sequence"`
+	FirstAvailableSequence int64                    `json:"first_available_sequence"`
+	HasMore                bool                     `json:"has_more"`
+	CaughtUp               bool                     `json:"caught_up"`
+	CursorState            WorkflowEventCursorState `json:"cursor_state"`
+	Gap                    *WorkflowEventCursorGap  `json:"gap,omitempty"`
+	Events                 []WorkflowEvent          `json:"events"`
+}
+
 // WorkflowArtifact 表示 workflow run 产出的结构化结果。
 type WorkflowArtifact struct {
 	ArtifactID string    `json:"artifact_id"`

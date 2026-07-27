@@ -18,6 +18,7 @@ func BuildAll(svc contract.Service, sctx contract.ServerContext) []sdktool.Tool 
 		startWorkflow(svc, sctx),
 		listWorkflowRuns(svc, sctx),
 		getWorkflowRun(svc, sctx),
+		listWorkflowRunEvents(svc, sctx),
 		pauseWorkflow(svc, sctx),
 		cancelWorkflow(svc, sctx),
 		resumeWorkflow(svc, sctx),

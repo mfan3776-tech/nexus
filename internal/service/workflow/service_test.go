@@ -737,6 +737,176 @@ func TestWorkflowRunDurableSnapshotSurvivesBoundedEventWindows(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunEventCursorPagesFixedWatermarkAndReportsRecoveryGaps(t *testing.T) {
+	ctx := context.Background()
+	service, db := newTestServiceWithDB(t)
+	now := time.Date(2026, 7, 4, 11, 30, 0, 0, time.UTC)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-event-cursor",
+		Name:        "event-cursor-flow",
+		Title:       "Event cursor flow",
+		Script:      "return true",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.repo.CreateRun(ctx, protocol.WorkflowRun{
+		RunID:       "run-event-cursor",
+		WorkflowID:  definition.WorkflowID,
+		OwnerUserID: definition.OwnerUserID,
+		Status:      protocol.WorkflowRunStatusRunning,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}, protocol.WorkflowEvent{
+		EventID:   "event-cursor-1",
+		EventType: "run_created",
+		CreatedAt: now,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sequence := 2; sequence <= 5; sequence++ {
+		_, err = service.repo.UpdateRunStatus(
+			ctx,
+			run.OwnerUserID,
+			run.RunID,
+			protocol.WorkflowRunStatusRunning,
+			"",
+			"",
+			nil,
+			nil,
+			protocol.WorkflowEvent{
+				EventID:   fmt.Sprintf("event-cursor-%d", sequence),
+				EventType: "audit_observed",
+				CreatedAt: now.Add(time.Duration(sequence) * time.Second),
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = service.repo.CreateArtifacts(ctx, []protocol.WorkflowArtifact{{
+		ArtifactID: "event-cursor-artifact",
+		RunID:      run.RunID,
+		Kind:       "json",
+		Title:      "Eventless revision",
+		Content:    `{}`,
+		CreatedAt:  now.Add(time.Minute),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RunRevision != 6 ||
+		first.LastEventSequence != 5 ||
+		first.FirstAvailableSequence != 1 ||
+		first.NextAfterSequence != 2 ||
+		!first.HasMore ||
+		first.CaughtUp ||
+		first.CursorState != protocol.WorkflowEventCursorStateOK ||
+		len(first.Events) != 2 ||
+		first.Events[0].EventSequence != 1 ||
+		first.Events[1].EventSequence != 2 {
+		t.Fatalf("first event page = %+v", first)
+	}
+	second, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, first.NextAfterSequence, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.NextAfterSequence != 4 || !second.HasMore || len(second.Events) != 2 {
+		t.Fatalf("second event page = %+v", second)
+	}
+	last, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, second.NextAfterSequence, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.NextAfterSequence != 5 || last.HasMore || !last.CaughtUp || len(last.Events) != 1 {
+		t.Fatalf("last event page = %+v", last)
+	}
+	caughtUp, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, last.NextAfterSequence, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !caughtUp.CaughtUp || caughtUp.NextAfterSequence != 5 || len(caughtUp.Events) != 0 {
+		t.Fatalf("caught-up event page = %+v", caughtUp)
+	}
+
+	ahead, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, 6, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ahead.CursorState != protocol.WorkflowEventCursorStateAhead ||
+		ahead.Gap == nil ||
+		ahead.Gap.ExpectedSequence != 6 ||
+		ahead.Gap.AvailableSequence != 5 ||
+		!ahead.Gap.RequiresSnapshotRefresh ||
+		ahead.NextAfterSequence != 6 ||
+		len(ahead.Events) != 0 {
+		t.Fatalf("ahead event cursor = %+v", ahead)
+	}
+	if _, err = service.ListRunEvents(ctx, "owner-other", run.RunID, 0, 2); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("wrong-owner event cursor error = %v", err)
+	}
+	for _, invalid := range []struct {
+		after int64
+		limit int
+	}{
+		{after: -1, limit: 2},
+		{after: 0, limit: -1},
+		{after: 0, limit: 501},
+	} {
+		if _, err = service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, invalid.after, invalid.limit); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("invalid cursor %+v error = %v", invalid, err)
+		}
+	}
+
+	if _, err = db.Exec(`DELETE FROM workflow_events WHERE run_id = ? AND event_sequence = ?`, run.RunID, 1); err != nil {
+		t.Fatal(err)
+	}
+	truncated, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated.CursorState != protocol.WorkflowEventCursorStateHistoryGap ||
+		truncated.Gap == nil ||
+		truncated.Gap.ExpectedSequence != 1 ||
+		truncated.Gap.AvailableSequence != 2 ||
+		truncated.NextAfterSequence != 0 ||
+		len(truncated.Events) != 0 {
+		t.Fatalf("truncated event cursor = %+v", truncated)
+	}
+	if _, err = db.Exec(`DELETE FROM workflow_events WHERE run_id = ? AND event_sequence = ?`, run.RunID, 3); err != nil {
+		t.Fatal(err)
+	}
+	gapped, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gapped.CursorState != protocol.WorkflowEventCursorStateHistoryGap ||
+		gapped.Gap == nil ||
+		gapped.Gap.ExpectedSequence != 3 ||
+		gapped.Gap.AvailableSequence != 4 ||
+		gapped.NextAfterSequence != 2 ||
+		len(gapped.Events) != 0 {
+		t.Fatalf("gapped event cursor = %+v", gapped)
+	}
+	missingAnchor, err := service.ListRunEvents(ctx, run.OwnerUserID, run.RunID, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missingAnchor.CursorState != protocol.WorkflowEventCursorStateHistoryGap ||
+		missingAnchor.Gap == nil ||
+		missingAnchor.Gap.ExpectedSequence != 3 ||
+		missingAnchor.Gap.AvailableSequence != 4 ||
+		missingAnchor.NextAfterSequence != 3 ||
+		len(missingAnchor.Events) != 0 {
+		t.Fatalf("missing-anchor event cursor = %+v", missingAnchor)
+	}
+}
+
 func TestWorkflowRunExecutionSnapshotPreservesEmptyStateAndNullResult(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -9911,6 +10081,12 @@ func (f *fakeWorkflowChangeNotifier) actionCounts() map[string]int {
 
 func newTestService(t *testing.T) *Service {
 	t.Helper()
+	service, _ := newTestServiceWithDB(t)
+	return service
+}
+
+func newTestServiceWithDB(t *testing.T) (*Service, *sql.DB) {
+	t.Helper()
 	db, err := sql.Open("sqlite", "file:workflow-service-test?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatal(err)
@@ -9923,7 +10099,7 @@ func newTestService(t *testing.T) *Service {
 	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
 		return workflowScriptResult{}, nil
 	}
-	return service
+	return service, db
 }
 
 func setWorkflowScriptCalls(service *Service, builder func(protocol.WorkflowDefinition, protocol.WorkflowRun) []workflowScriptAgentCall) {

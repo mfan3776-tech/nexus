@@ -17,6 +17,16 @@ type RunFilter struct {
 	Limit          int
 }
 
+// RunEventWindow 是 owner-scoped 读取时捕获的固定 run watermark 与事件窗口。
+type RunEventWindow struct {
+	RunID                  string
+	RunRevision            int64
+	LastEventSequence      int64
+	FirstAvailableSequence int64
+	AfterSequenceExists    bool
+	Events                 []protocol.WorkflowEvent
+}
+
 // NodeRunTaskUpdate 表示从 Room subagent task 事件反写到 workflow 节点尝试的状态变更。
 type NodeRunTaskUpdate struct {
 	RunID              string

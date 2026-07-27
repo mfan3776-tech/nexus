@@ -20,6 +20,7 @@ type stubWorkflowMCPService struct {
 	runs       protocol.WorkflowRunList
 	run        *protocol.WorkflowRun
 	runsByID   map[string]*protocol.WorkflowRun
+	eventPage  protocol.WorkflowEventPage
 
 	listOwnerUserID  string
 	listRoomID       string
@@ -40,6 +41,10 @@ type stubWorkflowMCPService struct {
 
 	getOwnerUserID string
 	getRunID       string
+	eventOwnerID   string
+	eventRunID     string
+	eventAfter     int64
+	eventLimit     int
 
 	getDefinitionOwnerUserID string
 	getDefinitionWorkflowID  string
@@ -249,6 +254,25 @@ func (s *stubWorkflowMCPService) GetRun(_ context.Context, ownerUserID string, r
 			},
 		},
 	}), nil
+}
+
+func (s *stubWorkflowMCPService) ListRunEvents(_ context.Context, ownerUserID string, runID string, afterSequence int64, limit int) (protocol.WorkflowEventPage, error) {
+	s.eventOwnerID = ownerUserID
+	s.eventRunID = runID
+	s.eventAfter = afterSequence
+	s.eventLimit = limit
+	page := s.eventPage
+	if page.RunID == "" {
+		page = protocol.WorkflowEventPage{
+			RunID:             runID,
+			AfterSequence:     afterSequence,
+			NextAfterSequence: afterSequence,
+			CursorState:       protocol.WorkflowEventCursorStateOK,
+			CaughtUp:          true,
+			Events:            []protocol.WorkflowEvent{},
+		}
+	}
+	return page, nil
 }
 
 func (s *stubWorkflowMCPService) CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error) {
@@ -861,8 +885,8 @@ func workflowTestNodeRunField(nodeRun protocol.WorkflowNodeRun, keys ...string) 
 
 func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 	tools := listWorkflowTools(t, &stubWorkflowMCPService{}, contract.ServerContext{})
-	if len(tools) != 12 {
-		t.Fatalf("tools count = %d, want 12", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("tools count = %d, want 13", len(tools))
 	}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
@@ -878,6 +902,99 @@ func TestToolsListIncludesModelVisibleMetadata(t *testing.T) {
 		}
 		if _, ok := tool["inputSchema"].(map[string]any); !ok {
 			t.Fatalf("%s missing inputSchema", name)
+		}
+	}
+}
+
+func TestListWorkflowRunEventsUsesDurableCursorAndSuggestsNextPage(t *testing.T) {
+	svc := &stubWorkflowMCPService{
+		eventPage: protocol.WorkflowEventPage{
+			RunID:                  "run-1",
+			AfterSequence:          3,
+			NextAfterSequence:      5,
+			RunRevision:            9,
+			LastEventSequence:      8,
+			FirstAvailableSequence: 1,
+			HasMore:                true,
+			CursorState:            protocol.WorkflowEventCursorStateOK,
+			Events: []protocol.WorkflowEvent{
+				{EventID: "event-4", RunID: "run-1", EventSequence: 4, RunRevision: 8, EventType: "node_completed"},
+				{EventID: "event-5", RunID: "run-1", EventSequence: 5, RunRevision: 9, EventType: "script_yielded"},
+			},
+		},
+	}
+	result, isError := callWorkflowTool(t, svc, workflowScope(), "list_workflow_run_events", map[string]any{
+		"run_id":         "run-1",
+		"after_sequence": float64(3),
+		"limit":          float64(2),
+	})
+	if isError {
+		t.Fatalf("list_workflow_run_events should not fail: %s", extractWorkflowText(t, result))
+	}
+	if svc.eventOwnerID != "user-1" || svc.eventRunID != "run-1" || svc.eventAfter != 3 || svc.eventLimit != 2 {
+		t.Fatalf("event cursor request = owner:%s run:%s after:%d limit:%d", svc.eventOwnerID, svc.eventRunID, svc.eventAfter, svc.eventLimit)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("event cursor output is not JSON: %v", err)
+	}
+	page := payload["page"].(map[string]any)
+	if page["run_revision"] != float64(9) ||
+		page["last_event_sequence"] != float64(8) ||
+		page["next_after_sequence"] != float64(5) ||
+		page["has_more"] != true ||
+		len(page["events"].([]any)) != 2 {
+		t.Fatalf("event cursor page = %+v", page)
+	}
+	suggestion := payload["suggested_next_tool"].(map[string]any)
+	suggestionArgs := suggestion["args"].(map[string]any)
+	if suggestion["name"] != "list_workflow_run_events" ||
+		suggestionArgs["run_id"] != "run-1" ||
+		suggestionArgs["after_sequence"] != float64(5) ||
+		suggestionArgs["limit"] != float64(2) ||
+		suggestionArgs["goal_id"] != "goal-1" {
+		t.Fatalf("event cursor next tool = %+v", suggestion)
+	}
+
+	svc.eventPage = protocol.WorkflowEventPage{
+		RunID:             "run-1",
+		AfterSequence:     9,
+		NextAfterSequence: 9,
+		RunRevision:       8,
+		LastEventSequence: 7,
+		CursorState:       protocol.WorkflowEventCursorStateAhead,
+		Gap: &protocol.WorkflowEventCursorGap{
+			ExpectedSequence:        9,
+			AvailableSequence:       7,
+			RequiresSnapshotRefresh: true,
+		},
+		Events: []protocol.WorkflowEvent{},
+	}
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "list_workflow_run_events", map[string]any{
+		"run_id":         "run-1",
+		"after_sequence": float64(9),
+	})
+	if isError {
+		t.Fatalf("cursor ahead should be structured output: %s", extractWorkflowText(t, result))
+	}
+	if err := json.Unmarshal([]byte(extractWorkflowText(t, result)), &payload); err != nil {
+		t.Fatalf("cursor ahead output is not JSON: %v", err)
+	}
+	suggestion = payload["suggested_next_tool"].(map[string]any)
+	suggestionArgs = suggestion["args"].(map[string]any)
+	if suggestion["name"] != "get_workflow_run" ||
+		suggestionArgs["run_id"] != "run-1" ||
+		suggestionArgs["goal_id"] != "goal-1" {
+		t.Fatalf("cursor gap recovery tool = %+v", suggestion)
+	}
+
+	for _, args := range []map[string]any{
+		{"run_id": "run-1", "after_sequence": float64(-1)},
+		{"run_id": "run-1", "limit": float64(501)},
+	} {
+		result, isError = callWorkflowTool(t, svc, workflowScope(), "list_workflow_run_events", args)
+		if !isError {
+			t.Fatalf("invalid event cursor args should fail: args=%+v result=%+v", args, result)
 		}
 	}
 }
@@ -2745,6 +2862,10 @@ func TestWorkflowRunToolsRejectOtherRoomRuns(t *testing.T) {
 	if !isError || !strings.Contains(extractWorkflowText(t, result), "outside the current Room conversation") {
 		t.Fatalf("outside run 应拒绝: result=%+v isError=%v", result, isError)
 	}
+	result, isError = callWorkflowTool(t, svc, workflowScope(), "list_workflow_run_events", map[string]any{"run_id": "run-outside"})
+	if !isError || !strings.Contains(extractWorkflowText(t, result), "outside the current Room conversation") || svc.eventRunID != "" {
+		t.Fatalf("outside event cursor should reject before service read: result=%+v isError=%v run=%s", result, isError, svc.eventRunID)
+	}
 }
 
 func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
@@ -2764,6 +2885,7 @@ func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
 		args map[string]any
 	}{
 		{name: "get_workflow_run", args: map[string]any{"run_id": "run-old-goal"}},
+		{name: "list_workflow_run_events", args: map[string]any{"run_id": "run-old-goal"}},
 		{name: "pause_workflow", args: map[string]any{"run_id": "run-old-goal"}},
 		{name: "cancel_workflow", args: map[string]any{"run_id": "run-old-goal"}},
 		{name: "resume_workflow", args: map[string]any{"run_id": "run-old-goal"}},
@@ -2775,8 +2897,8 @@ func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
 		if !isError || !strings.Contains(extractWorkflowText(t, result), "outside the current Goal") {
 			t.Fatalf("%s should reject old Goal run: result=%+v isError=%v", tt.name, result, isError)
 		}
-		if svc.pauseRunID != "" || svc.cancelRunID != "" || svc.resumeRunID != "" || svc.retryRunID != "" {
-			t.Fatalf("%s should reject before control call: pause=%s cancel=%s resume=%s retry=%s", tt.name, svc.pauseRunID, svc.cancelRunID, svc.resumeRunID, svc.retryRunID)
+		if svc.eventRunID != "" || svc.pauseRunID != "" || svc.cancelRunID != "" || svc.resumeRunID != "" || svc.retryRunID != "" {
+			t.Fatalf("%s should reject before service call: events=%s pause=%s cancel=%s resume=%s retry=%s", tt.name, svc.eventRunID, svc.pauseRunID, svc.cancelRunID, svc.resumeRunID, svc.retryRunID)
 		}
 	}
 
@@ -2791,6 +2913,10 @@ func TestWorkflowRunToolsDefaultToCurrentGoalScope(t *testing.T) {
 			t.Fatalf("%s should allow explicit room scope: %s", tt.name, extractWorkflowText(t, result))
 		}
 		switch tt.name {
+		case "list_workflow_run_events":
+			if svc.eventRunID != "run-old-goal" {
+				t.Fatalf("list_workflow_run_events did not execute under room scope: %s", svc.eventRunID)
+			}
 		case "pause_workflow":
 			if svc.pauseRunID != "run-old-goal" {
 				t.Fatalf("pause_workflow did not execute under room scope: %s", svc.pauseRunID)

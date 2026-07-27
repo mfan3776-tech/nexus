@@ -820,6 +820,96 @@ func (r *Repository) ListEventsAfter(ctx context.Context, runID string, afterSeq
 	return items, nil
 }
 
+// ReadEventWindow 先按 owner 捕获 run revision/event watermark，再读取该固定水位内的事件窗口。
+// limit 由 service 传入 page size + 1，用于判断是否仍有下一页。
+func (r *Repository) ReadEventWindow(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	afterSequence int64,
+	limit int,
+) (*RunEventWindow, error) {
+	if limit <= 0 {
+		return nil, errors.New("workflow event window limit must be positive")
+	}
+	runID = strings.TrimSpace(runID)
+	window := RunEventWindow{RunID: runID}
+	positionQuery := `WITH scoped_run AS (
+    SELECT run_id, revision, last_event_sequence
+    FROM workflow_runs
+    WHERE owner_user_id = ` + r.bind(1) + ` AND run_id = ` + r.bind(2) + `
+)
+SELECT
+    revision,
+    last_event_sequence,
+    COALESCE((
+        SELECT MIN(event_sequence)
+        FROM workflow_events
+        WHERE workflow_events.run_id = scoped_run.run_id
+    ), 0),
+    CASE
+        WHEN ` + r.bind(3) + ` = 0 THEN 1
+        ELSE COALESCE((
+            SELECT 1
+            FROM workflow_events
+            WHERE workflow_events.run_id = scoped_run.run_id
+              AND workflow_events.event_sequence = ` + r.bind(4) + `
+        ), 0)
+    END
+FROM scoped_run`
+	var afterSequenceExists int
+	err := r.db.QueryRowContext(
+		ctx,
+		positionQuery,
+		strings.TrimSpace(ownerUserID),
+		runID,
+		afterSequence,
+		afterSequence,
+	).Scan(
+		&window.RunRevision,
+		&window.LastEventSequence,
+		&window.FirstAvailableSequence,
+		&afterSequenceExists,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	window.AfterSequenceExists = afterSequenceExists == 1
+
+	rows, err := r.db.QueryContext(
+		ctx,
+		eventSelectQuery(
+			"run_id = "+r.bind(1)+
+				" AND event_sequence > "+r.bind(2)+
+				" AND event_sequence <= "+r.bind(3)+
+				" ORDER BY event_sequence ASC LIMIT "+r.bind(4),
+		),
+		runID,
+		afterSequence,
+		window.LastEventSequence,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	window.Events = make([]protocol.WorkflowEvent, 0)
+	for rows.Next() {
+		item, scanErr := scanEvent(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		window.Events = append(window.Events, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &window, nil
+}
+
 // ListExecutionEvents 仅为没有 durable snapshot 的 legacy run 提供完整重建事件流。
 func (r *Repository) ListExecutionEvents(ctx context.Context, runID string) ([]protocol.WorkflowEvent, error) {
 	eventTypes := []string{

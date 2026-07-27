@@ -3,8 +3,8 @@
 // L2 | 父级: internal/storage（L1 见 AGENTS.md）
 //
 // 成员清单：
-//   - repository.go / repository_run.go / repository_node_run.go：定义、运行、durable execution snapshot、CAS transition、事件 sequence/cursor、child run 复用与节点尝试查询。
-//   - model_workflow.go / codec.go / scan.go：存储模型、versioned snapshot JSON 编解码与行扫描。
+//   - repository.go / repository_run.go / repository_node_run.go：定义、运行、durable execution snapshot、CAS transition、owner-scoped fixed-watermark 事件 cursor、child run 复用与节点尝试查询。
+//   - model_workflow.go / codec.go / scan.go：存储模型、event window、versioned snapshot JSON 编解码与行扫描。
 //
 // [PROTOCOL]: 变更时更新此头部，然后检查父级入口 doc.go（L2）
 package workflow

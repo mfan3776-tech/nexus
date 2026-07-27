@@ -35,6 +35,7 @@ type Service interface {
 	ListRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, limit int) (protocol.WorkflowRunList, error)
 	ListScopedRoomRuns(ctx context.Context, ownerUserID string, roomID string, conversationID string, goalID string, goalScope protocol.WorkflowRunGoalScope, limit int) (protocol.WorkflowRunList, error)
 	GetRun(ctx context.Context, ownerUserID string, runID string) (*protocol.WorkflowRun, error)
+	ListRunEvents(ctx context.Context, ownerUserID string, runID string, afterSequence int64, limit int) (protocol.WorkflowEventPage, error)
 	CreateRun(ctx context.Context, workflowID string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
 	CreateRunFromCommand(ctx context.Context, commandName string, request protocol.CreateWorkflowRunRequest) (*protocol.WorkflowRun, error)
 	PauseRun(ctx context.Context, runID string, request protocol.PauseWorkflowRunRequest) (*protocol.WorkflowRun, error)

@@ -52,6 +52,7 @@ var managedWorkflowAllowedTools = []string{
 	"mcp__nexus_workflow__start_workflow",
 	"mcp__nexus_workflow__list_workflow_runs",
 	"mcp__nexus_workflow__get_workflow_run",
+	"mcp__nexus_workflow__list_workflow_run_events",
 	"mcp__nexus_workflow__pause_workflow",
 	"mcp__nexus_workflow__cancel_workflow",
 	"mcp__nexus_workflow__resume_workflow",

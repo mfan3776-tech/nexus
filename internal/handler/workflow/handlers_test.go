@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/nexus-research-lab/nexus/internal/handler/handlertest"
 	handlershared "github.com/nexus-research-lab/nexus/internal/handler/shared"
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
@@ -29,6 +31,111 @@ func TestWriteWorkflowErrorMapsConcurrentRunChangeToConflict(t *testing.T) {
 
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("workflow conflict HTTP status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestHandleListRunEventsReturnsStableCursorPageAndValidatesQuery(t *testing.T) {
+	cfg := handlertest.NewConfig(t)
+	handlertest.MigrateSQLite(t, cfg.DatabaseURL)
+	db := handlertest.OpenSQLite(t, cfg.DatabaseURL)
+	defer func() { _ = db.Close() }()
+
+	repo := workflowstore.NewRepository(cfg, db)
+	service := workflowsvc.NewService(repo)
+	handler := New(handlershared.NewAPI(nil), service)
+	ctx := workflowOwnerContext("owner-events")
+	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-events",
+		Name:        "event-api-flow",
+		Title:       "Event API flow",
+		Script:      "return true",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repo.CreateRun(ctx, protocol.WorkflowRun{
+		RunID:       "run-event-api",
+		WorkflowID:  definition.WorkflowID,
+		OwnerUserID: "owner-events",
+		Status:      protocol.WorkflowRunStatusRunning,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}, protocol.WorkflowEvent{
+		EventID:   "event-api-1",
+		EventType: "run_created",
+		CreatedAt: now,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.UpdateRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusRunning,
+		"",
+		"",
+		nil,
+		nil,
+		protocol.WorkflowEvent{
+			EventID:   "event-api-2",
+			EventType: "script_yielded",
+			CreatedAt: now.Add(time.Second),
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	request := workflowRunRequest(
+		httptest.NewRequest(http.MethodGet, "/nexus/v1/workflow-runs/run-event-api/events?after_sequence=0&limit=1", nil).WithContext(ctx),
+		run.RunID,
+	)
+	recorder := httptest.NewRecorder()
+	handler.HandleListRunEvents(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("event cursor HTTP status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		Success bool                       `json:"success"`
+		Data    protocol.WorkflowEventPage `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Success ||
+		payload.Data.RunID != run.RunID ||
+		payload.Data.NextAfterSequence != 1 ||
+		!payload.Data.HasMore ||
+		len(payload.Data.Events) != 1 {
+		t.Fatalf("event cursor HTTP payload = %+v", payload)
+	}
+
+	for _, rawQuery := range []string{
+		"after_sequence=-1",
+		"after_sequence=nope",
+		"limit=0",
+		"limit=501",
+	} {
+		request = workflowRunRequest(
+			httptest.NewRequest(http.MethodGet, "/nexus/v1/workflow-runs/run-event-api/events?"+rawQuery, nil).WithContext(ctx),
+			run.RunID,
+		)
+		recorder = httptest.NewRecorder()
+		handler.HandleListRunEvents(recorder, request)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("invalid query %q status = %d body=%s", rawQuery, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	request = workflowRunRequest(
+		httptest.NewRequest(http.MethodGet, "/nexus/v1/workflow-runs/run-event-api/events", nil).WithContext(workflowOwnerContext("owner-other")),
+		run.RunID,
+	)
+	recorder = httptest.NewRecorder()
+	handler.HandleListRunEvents(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("wrong-owner event cursor status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -236,4 +343,10 @@ func workflowOwnerContext(ownerUserID string) context.Context {
 		Role:       authctx.RoleOwner,
 		AuthMethod: authctx.AuthMethodPassword,
 	})
+}
+
+func workflowRunRequest(request *http.Request, runID string) *http.Request {
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("run_id", runID)
+	return request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
 }
