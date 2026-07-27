@@ -21,6 +21,286 @@ test.after(async () => {
   await server.close();
 });
 
+test("会话标签只按稳定宽度约束进入溢出态", async () => {
+  const {
+    calculateConversationTabWidths,
+    CONVERSATION_TABS_VIEWPORT_INSET,
+    hasConversationTabsOverflow,
+  } = await server.ssrLoadModule(
+    "/src/shared/ui/workspace/controls/conversation-tabs/conversation-tabs-model.ts",
+  );
+
+  assert.equal(
+    hasConversationTabsOverflow({
+      conversationCount: 2,
+      hasCreateButton: true,
+      hasLeadingControl: true,
+      trackWidth: 400,
+    }),
+    false,
+    "标签仍可按最小可读宽度完整排布时不应进入溢出态",
+  );
+  assert.equal(
+    hasConversationTabsOverflow({
+      conversationCount: 4,
+      hasCreateButton: true,
+      hasLeadingControl: true,
+      trackWidth: 400,
+    }),
+    true,
+    "只有稳定宽度约束确认放不下全部标签时才进入溢出态",
+  );
+  assert.equal(
+    hasConversationTabsOverflow({
+      conversationCount: 4,
+      hasCreateButton: true,
+      hasLeadingControl: true,
+      trackWidth: 700,
+    }),
+    false,
+    "轨道扩宽后应直接退出溢出态而不依赖动画中的 DOM 尺寸",
+  );
+  assert.equal(CONVERSATION_TABS_VIEWPORT_INSET, 4);
+  assert.equal(
+    calculateConversationTabWidths({
+      activeConversationId: "single",
+      hasCreateButton: true,
+      hasLeadingControl: true,
+      hasTabsOverflow: false,
+      orderedConversations: [{ conversation_id: "single" }],
+      trackWidth: 400,
+    }).get("single"),
+    328,
+    "单个标签应扣除右端固定创建入口和中央留白，不再为独立动作胶囊预留间距",
+  );
+});
+
+test("会话标签暴露稳定的活动与非活动状态类", async () => {
+  const { resolveWorkspaceConversationTabPresentation } =
+    await server.ssrLoadModule(
+      "/src/shared/ui/workspace/controls/conversation-tabs/workspace-conversation-tab-model.ts",
+    );
+  const active = resolveWorkspaceConversationTabPresentation({
+    canClose: true,
+    externalSessionLabel: null,
+    isActive: true,
+    title: "active",
+  });
+  const inactive = resolveWorkspaceConversationTabPresentation({
+    canClose: true,
+    externalSessionLabel: null,
+    isActive: false,
+    title: "inactive",
+  });
+
+  assert.match(
+    active.rootClassName,
+    /\bworkspace-surface-header-conversation-tab\b/,
+  );
+  assert.match(active.rootClassName, /\bworkspace-surface-header-active-tab\b/);
+  assert.doesNotMatch(
+    active.rootClassName,
+    /\bworkspace-surface-header-inactive-tab\b/,
+  );
+  assert.match(
+    inactive.rootClassName,
+    /\bworkspace-surface-header-conversation-tab\b/,
+  );
+  assert.match(
+    inactive.rootClassName,
+    /\bworkspace-surface-header-inactive-tab\b/,
+  );
+  assert.doesNotMatch(
+    inactive.rootClassName,
+    /\bworkspace-surface-header-active-tab\b/,
+  );
+});
+
+test("会话标签显式映射滚轮与触控板并在边界放行", async () => {
+  const { scrollConversationTabsByWheel } = await server.ssrLoadModule(
+    "/src/shared/ui/workspace/controls/conversation-tabs/use-conversation-tabs-scroll.ts",
+  );
+  const viewport = {
+    clientWidth: 200,
+    scrollLeft: 100,
+    scrollWidth: 600,
+  };
+
+  assert.equal(
+    scrollConversationTabsByWheel(
+      viewport,
+      { deltaMode: 0, deltaX: 0, deltaY: 40 },
+    ),
+    true,
+  );
+  assert.equal(viewport.scrollLeft, 140, "纵向鼠标滚轮应映射到横向标签轨道");
+
+  assert.equal(
+    scrollConversationTabsByWheel(
+      viewport,
+      { deltaMode: 0, deltaX: -30, deltaY: 5 },
+    ),
+    true,
+  );
+  assert.equal(viewport.scrollLeft, 110, "触控板主横轴应保持原始方向");
+
+  viewport.scrollLeft = 400;
+  assert.equal(
+    scrollConversationTabsByWheel(
+      viewport,
+      { deltaMode: 0, deltaX: 0, deltaY: 40 },
+    ),
+    false,
+    "到达右边界后应把滚动交还外层页面",
+  );
+  assert.equal(viewport.scrollLeft, 400);
+});
+
+test("工作区源码文件复用 Markdown 代码语义高亮语言", async () => {
+  const {
+    getWorkspaceFileCodeLanguage,
+    getWorkspaceFilePreviewKind,
+  } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/editor/workspace-file-preview-kind.ts",
+  );
+
+  assert.equal(getWorkspaceFilePreviewKind("scripts/check.py"), "text");
+  assert.equal(getWorkspaceFileCodeLanguage("scripts/check.py"), "python");
+  assert.equal(getWorkspaceFileCodeLanguage("Dockerfile"), "docker");
+  assert.equal(getWorkspaceFileCodeLanguage("Dockerfile.release"), "docker");
+  assert.equal(getWorkspaceFileCodeLanguage(".env.local"), "bash");
+  assert.equal(getWorkspaceFileCodeLanguage("notes.txt"), null);
+});
+
+test("创建 Agent 时行为模板进入独立 API 字段", async () => {
+  const { buildCreateAgentMutationParams } = await server.ssrLoadModule(
+    "/src/features/agents/options/agent-options-mutation.ts",
+  );
+  const params = buildCreateAgentMutationParams(
+    "Reviewer",
+    { model: "model-a", provider: "provider-a" },
+    {
+      avatar: "1",
+      description: "",
+      profile_template: "## Role\\n\\n- Review code",
+      vibe_tags: ["严谨"],
+    },
+  );
+
+  assert.equal(params.profile_template, "## Role\\n\\n- Review code");
+  assert.equal(params.description, "");
+});
+
+test("会话标签按创建时间稳定排序并独立恢复活动项", async () => {
+  const {
+    getConversationIdsByCreationTime,
+    getInitialOpenConversationIds,
+    reconcileOpenConversationIds,
+  } = await server.ssrLoadModule(
+    "/src/shared/ui/workspace/controls/conversation-tabs/conversation-tabs-model.ts",
+  );
+  const conversations = [
+    {
+      conversation_id: "third",
+      created_at: 300,
+      last_activity_at: 900,
+    },
+    {
+      conversation_id: "first",
+      created_at: 100,
+      last_activity_at: 800,
+    },
+    {
+      conversation_id: "second",
+      created_at: 200,
+      last_activity_at: 1000,
+    },
+  ];
+  const orderedIds = getConversationIdsByCreationTime(conversations);
+
+  assert.deepEqual(
+    orderedIds,
+    ["first", "second", "third"],
+    "消息活动时间不得改变标签创建顺序",
+  );
+  assert.deepEqual(
+    getInitialOpenConversationIds("third", orderedIds, orderedIds.length),
+    orderedIds,
+    "恢复最后活动标签时不得把该标签移动到首位",
+  );
+  assert.deepEqual(
+    reconcileOpenConversationIds({
+      conversationId: "second",
+      currentIds: ["first", "third"],
+      fillAvailable: false,
+      maxOpenCount: orderedIds.length,
+      orderedIds,
+      pendingClosedId: null,
+    }),
+    orderedIds,
+    "重新打开标签必须回到其创建时间位置",
+  );
+});
+
+test("Room 无显式会话路由时优先恢复用户最后活动项", async () => {
+  const { resolveSelectedConversationId } = await server.ssrLoadModule(
+    "/src/pages/room/controller/model/room-conversation-model.ts",
+  );
+  const { buildRoomPageModel } = await server.ssrLoadModule(
+    "/src/pages/room/controller/model/page/room-page-model.ts",
+  );
+  const conversations = [
+    { conversation_id: "latest", last_activity_at: 300 },
+    { conversation_id: "remembered", last_activity_at: 200 },
+  ];
+
+  assert.equal(
+    resolveSelectedConversationId(null, conversations, "remembered"),
+    "remembered",
+    "切回 Room 时应恢复用户最后激活的标签",
+  );
+  assert.equal(
+    resolveSelectedConversationId("latest", conversations, "remembered"),
+    "latest",
+    "显式 Conversation URL 仍然优先于本地恢复偏好",
+  );
+  assert.equal(
+    resolveSelectedConversationId(null, conversations, "removed"),
+    "latest",
+    "已删除的恢复目标必须回退到当前有效会话",
+  );
+
+  const externalConversation = {
+    conversation_id: "external:feishu",
+    room_id: "room-a",
+    session_key: "feishu:session",
+  };
+  const model = buildRoomPageModel({
+    base: {
+      activeRoomSession: null,
+      availableRoomAgents: [],
+      baseRoomConversations: conversations,
+      currentAgent: null,
+      currentRoom: null,
+      currentRoomContext: null,
+      roomMemberAgents: [],
+      selectedBaseConversationId: "latest",
+      workspaceAgentIds: [],
+    },
+    externalAgentSessions: [],
+    externalRoomConversations: [externalConversation],
+    isSelectionReady: true,
+    preferredConversationId: externalConversation.conversation_id,
+    routeRoomId: "room-a",
+    routeSessionKey: null,
+  });
+  assert.equal(
+    model.conversation.selectedId,
+    externalConversation.conversation_id,
+    "外部 Session 标签加载完成后也应恢复为最后活动项",
+  );
+});
+
 test("聊天侧栏只按 Room 活动态显示 DM 和群组", async () => {
   const {
     getActiveRoomIds,

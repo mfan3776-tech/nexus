@@ -21,6 +21,7 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/migration"
 	agentsvc "github.com/nexus-research-lab/nexus/internal/service/agent"
 	authsvc "github.com/nexus-research-lab/nexus/internal/service/auth"
+	workspacepkg "github.com/nexus-research-lab/nexus/internal/service/workspace"
 	"github.com/nexus-research-lab/nexus/internal/storage"
 
 	"github.com/pressly/goose/v3"
@@ -163,6 +164,11 @@ func buildRootCommand() *cobra.Command {
 }
 
 func runServer() error {
+	// 先加载宿主环境，再读取数据库与日志默认路径。
+	if err := config.LoadDotEnv(); err != nil {
+		return fmt.Errorf("加载环境配置失败: %w", err)
+	}
+
 	cfg := config.Load()
 	logger := logx.New(logx.Options{
 		Service: cfg.ProjectName,
@@ -198,13 +204,25 @@ func runServer() error {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return err
 	}
-	if err := migration.RunWorkspaceFiles(appfs.ConfigDir(), agentsvc.WorkspaceBasePath(cfg), logger); err != nil {
+	if err := migration.RunWorkspaceFiles(appfs.AppDir(), agentsvc.WorkspaceBasePath(cfg), logger); err != nil {
 		logger.Error("工作区文件迁移失败", "err", err)
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return err
 	}
 	if err := ensureOwnerFromEnv(context.Background(), cfg, logger); err != nil {
 		logger.Error("owner bootstrap 失败", "err", err)
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	// 平台 Skill 是 enforce runtime 的显式只读根，必须先完成原子发布，
+	// 再由 launcher 收紧 ACL；不能把首次发布推迟到并发的聊天请求中。
+	if err := workspacepkg.EnsurePlatformSkillLibrary(); err != nil {
+		logger.Error("平台 Skill 库初始化失败", "err", err)
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	if err := migration.RunRuntimeIdentitySync(context.Background(), cfg, logger); err != nil {
+		logger.Error("runtime OS identity 同步失败", "err", err)
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return err
 	}

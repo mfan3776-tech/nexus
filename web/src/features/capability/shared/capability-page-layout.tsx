@@ -24,6 +24,11 @@ interface CapabilityFilterBarProps {
   className?: string;
 }
 
+interface CapabilityPageHeaderProps {
+  description: ReactNode;
+  title: ReactNode;
+}
+
 interface CapabilitySectionHeaderProps {
   count?: ReactNode;
   title: ReactNode;
@@ -61,16 +66,25 @@ export function CapabilityPageLayout({
 }: CapabilityPageLayoutProps) {
   return (
     <div className={cn(WORKSPACE_DETAIL_PAGE_CLASS_NAME, className)}>
-      <div className="mb-4">
-        <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-(--text-strong)">
-          {title}
-        </h1>
-        <p className="mt-0.5 max-w-[640px] text-[12px] leading-5 text-(--text-muted)">
-          {description}
-        </p>
-      </div>
+      <CapabilityPageHeader description={description} title={title} />
       {children}
     </div>
+  );
+}
+
+function CapabilityPageHeader({
+  description,
+  title,
+}: CapabilityPageHeaderProps) {
+  return (
+    <header className="mb-5 border-b border-(--divider-subtle-color) pb-3">
+      <h1 className="text-lg font-semibold tracking-[-0.02em] text-(--text-strong)">
+        {title}
+      </h1>
+      <p className="mt-1 max-w-[680px] text-compact leading-5 text-(--text-muted)">
+        {description}
+      </p>
+    </header>
   );
 }
 
@@ -85,9 +99,8 @@ export function CapabilityFilterSearchInput({
 }: CapabilityFilterSearchInputProps) {
   return (
     <UiSearchInput
-      className="min-w-0 flex-1 border-(--divider-strong-color) bg-(--input)"
+      className="min-w-0 flex-1"
       controlSize="sm"
-      inputClassName="text-[13px] placeholder:text-(--text-muted)"
       action={action}
       onChange={onChange}
       onCompositionEnd={onCompositionEnd}
@@ -150,11 +163,11 @@ export function CapabilitySectionHeader({
 }: CapabilitySectionHeaderProps) {
   return (
     <div className="mb-2 flex items-end justify-between border-b border-(--divider-subtle-color) pb-1.5">
-      <h2 className="text-[15px] font-medium tracking-[-0.01em] text-(--text-strong)">
+      <h2 className="text-base font-medium tracking-[-0.01em] text-(--text-strong)">
         {title}
       </h2>
       {count ? (
-        <span className="text-[11px] font-medium text-(--text-soft)">
+        <span className="text-xs font-medium text-(--text-soft)">
           {count}
         </span>
       ) : null}

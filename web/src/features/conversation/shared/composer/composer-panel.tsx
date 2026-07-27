@@ -5,6 +5,7 @@ import { memo } from "react";
 import { cn } from "@/shared/ui/class-name";
 import { useI18n } from "@/shared/i18n/i18n-context";
 
+import { CONVERSATION_COMPOSER_LANE_CLASS_NAME } from "../conversation-panel-styles";
 import { COMPOSER_ATTACHMENT_ACCEPT } from "./attachments/composer-attachments";
 import { ComposerAttachmentList } from "./attachments/composer-local-attachments";
 import { ComposerFooter } from "./components/footer/composer-footer";
@@ -16,6 +17,7 @@ import {
   type ComposerPanelProps,
 } from "./composer-model";
 import {
+  COMPOSER_COMPACT_LANE_CLASS_NAME,
   COMPOSER_SHELL_CLASS_NAME,
 } from "./composer-styles";
 import { useComposerController } from "./controller/use-composer-controller";
@@ -29,10 +31,10 @@ const ComposerPanelView = memo((props: ComposerPanelProps) => {
     <section
       data-tour-anchor={props.tourAnchor}
       className={cn(
-        "mx-auto w-full max-w-[1020px] bg-transparent",
+        "bg-transparent",
         props.compact
-          ? "px-2 pb-2 pt-1"
-          : "px-3 pb-2 pt-2 sm:px-5 xl:px-6",
+          ? `${COMPOSER_COMPACT_LANE_CLASS_NAME} px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2`
+          : `${CONVERSATION_COMPOSER_LANE_CLASS_NAME} px-3 pb-2 pt-2 sm:px-5 xl:px-6`,
       )}
     >
       <input
@@ -79,10 +81,7 @@ const ComposerPanelView = memo((props: ComposerPanelProps) => {
             value: state.input,
           }}
           layout={{
-            enterLabel: state.inlineEnterLabel,
-            newLineLabel: t("composer.shift_enter_newline"),
             paddingClassName: state.composerInputRowPaddingClass,
-            showShortcuts: state.shouldShowInlineShortcuts,
           }}
           mention={{
             active: mention.mentionActive,
@@ -90,18 +89,6 @@ const ComposerPanelView = memo((props: ComposerPanelProps) => {
             items: mention.mentionTargetItems,
             onClose: mention.closeMention,
             onSelect: mention.selectMentionItem,
-          }}
-          submit={{
-            enterLabel: state.inlineEnterLabel,
-            isDisabled: state.isSendDisabled,
-            isGoalCreating: state.isGoalCreating,
-            isGoalMode: state.isGoalMode,
-            isPreparingAttachments: state.isPreparingAttachments,
-            onSend: actions.handleSend,
-            onStop: props.onStop,
-            sendLabel: state.sendButtonLabel,
-            shouldStop: state.shouldShowStopButton,
-            stopLabel: t("composer.stop_generation"),
           }}
           textareaRef={refs.textareaRef}
         />
@@ -132,9 +119,28 @@ const ComposerPanelView = memo((props: ComposerPanelProps) => {
           onGoalToggle={actions.toggleGoalInput}
           onLoopSelect={actions.openLoopPicker}
           runtimeActivity={state.runtimeActivity}
-          runtimeKind={props.runtimeKind}
+          submit={{
+            enterLabel: state.inlineEnterLabel,
+            isDisabled: state.isSendDisabled,
+            isGoalCreating: state.isGoalCreating,
+            isGoalMode: state.isGoalMode,
+            isPreparingAttachments: state.isPreparingAttachments,
+            onSend: actions.handleSend,
+            onStop: props.onStop,
+            sendLabel: state.sendButtonLabel,
+            shouldStop: state.shouldShowStopButton,
+            stopLabel: t("composer.stop_generation"),
+          }}
         />
       </div>
+      {props.runtimeKind === "nxs" ? (
+        <p
+          aria-label={t("composer.current_runtime", { runtime: "NXS" })}
+          className="pt-1 text-center text-xs leading-4 text-(--text-soft)"
+        >
+          Power By NXS
+        </p>
+      ) : null}
     </section>
   );
 });

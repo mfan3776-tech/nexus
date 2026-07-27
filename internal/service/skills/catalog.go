@@ -3,13 +3,15 @@ package skills
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
+	"github.com/nexus-research-lab/nexus/internal/infra/confinedfs"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	workspacesvc "github.com/nexus-research-lab/nexus/internal/service/workspace"
 )
@@ -27,11 +29,7 @@ func (s *Service) catalogWithAgentState(ctx context.Context, agentID string) (ma
 			return nil, nil, false, err
 		}
 		isMainAgent = agentValue.IsMain
-		for _, skillID := range agentValue.Options.SkillIDs {
-			if normalized := strings.TrimSpace(skillID); normalized != "" {
-				installedNames[normalized] = true
-			}
-		}
+		installedNames = installedSkillNames(agentValue, records)
 		names, err := workspacesvc.ListDeployedSkills(agentValue.WorkspacePath)
 		if err != nil {
 			return nil, nil, false, err
@@ -52,7 +50,7 @@ func (s *Service) addWorkspaceLocalRecords(workspacePath string, records map[str
 			installedNames[skillName] = true
 			continue
 		}
-		record, err := buildWorkspaceRecord(skillDirs[skillName])
+		record, err := buildWorkspaceRecord(workspacePath, skillDirs[skillName])
 		if err != nil {
 			continue
 		}
@@ -68,14 +66,25 @@ func (s *Service) addWorkspaceLocalRecords(workspacePath string, records map[str
 func discoverWorkspaceSkillDirs(workspacePath string) map[string]string {
 	root := strings.TrimSpace(workspacePath)
 	result := map[string]string{}
+	confinedRoot, err := confinedfs.Open(root)
+	if err != nil {
+		return result
+	}
+	defer confinedRoot.Close()
 	addSkillDirs := func(parent string) {
-		entries, err := os.ReadDir(parent)
+		entries, err := fs.ReadDir(confinedRoot.FS(), parent)
 		if err != nil {
 			return
 		}
 		for _, entry := range entries {
-			skillDir := filepath.Join(parent, entry.Name())
-			if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+			skillDir := filepath.ToSlash(filepath.Join(parent, entry.Name()))
+			info, statErr := confinedRoot.Lstat(skillDir)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				continue
+			}
+			skillFile := filepath.ToSlash(filepath.Join(skillDir, "SKILL.md"))
+			skillInfo, statErr := confinedRoot.Lstat(skillFile)
+			if statErr != nil || skillInfo.Mode()&os.ModeSymlink != 0 || !skillInfo.Mode().IsRegular() {
 				continue
 			}
 			if _, exists := result[entry.Name()]; !exists {
@@ -83,9 +92,9 @@ func discoverWorkspaceSkillDirs(workspacePath string) map[string]string {
 			}
 		}
 	}
-	addSkillDirs(filepath.Join(root, ".agents", "skills"))
-	addSkillDirs(filepath.Join(root, ".agents"))
-	addSkillDirs(filepath.Join(root, ".claude", "skills"))
+	addSkillDirs(".agents/skills")
+	addSkillDirs(".agents")
+	addSkillDirs(".claude/skills")
 	return result
 }
 
@@ -95,6 +104,9 @@ func (s *Service) ensureAgent(ctx context.Context, agentID string) (*protocol.Ag
 	}
 	agentValue, err := s.agents.GetAgent(ctx, strings.TrimSpace(agentID))
 	if err != nil {
+		return nil, err
+	}
+	if err = workspacesvc.EnsureUserSkillLibrary(s.config, agentValue.OwnerUserID); err != nil {
 		return nil, err
 	}
 	if err = workspacesvc.EnsureInitialized(
@@ -114,49 +126,31 @@ func (s *Service) deploySkillToWorkspace(agentValue *protocol.Agent, record cata
 	return workspacesvc.DeploySkill(record.Detail.Name, record.SourcePath, agentValue.WorkspacePath, context)
 }
 
-func (s *Service) redeploySkillToInstalledAgents(ctx context.Context, skillName string) (*RedeployResult, error) {
-	result := &RedeployResult{
-		SuccessAgents: make([]RedeployAgentSuccess, 0),
-		Failures:      make([]RedeployAgentFailure, 0),
-	}
+// agentsReferencingSkill 返回正在引用 owner 共享源的 Agent。
+//
+// 外部 Skill 本身只保存一份 owner 源，更新源目录后所有引用会自然看到新内容；
+// 这里仅返回受影响的 Agent，供 API 展示同步结果。
+func (s *Service) agentsReferencingSkill(ctx context.Context, skillName string) ([]RedeployAgentSuccess, error) {
 	if s.agents == nil {
-		return result, nil
-	}
-	records, err := s.loadCatalogRecords(ctx)
-	if err != nil {
-		return nil, err
-	}
-	record, ok := records[strings.TrimSpace(skillName)]
-	if !ok {
-		return nil, errors.New("skill not found")
+		return []RedeployAgentSuccess{}, nil
 	}
 	agents, err := s.agents.ListAgentRecords(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for index := range agents {
-		agentValue := agents[index]
-		names, err := workspacesvc.ListDeployedSkills(agentValue.WorkspacePath)
-		if err != nil {
-			result.Failures = append(result.Failures, RedeployAgentFailure{
-				AgentID:   agentValue.AgentID,
-				AgentName: agentValue.Name,
-				Error:     err.Error(),
-			})
+	result := make([]RedeployAgentSuccess, 0)
+	for _, agentValue := range agents {
+		installed := false
+		for _, reference := range agentValue.Options.SkillIDs {
+			if skillReferenceMatches(reference, skillName) {
+				installed = true
+				break
+			}
+		}
+		if !installed {
 			continue
 		}
-		if !slices.Contains(names, record.Detail.Name) {
-			continue
-		}
-		if err = s.deploySkillToWorkspace(&agentValue, record); err != nil {
-			result.Failures = append(result.Failures, RedeployAgentFailure{
-				AgentID:   agentValue.AgentID,
-				AgentName: agentValue.Name,
-				Error:     err.Error(),
-			})
-			continue
-		}
-		result.SuccessAgents = append(result.SuccessAgents, RedeployAgentSuccess{
+		result = append(result, RedeployAgentSuccess{
 			AgentID:   agentValue.AgentID,
 			AgentName: agentValue.Name,
 		})
@@ -178,7 +172,7 @@ func (s *Service) loadCatalogRecords(ctx context.Context) (map[string]catalogRec
 		records[skillName] = record
 	}
 	platformRoot := filepath.Clean(filepath.Join(projectRoot(), "skills"))
-	for _, root := range builtinSearchRoots(projectRoot()) {
+	for _, root := range builtinSearchRootsForContext(ctx, projectRoot()) {
 		entries, err := os.ReadDir(root)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -188,13 +182,13 @@ func (s *Service) loadCatalogRecords(ctx context.Context) (map[string]catalogRec
 				continue
 			}
 			skillName := entry.Name()
-			if _, ok := systemSkillNames[skillName]; ok {
+			if containsSkillName(systemSkillNames, skillName) {
 				continue
 			}
-			if _, ok := internalSkillNames[skillName]; ok {
+			if containsSkillName(internalSkillNames, skillName) {
 				continue
 			}
-			if _, ok := records[skillName]; ok {
+			if catalogHasSkillName(records, skillName) {
 				continue
 			}
 			sourceKind := builtinSourceKind(root, platformRoot)
@@ -210,9 +204,22 @@ func (s *Service) loadCatalogRecords(ctx context.Context) (map[string]catalogRec
 		return nil, err
 	}
 	for name, record := range externalRecords {
+		if catalogHasSkillName(records, name) {
+			// 平台/系统源优先，避免历史外部同名 Skill 在产品升级后覆盖官方源。
+			continue
+		}
 		records[name] = record
 	}
 	return records, nil
+}
+
+func catalogHasSkillName(records map[string]catalogRecord, name string) bool {
+	for existingName := range records {
+		if strings.EqualFold(strings.TrimSpace(existingName), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
 }
 
 func builtinSourceKind(root string, platformRoot string) string {
@@ -277,11 +284,19 @@ func (s *Service) buildBuiltinRecord(sourceDir string, curated map[string]string
 	return catalogRecord{Detail: detail, SourcePath: sourceDir}, nil
 }
 
-func buildWorkspaceRecord(sourceDir string) (catalogRecord, error) {
-	content, _, skillName, err := readSkillSource(sourceDir)
+func buildWorkspaceRecord(workspacePath string, relativeSourceDir string) (catalogRecord, error) {
+	root, err := confinedfs.Open(workspacePath)
 	if err != nil {
 		return catalogRecord{}, err
 	}
+	defer root.Close()
+	contentBytes, err := root.ReadFile(filepath.ToSlash(filepath.Join(relativeSourceDir, "SKILL.md")))
+	if err != nil {
+		return catalogRecord{}, err
+	}
+	content := string(contentBytes)
+	skillName := filepath.Base(relativeSourceDir)
+	sourceDir := filepath.Join(workspacePath, filepath.FromSlash(relativeSourceDir))
 	parsed := parseSkillFrontmatter(content, skillName)
 	detail := Detail{
 		Info: Info{
@@ -354,4 +369,11 @@ func builtinSearchRoots(root string) []string {
 		result = append(result, clean)
 	}
 	return result
+}
+
+func builtinSearchRootsForContext(ctx context.Context, root string) []string {
+	if state, ok := authctx.StateFromContext(ctx); ok && state.AuthRequired {
+		return []string{filepath.Join(root, "skills")}
+	}
+	return builtinSearchRoots(root)
 }

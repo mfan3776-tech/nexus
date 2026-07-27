@@ -130,6 +130,19 @@
 
 Provider 预设通过 `endpoint_mode` 声明端点来源：`fixed` 使用内置目录，`resource` 由用户填写资源级 Base URL，`custom` 使用完整自定义端点。内置 Azure OpenAI 预设属于 `resource`：接受资源根地址、`/openai/` 或 `/openai/v1` 并统一保存为 v1 Base URL；Azure 请求中的 `model` 必须使用实际 deployment name，因此该预设关闭远端模型同步，使用“添加模型”录入 deployment name。历史上以 `provider=azure` 保存、且地址可安全归一化的 Custom Provider 会在读取时投影为内置 Azure preset，下一次保存后正式持久化；其他自定义 Azure operation URL 保持原配置。
 
+### 共享项目 ACL
+
+仅在 Linux `NEXUS_RUNTIME_ISOLATION_MODE=enforce` 下可用；其他部署返回 `501`。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/projects` | owner/admin 查看完整 registry；普通成员只看到自己已加入的项目，成员表仅保留自身 |
+| POST | `/projects` | owner/admin 创建或 ensure 项目，body: `{ project_id }` |
+| PUT | `/projects/{project_id}/members/{owner_user_id}` | admin 设置成员权限，body: `{ access: "read" \| "write" \| "none" }` |
+
+新项目会由 root-owned launcher 原子授予创建者 `write`；对已存在项目执行
+`POST /projects` 不会自动加入调用者。
+
 ---
 
 ## 4. Agent 管理
@@ -137,7 +150,8 @@ Provider 预设通过 `endpoint_mode` 声明端点来源：`fixed` 使用内置�
 | 方法 | 路径 | 说明 | 请求体 / 参数 | 前端函数 |
 |------|------|------|---------------|---------|
 | GET | `/agents` | Agent 列表 | — | `getAgents` |
-| POST | `/agents` | 创建 Agent | `{ name, options, avatar, description, vibe_tags }` | `createAgentApi` |
+| POST | `/agents` | 创建 Agent，并将行为模板原子写入新 workspace 的 `AGENTS.md` | `{ name, options, avatar, description, profile_template, vibe_tags }` | `createAgentApi` |
+| GET | `/agents/profile-template` | 获取创建 Agent 使用的默认行为模板 | — | `getAgentProfileTemplateApi` |
 | GET | `/agents/validate/name` | 校验名称（query: `name`, `exclude_agent_id`） | — | `validateAgentNameApi` |
 | GET | `/agents/{agent_id}` | Agent 详情 | — | — |
 | PATCH | `/agents/{agent_id}` | 更新 Agent | `{ name, options, avatar, description, vibe_tags }` | `updateAgentApi` |
@@ -146,7 +160,9 @@ Provider 预设通过 `endpoint_mode` 声明端点来源：`fixed` 使用内置�
 | GET | `/agents/{agent_id}/private-domain/threads` | 私域线程列表 | — | — |
 | GET | `/agents/{agent_id}/private-domain/threads/{thread_id}/events` | 私域线程事件 | — | — |
 
-`Agent.options.skill_ids` 保存平台 Skill 的稳定 ID。平台 Skill 由全局兼容根统一提供，Agent workspace 不保存平台副本；外部或 workspace-local Skill 仍按各自的文件部署规则工作。
+`Agent.options.skill_ids` 保存平台 Skill 的稳定 ID，或用户级外部 Skill 的 `external:<skill_name>` 引用。平台 Skill 由全局兼容根提供；外部 Skill 共享 `<workspace>/<owner>/.agents/skills`（系统 owner 使用 `<workspace>/.agents/skills`）。Agent workspace 不保存它们的副本；只有 workspace-local Skill 保留 workspace 文件。
+
+`description` 是目录与提示词中的短摘要；`profile_template` 是创建期行为模板，两者不可互换。前端先从服务端读取默认模板，用户修改后随创建请求提交；传空时服务端仍使用同一默认模板。
 
 ### Agent 技能挂载
 
@@ -234,7 +250,7 @@ JSONL 的 `output_file`，服务端也会将它投影成与主会话一致的富
 |------|------|------|---------|
 | GET | `/skills` | 全部技能（query: `agent_id`,`category_key`,`source_type`,`scope`,`q`） | `getAvailableSkillsApi` |
 | GET | `/skills/{skill_name}` | 技能详情（query: `agent_id`） | `getSkillDetailApi` |
-| POST | `/skills/import/local` | 导入本地技能（FormData: `file` 或 `local_path`） | `importLocalSkillApi` |
+| POST | `/skills/import/local` | 导入本地技能；认证部署仅允许 FormData `file`，未认证本地单用户部署兼容 `local_path` | `importLocalSkillApi` |
 | POST | `/skills/import/git` | 从 Git 仓库导入（body: `{ url, branch, path }`） | `importGitSkillApi` |
 | GET | `/skills/search/external` | 搜索社区技能（query: `q`,`include_readme`） | `searchExternalSkillsApi` |
 | GET | `/skills/external/preview` | 社区技能预览（query: `detail_url`） | `getExternalSkillPreviewApi` |

@@ -10,18 +10,21 @@ import { flushSync } from "react-dom";
 import { isExternalSessionConversation } from "@/lib/conversation/external-session";
 import {
   calculateConversationTabWidths,
+  getConversationIdsByCreationTime,
   getCloseFallbackConversationId,
-  getConversationTabCapacity,
   getInitialOpenConversationIds,
-  getRecentConversationIds,
+  hasConversationTabsOverflow,
   reconcileOpenConversationIds,
   resolveActiveConversationId,
 } from "@/shared/ui/workspace/controls/conversation-tabs/conversation-tabs-model";
 import { RoomConversationView } from "@/types/conversation/conversation";
 
+import { useConversationTabsScroll } from "./use-conversation-tabs-scroll";
+
 interface ConversationTabsControllerOptions {
   conversations: RoomConversationView[];
   conversationId: string | null;
+  hasLeadingControl: boolean;
   onCloseConversation?: (conversationId: string) => Promise<void>;
   onCreateConversation?: (title?: string) => Promise<string | null>;
   onSelectConversation: (conversationId: string) => void;
@@ -30,6 +33,7 @@ interface ConversationTabsControllerOptions {
 export function useConversationTabsController({
   conversations,
   conversationId,
+  hasLeadingControl,
   onCloseConversation,
   onCreateConversation,
   onSelectConversation,
@@ -37,24 +41,22 @@ export function useConversationTabsController({
   const trackRef = useRef<HTMLElement | null>(null);
   const [trackWidth, setTrackWidth] = useState(0);
   const [isCreating, setIsCreating] = useState(false);
-  const [hoveredConversationId, setHoveredConversationId] = useState<string | null>(null);
   const [optimisticActiveId, setOptimisticActiveId] = useState<string | null>(null);
   const [pendingClosedActiveId, setPendingClosedActiveId] = useState<string | null>(null);
   const closedConversationIdsRef = useRef<Set<string>>(new Set());
-  const knownRecentConversationIdsRef = useRef<Set<string>>(new Set());
-  const previousTabCapacityRef = useRef(0);
+  const knownConversationIdsRef = useRef<Set<string>>(new Set());
   const hasCreateButton = Boolean(onCreateConversation);
-  const recentConversationIds = useMemo(
-    () => getRecentConversationIds(conversations),
+  const orderedConversationIds = useMemo(
+    () => getConversationIdsByCreationTime(conversations),
     [conversations],
   );
   const [openConversationIds, setOpenConversationIds] = useState<string[]>(() => (
-    getInitialOpenConversationIds(conversationId, recentConversationIds)
+    getInitialOpenConversationIds(
+      conversationId,
+      orderedConversationIds,
+      orderedConversationIds.length,
+    )
   ));
-  const tabCapacity = useMemo(() => getConversationTabCapacity({
-    hasCreateButton,
-    trackWidth,
-  }), [hasCreateButton, trackWidth]);
   const conversationsById = useMemo(
     () => new Map(
       conversations.map((conversation) => [conversation.conversation_id, conversation]),
@@ -72,24 +74,43 @@ export function useConversationTabsController({
     optimisticId: optimisticActiveId,
     orderedConversations,
   });
+  const hasTabsOverflow = useMemo(
+    () => hasConversationTabsOverflow({
+      conversationCount: orderedConversations.length,
+      hasCreateButton,
+      hasLeadingControl,
+      trackWidth,
+    }),
+    [hasCreateButton, hasLeadingControl, orderedConversations.length, trackWidth],
+  );
+  const tabsScroll = useConversationTabsScroll({
+    activeConversationId,
+    contentKey: openConversationIds.join(":"),
+  });
   const tabWidths = useMemo(() => calculateConversationTabWidths({
     activeConversationId,
     hasCreateButton,
+    hasLeadingControl,
+    hasTabsOverflow,
     orderedConversations,
     trackWidth,
-  }), [activeConversationId, hasCreateButton, orderedConversations, trackWidth]);
+  }), [
+    activeConversationId,
+    hasCreateButton,
+    hasLeadingControl,
+    hasTabsOverflow,
+    orderedConversations,
+    trackWidth,
+  ]);
 
   useTrackWidth(trackRef, setTrackWidth);
 
   useEffect(() => {
-    const previousTabCapacity = previousTabCapacityRef.current;
-    const capacityIncreased = tabCapacity > previousTabCapacity;
-    previousTabCapacityRef.current = tabCapacity;
-    const liveConversationIds = new Set(recentConversationIds);
-    const hasNewRecentConversation = recentConversationIds.some(
-      (id) => !knownRecentConversationIdsRef.current.has(id),
+    const liveConversationIds = new Set(orderedConversationIds);
+    const hasNewConversation = orderedConversationIds.some(
+      (id) => !knownConversationIdsRef.current.has(id),
     );
-    knownRecentConversationIdsRef.current = liveConversationIds;
+    knownConversationIdsRef.current = liveConversationIds;
     for (const id of closedConversationIdsRef.current) {
       if (!liveConversationIds.has(id)) {
         closedConversationIdsRef.current.delete(id);
@@ -99,20 +120,19 @@ export function useConversationTabsController({
       closedConversationIdsRef.current.delete(conversationId);
     }
 
-    // 宽度增长或已打开会话被服务端移除时，补入最近会话；手动关闭的标签不自动复开。
+    // 中文注释：全部会话按创建时间保留在可滚动标签带中；手动关闭的标签不自动复开。
     setOpenConversationIds((currentIds) => reconcileOpenConversationIds({
       conversationId,
       currentIds,
       excludedConversationIds: closedConversationIdsRef.current,
-      fillRecent: capacityIncreased
-        || hasNewRecentConversation
+      fillAvailable: hasNewConversation
         || currentIds.length === 0
         || currentIds.some((id) => !liveConversationIds.has(id)),
-      maxOpenCount: tabCapacity,
+      maxOpenCount: orderedConversationIds.length,
+      orderedIds: orderedConversationIds,
       pendingClosedId: pendingClosedActiveId,
-      recentIds: recentConversationIds,
     }));
-  }, [conversationId, pendingClosedActiveId, recentConversationIds, tabCapacity]);
+  }, [conversationId, orderedConversationIds, pendingClosedActiveId]);
 
   useEffect(() => {
     setPendingClosedActiveId((currentId) => (
@@ -140,7 +160,18 @@ export function useConversationTabsController({
 
   const selectConversation = (nextConversationId: string) => {
     closedConversationIdsRef.current.delete(nextConversationId);
-    previewConversation(nextConversationId);
+    flushSync(() => {
+      setOpenConversationIds((currentIds) => reconcileOpenConversationIds({
+        conversationId: nextConversationId,
+        currentIds,
+        excludedConversationIds: closedConversationIdsRef.current,
+        fillAvailable: false,
+        maxOpenCount: orderedConversationIds.length,
+        orderedIds: orderedConversationIds,
+        pendingClosedId: null,
+      }));
+      setOptimisticActiveId(nextConversationId);
+    });
     onSelectConversation(nextConversationId);
   };
 
@@ -182,26 +213,16 @@ export function useConversationTabsController({
     }
   };
 
-  const setConversationHovered = (targetConversationId: string, hovered: boolean) => {
-    if (hovered) {
-      setHoveredConversationId(targetConversationId);
-      return;
-    }
-    setHoveredConversationId((currentId) => (
-      currentId === targetConversationId ? null : currentId
-    ));
-  };
-
   return {
     activeConversationId,
     closeConversation,
     createConversation,
-    hoveredConversationId,
+    hasTabsOverflow,
     isCreating,
     orderedConversations,
     previewConversation,
     selectConversation,
-    setConversationHovered,
+    tabsScroll,
     tabWidths,
     trackRef,
   };

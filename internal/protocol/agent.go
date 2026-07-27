@@ -12,7 +12,7 @@ type Options struct {
 	MaxTurns          *int           `json:"max_turns,omitempty"`
 	MaxThinkingTokens *int           `json:"max_thinking_tokens,omitempty"`
 	MCPServers        map[string]any `json:"mcp_servers,omitempty"`
-	// SkillIDs 保存平台 Skill 的稳定 ID；当前 catalog 使用 canonical name 作为 ID，路径不进入协议。
+	// SkillIDs 保存平台 Skill ID 或用户级外部 Skill 引用（external:<name>）；路径不进入协议。
 	SkillIDs       []string `json:"skill_ids,omitempty"`
 	SettingSources []string `json:"setting_sources,omitempty"`
 }
@@ -38,11 +38,12 @@ type Agent struct {
 
 // CreateRequest 表示创建 Agent 请求。
 type CreateRequest struct {
-	Name        string   `json:"name"`
-	Options     *Options `json:"options,omitempty"`
-	Avatar      string   `json:"avatar,omitempty"`
-	Description string   `json:"description,omitempty"`
-	VibeTags    []string `json:"vibe_tags,omitempty"`
+	Name            string   `json:"name"`
+	Options         *Options `json:"options,omitempty"`
+	Avatar          string   `json:"avatar,omitempty"`
+	Description     string   `json:"description,omitempty"`
+	ProfileTemplate string   `json:"profile_template,omitempty"`
+	VibeTags        []string `json:"vibe_tags,omitempty"`
 }
 
 // UpdateRequest 表示更新 Agent 请求。
@@ -62,4 +63,9 @@ type ValidateNameResponse struct {
 	IsAvailable    bool   `json:"is_available"`
 	WorkspacePath  string `json:"workspace_path,omitempty"`
 	Reason         string `json:"reason,omitempty"`
+}
+
+// ProfileTemplateResponse 表示新建 Agent 时可编辑的默认行为模板。
+type ProfileTemplateResponse struct {
+	Content string `json:"content"`
 }

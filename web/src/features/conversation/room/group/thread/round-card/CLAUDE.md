@@ -5,6 +5,7 @@
 - `group-round-card-model.ts` 聚合一轮内的用户消息、Agent 执行身份、权限和权威展示顺序。
 - `group-round-card-group.tsx` 按统一 entries 顺序编排用户消息、完成回复和进行中 slot 卡片，不拆成两段重排。
 - `group-completed-reply.tsx` 与 `group-agent-status-card.tsx` 只渲染各自状态，不重新筛选轮次数据。
+- 进行中的 Agent 卡片复用 assistant 消息通道的宽度与响应式基线，禁止在 feed 通道内再次居中或叠加横向缩进。
 - `thread-action-button.tsx` 是主 Feed 中 Thread 开关的唯一视觉实现。
 
 ## 边界
@@ -16,3 +17,4 @@
 - 单目标 guide 优先按持久化的消费方 `agent_round_id` 归卡；只有旧历史缺少该身份时才按时间兼容。
 - 终态卡片按完成时间排列，活动卡片统一置尾并按 slot 启动顺序保持稳定；guide 与流式内容不得重排旧回复或互换活动卡片。
 - 权限操作只处理当前卡片收到的首个待确认请求；问题型请求进入 Thread 作答，缺少请求时也进入 Thread 查看详情。
+- 活动卡片的停止按钮只绑定自身 `stopAgentRoundId`，调用链必须传递 `agent_round_id`，终态 result 到达后不得被迟到的 streaming 事件复活。

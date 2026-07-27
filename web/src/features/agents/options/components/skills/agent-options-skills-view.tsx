@@ -43,7 +43,7 @@ function SkillsHeader({
         })}
       </h3>
       <div className="flex items-center gap-2">
-        <span className="text-[12px] text-(--text-soft)">
+        <span className="text-compact text-(--text-soft)">
           {t("agent_options.skills.total", { count: projection.totalCount })}
         </span>
         <UiIconButton
@@ -94,7 +94,7 @@ export function AgentOptionsSkillsView({
   const { t } = useI18n();
 
   return (
-    <div className="space-y-3.5 animate-in slide-in-from-right-4 duration-300">
+    <div className="space-y-5 animate-in slide-in-from-right-4 duration-300">
       <SkillsHeader
         agentId={agentId}
         loading={loading}

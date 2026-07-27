@@ -16,11 +16,42 @@ import (
 
 	serverapp "github.com/nexus-research-lab/nexus/internal/app/server"
 	"github.com/nexus-research-lab/nexus/internal/config"
+	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
 	agentpkg "github.com/nexus-research-lab/nexus/internal/service/agent"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 )
+
+func TestServiceListAgentsUsesSystemScopeWhenAuthIsDisabled(t *testing.T) {
+	cfg := newTestConfig(t)
+	migrateSQLite(t, cfg.DatabaseURL)
+
+	service, _, err := serverapp.NewAgentService(cfg)
+	if err != nil {
+		t.Fatalf("创建 service 失败: %v", err)
+	}
+
+	singleUserContext := authctx.WithState(context.Background(), authctx.State{
+		AuthRequired: false,
+		UserCount:    2,
+	})
+	if _, err = service.ListAgents(singleUserContext); err != nil {
+		t.Fatalf("初始化 system agent 失败: %v", err)
+	}
+	userContext := authctx.WithPrincipal(context.Background(), &authctx.Principal{UserID: "user-b"})
+	if _, err = service.CreateAgent(userContext, protocol.CreateRequest{Name: "用户 B 助手"}); err != nil {
+		t.Fatalf("创建用户 B agent 失败: %v", err)
+	}
+
+	items, err := service.ListAgents(singleUserContext)
+	if err != nil {
+		t.Fatalf("单用户作用域列出 agent 失败: %v", err)
+	}
+	if len(items) != 1 || items[0].OwnerUserID != authctx.SystemUserID {
+		t.Fatalf("认证关闭时不应返回其他 owner agent: %+v", items)
+	}
+}
 
 func TestServiceBootstrapsMainAgentAndCreatesAgent(t *testing.T) {
 	cfg := newTestConfig(t)
@@ -82,6 +113,13 @@ func TestServiceBootstrapsMainAgentAndCreatesAgent(t *testing.T) {
 		t.Fatalf("workspace 目录未创建: %v", err)
 	}
 	assertRuntimeEmotionStateFile(t, created.WorkspacePath)
+	profileTemplate, err := os.ReadFile(filepath.Join(created.WorkspacePath, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("创建 Agent 时应立即写入默认行为模板: %v", err)
+	}
+	if !strings.Contains(string(profileTemplate), "## Role") {
+		t.Fatalf("默认行为模板内容不正确: %s", profileTemplate)
+	}
 	if err = os.MkdirAll(filepath.Join(created.WorkspacePath, ".agents", "skills", "skill-a"), 0o755); err != nil {
 		t.Fatalf("创建测试 skill-a 失败: %v", err)
 	}
@@ -122,6 +160,31 @@ func TestServiceBootstrapsMainAgentAndCreatesAgent(t *testing.T) {
 	}
 	if !validation.IsValid || !validation.IsAvailable {
 		t.Fatalf("重复名称应只作为展示名并允许复用: %+v", validation)
+	}
+}
+
+func TestCreateAgentPersistsCustomizedProfileTemplate(t *testing.T) {
+	cfg := newTestConfig(t)
+	migrateSQLite(t, cfg.DatabaseURL)
+
+	service, _, err := serverapp.NewAgentService(cfg)
+	if err != nil {
+		t.Fatalf("创建 service 失败: %v", err)
+	}
+	const customTemplate = "## Role\n\n- Purpose: 负责发布前质量审查\n"
+	created, err := service.CreateAgent(context.Background(), protocol.CreateRequest{
+		Name:            "质量审查助手",
+		ProfileTemplate: customTemplate,
+	})
+	if err != nil {
+		t.Fatalf("创建自定义模板 Agent 失败: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(created.WorkspacePath, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("读取自定义行为模板失败: %v", err)
+	}
+	if string(content) != customTemplate {
+		t.Fatalf("自定义行为模板未原样落盘: got=%q want=%q", content, customTemplate)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	goalhandler "github.com/nexus-research-lab/nexus/internal/handler/goal"
 	launcherhandler "github.com/nexus-research-lab/nexus/internal/handler/launcher"
 	loophandler "github.com/nexus-research-lab/nexus/internal/handler/loop"
+	projectpermissionhandler "github.com/nexus-research-lab/nexus/internal/handler/projectpermission"
 	providerhandler "github.com/nexus-research-lab/nexus/internal/handler/provider"
 	roomhandler "github.com/nexus-research-lab/nexus/internal/handler/room"
 	handlershared "github.com/nexus-research-lab/nexus/internal/handler/shared"
@@ -39,6 +40,7 @@ type handlerSet struct {
 	loop         *loophandler.Handlers
 	workflow     *workflowhandler.Handlers
 	workspace    *workspacehandler.Handlers
+	project      *projectpermissionhandler.Handlers
 	websocket    *handlerwebsocket.Handler
 }
 
@@ -90,6 +92,7 @@ func newHandlerSet(
 		loop:         loophandler.New(api, services.Loops),
 		workflow:     workflowhandler.New(api, services.Workflow),
 		workspace:    workspacehandler.New(api, services.Workspace),
+		project:      projectpermissionhandler.New(api, services.ProjectPermission),
 		websocket:    websocketHandler,
 	}
 }

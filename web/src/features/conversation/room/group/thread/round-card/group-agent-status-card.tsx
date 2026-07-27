@@ -33,7 +33,7 @@ interface GroupAgentStatusCardProps {
   onClickThread: () => void;
   onOpenAgentContact?: (agentId: string) => void;
   onPermissionResponse: (payload: PermissionDecisionPayload) => boolean;
-  onStopMessage?: () => void;
+  onStopAgentRound?: () => void;
   pendingPermissions: PendingPermission[];
   resultSummary?: ResultSummary;
   status: AgentRoundStatus;
@@ -57,7 +57,7 @@ function GroupAgentStatusCardInner({
   onClickThread,
   onOpenAgentContact,
   onPermissionResponse,
-  onStopMessage,
+  onStopAgentRound,
   pendingPermissions,
   resultSummary,
   status,
@@ -80,8 +80,8 @@ function GroupAgentStatusCardInner({
 
   const handleStop = useCallback((event: React.MouseEvent) => {
     event.stopPropagation();
-    onStopMessage?.();
-  }, [onStopMessage]);
+    onStopAgentRound?.();
+  }, [onStopAgentRound]);
   const handleAllow = useCallback((event: React.MouseEvent) => {
     event.stopPropagation();
     if (
@@ -127,7 +127,7 @@ function GroupAgentStatusCardInner({
   return (
     <div
       className={cn(
-        "group/card grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,1fr)] gap-3 px-2 py-3 transition-colors duration-(--motion-duration-normal)",
+        "nexus-chat-message-round-expanded nexus-chat-assistant-grid-expanded group/card grid min-w-0 cursor-pointer grid-cols-[40px_minmax(0,1fr)] gap-3 py-3 transition-colors duration-(--motion-duration-normal)",
         isThreadActive
           ? "bg-primary/5"
           : "hover:bg-(--interaction-hover-background)",
@@ -153,7 +153,7 @@ function GroupAgentStatusCardInner({
           actions={{
             allow: handleAllow,
             deny: handleDeny,
-            stop: onStopMessage ? handleStop : undefined,
+            stop: onStopAgentRound ? handleStop : undefined,
             toggleThread: handleToggleThread,
           }}
           agentName={agentName}
@@ -208,7 +208,7 @@ function GroupAgentStatusHeader({
 }: GroupAgentStatusHeaderProps) {
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span className="shrink-0 text-sm font-bold text-(--text-strong)">
+      <span className="shrink-0 text-sm font-semibold text-(--text-strong)">
         {agentName}
       </span>
       {model.isActive && !model.isWaitingPermission ? (
@@ -270,14 +270,14 @@ function GroupAgentPermissionActions({
   return (
     <>
       <button
-        className="rounded-md border border-(--divider-subtle-color) bg-transparent px-2 py-1 text-[11px] font-medium text-(--text-default) transition-colors hover:bg-(--interaction-hover-background)"
+        className="rounded-md border border-(--divider-subtle-color) bg-transparent px-2 py-1 text-xs font-medium text-(--text-default) transition-colors hover:bg-(--interaction-hover-background)"
         onClick={onDeny}
         type="button"
       >
         {denyLabel}
       </button>
       <button
-        className="rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-primary/88"
+        className="rounded-md bg-primary px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-primary/88"
         onClick={onAllow}
         type="button"
       >
@@ -310,7 +310,7 @@ function GroupAgentStatusSummary({
       ) : (
         <p
           className={cn(
-            "truncate text-[15px] leading-7",
+            "truncate text-base leading-7",
             SUMMARY_TONE_CLASS[model.summaryTone],
           )}
         >

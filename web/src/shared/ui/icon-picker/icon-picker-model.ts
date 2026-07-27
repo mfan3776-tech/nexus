@@ -1,7 +1,7 @@
 import type { AvatarIconFamily } from "@/lib/avatar";
 import { cn } from "@/shared/ui/class-name";
 
-export type IconPickerColumns = 4 | 6 | 8;
+export type IconPickerColumns = 4 | 5 | 6 | 8;
 export type IconPickerLayout = "grid" | "row";
 export type IconPickerSize = "lg" | "md" | "sm";
 
@@ -32,6 +32,7 @@ interface IconPickerPresentation {
 
 const GRID_COLUMN_CLASS_NAMES: Record<IconPickerColumns, string> = {
   4: "grid-cols-4",
+  5: "grid-cols-5",
   6: "grid-cols-6",
   8: "grid-cols-8",
 };
@@ -75,7 +76,7 @@ export function getIconPickerPresentation(
   );
   return {
     collectionClassName: options.layout === "row"
-      ? "soft-scrollbar flex gap-2 overflow-x-auto overflow-y-hidden pb-1"
+      ? "scrollbar-hide flex gap-2 overflow-x-auto overflow-y-hidden pb-1"
       : cn("grid gap-2", GRID_COLUMN_CLASS_NAMES[options.columns]),
     items: iconIds.map((iconId) => buildIconPickerItem(iconId, options)),
     showClear: options.showClear && Boolean(options.value),

@@ -162,6 +162,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed long Workflow runs losing current state, phase, human checkpoint, failed-script retry eligibility, or final result after bounded audit-event windows; stale script/node transitions can no longer overwrite a newer cancel, resume, or retry snapshot, concurrent HTTP controls now return `409 Conflict`, and startup recovery drains every stable cursor page instead of stopping after the first 100 runs.
+- Fixed Docker startup crashing when legacy or runtime JSON settings were `null`; empty JSON values now normalize to an empty object while invalid non-object configuration remains rejected.
+- Fixed v0.1.27 Skill storage migration blocking startup on a same-name invalid Skill directory; the existing directory is now preserved in the host migration-backup area before the legacy external Skill is migrated.
+- Fixed Linux runtime-isolation Docker images leaving application directories group-writable, which caused the `enforce` startup permission check to reject the bundled read-only application root.
+- Fixed Linux runtime-isolation sessions failing to read platform Skills from a private synchronization staging directory; platform libraries now publish before ACL setup, normalize every published tree as runtime-readable, and can stage copies from the read-only bundled Skill directory.
+- Fixed migrated runtime transcript project directories retaining host ownership after the identity layout was marked current, which prevented isolated nxs/Claude processes from writing transcripts and persisting resumable sessions.
+- Removed completed legacy state-layout, workspace-layout, and v0.1.27 Skill migrations from the normal startup path; deployments now require the canonical `.nexus/app` and `.nexus/users` layout.
+- Fixed Docker Compose data mounts silently resolving relative to `deploy/` when the root `.env` was not passed explicitly; `HOST_DATA_DIR` is now required and missing configuration fails fast.
+- Fixed Docker restarts failing when the launcher-owned runtime settings file was writable through ACL but not chmod-able by the host agent; the entrypoint now leaves existing runtime file modes under launcher control.
+- Reordered the Docker runtime image so bundled nxs downloads and static isolation setup remain cached when Go code, Skills, or entrypoint scripts change.
+- Reconciled legacy project-level `.nexus` metadata directories into each runtime owner's private UID/GID so nxs can discover project commands after isolation is enabled.
+- Promoted verified launcher management commands to a complete root filesystem identity before ACL reconciliation, preventing setuid callers from failing on legacy private directories while runtime execution still drops directly into the owner UID/GID and Landlock.
+- Allowed the nxs session-memory worker to edit only its canonical owner-scoped `summary.md`, keeping all other runtime state outside ordinary tool write roots.
+- Moved protected-tree hard-link validation into the root launcher so restart checks can traverse runtime-created private session directories without widening app-process access.
+
+## [0.1.29] - 2026-07-26
+
+### Added
+
+- Added opt-in Linux runtime isolation for nxs and Claude Code with stable per-owner identities, shared-project ACLs, a trusted launcher, environment scrubbing, mandatory path policy, and Landlock enforcement.
+- Added owner-scoped shared-project management across the API and Operations UI, with confined host file access and immediate runtime recycling when memberships change.
+- Added opt-in Linux cgroup v2 process-tree reaping so revoked or closed owner runtimes can be terminated as one trusted group.
+
+### Changed
+
+- Moved persistent host state under `.nexus/app` and owner workspaces and runtime configuration under `.nexus/users/<owner>/`, with an idempotent migration from the legacy layout.
+- Rebuilt the desktop shell around one responsive navigation system, pinned the Nexus main agent as an undeletable DM, and made chat, Agent management, and capabilities first-class directories across desktop and phone layouts.
+- Added a native Windows app bar with working navigation, menus, caption controls, resize and drag behavior while keeping WebView content fully interactive; restored the macOS Home drag surface without affecting browser layouts.
+- Unified Windows menus, update prompts, startup errors, application dialogs, overlays, tabs, search fields, and selection states behind the shared Nexus design tokens.
+- Reworked the conversation Composer, Session history, Room tabs, task details, message spacing, and wide-screen conversation rail for clearer focus and responsive navigation.
+- Unified Agent and Room creation and editing, including backend-provided Agent templates persisted as workspace `AGENTS.md`, responsive avatar and model controls, and mobile member management.
+- Standardized typography, spacing, radii, theme colors, shadows, and semantic font sizes across the application while removing obsolete style and localization definitions.
+- Required authenticated local Skill imports to use uploaded archives instead of arbitrary host filesystem paths.
+- Updated the bundled nxs runtime channel to `nxs-v0.1.16` while retaining the unchanged bridge dependency at `v0.1.21`.
+
+### Fixed
+
+- Hardened legacy state migration against transient missing files, Finder metadata conflicts, Room overlay subset merges, and misplaced completion markers.
+- Fixed unauthenticated App/Web requests resolving to unscoped Agent or automation data instead of the single-user system owner.
+- Isolated DM and Room input-queue replay by execution scope and prevented Room recovery from dispatching DM work through the wrong runtime.
+- Bound Room stop actions to the exact Agent round so interruption produces one monotonic stopped state without duplicate empty messages.
+- Preserved Claude Code subagent transcript projection through confined symlink reads and restored session metadata writes before an Agent workspace exists.
+- Restored Windows title-bar, menu, WebView, resize, caption, horizontal Session scrolling, and startup-log behavior across mouse, touchpad, and constrained layouts.
+- Fixed desktop release packaging so the bundled nxs runtime keeps its required ripgrep sidecar on macOS and Windows.
+- Fixed desktop local profiles receiving an implicit server subscription and incorrectly exposing or enforcing account quota.
+- Added syntax highlighting for recognized workspace source files and kept short Markdown previews top-aligned.
+- Corrected Tailwind semantic font generation, class merging, theme tokens, typography weights, and primary-color rendering that had inflated or dropped styles.
+- Fixed responsive Session, Room, sidebar, Agent editor, workspace header, conversation switcher, composer, scroll-control, and phone-layout geometry.
+
+## [0.1.28] - 2026-07-23
+
+### Fixed
+
 - Aligned nxs and Claude Code message projection across effective result errors, empty assistant suppression, streamed tool input, nested tool ancestry, throttled shell progress, and forward-compatible content blocks so malformed or newer runtime output cannot silently end a conversation.
 - Fixed imported transcripts exposing SDK output-limit recovery prompts as repeated user messages and generating empty interrupted assistant bubbles in the conversation timeline.
 - Fixed Room Skills failing before runtime startup when legacy or imported skills did not define the removed `runtime_instructions` field; Room now injects each selected Skill's frontmatter-stripped body directly.
@@ -187,7 +239,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated the SDK bridge dependency to `v0.1.21` and the bundled nxs runtime channel to `nxs-v0.1.15`.
 - Unified platform-owned Skills behind one global compatibility root for nxs and Claude Code; Agent records now persist selected platform `skill_ids` instead of copying platform Skill files into every workspace.
+- Unified imported third-party Skills behind the owner workspace source `<workspace>/<owner>/.agents/skills`, shared by nxs and Claude Code; Agent records now persist `external:<skill_name>` references, with a one-time migration preserving v0.1.27 registry data and Agent installations.
 - Realigned light-theme inputs, hover feedback, sidebar borders, and conversation-tab dividers with the restored cool-gray page background.
 - Unified control, card, overlay, and content radii around a restrained shared scale.
 - Replaced the full Room history side panel with an anchored dropdown that shows ten conversations per page while retaining rename and delete actions.

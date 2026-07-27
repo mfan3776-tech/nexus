@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -33,7 +32,8 @@ var ErrInputQueueCapacity = errors.New("input queue capacity exceeded")
 // ErrInputQueueIdempotencyConflict 表示同一客户端幂等键被用于不同的入队语义。
 var ErrInputQueueIdempotencyConflict = errors.New("input queue idempotency conflict")
 
-// InputQueueLocation 描述待发送队列的物理位置。
+// InputQueueLocation 描述待发送队列的物理文件与执行域分区。
+// Scope 是队列身份的一部分，即使不同 scope 暂时落在同一 JSONL 文件，也不得交叉回放。
 type InputQueueLocation struct {
 	Scope          protocol.InputQueueScope
 	WorkspacePath  string
@@ -117,7 +117,7 @@ func (s *InputQueueStore) inputQueueRowsLocked(location InputQueueLocation) ([]m
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.files.readJSONL(path)
+	rows, err := s.files.readJSONLAt(location.WorkspacePath, path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []map[string]any{}, nil
 	}
@@ -132,10 +132,7 @@ func (s *InputQueueStore) appendActionLocked(location InputQueueLocation, row ma
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return s.files.appendJSONL(path, row)
+	return s.files.appendJSONLAt(location.WorkspacePath, path, row)
 }
 
 func (s *InputQueueStore) pathForLocation(location InputQueueLocation) (string, error) {
@@ -334,7 +331,9 @@ func findAcceptedInputQueueEnqueue(
 			continue
 		}
 		item, ok := inputQueueItemFromAny(row["item"])
-		if !ok || strings.TrimSpace(item.ID) == "" {
+		if !ok ||
+			strings.TrimSpace(item.ID) == "" ||
+			!inputQueueItemMatchesLocationScope(location, item) {
 			continue
 		}
 		return normalizeInputQueueItem(location, item, normalizeInputQueueTimestamp(row["timestamp"])), true

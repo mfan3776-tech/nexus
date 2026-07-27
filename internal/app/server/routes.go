@@ -7,6 +7,7 @@ func (s *Server) mountRoutes() {
 	s.mountCoreRoutes()
 	s.mountProviderRoutes()
 	s.mountAdminRoutes()
+	s.mountProjectRoutes()
 	s.mountAgentRoutes()
 	s.mountRoomRoutes()
 	s.mountCapabilityRoutes()
@@ -14,6 +15,16 @@ func (s *Server) mountRoutes() {
 	s.mountGoalRoutes()
 	s.mountPlaceholderRoutes()
 	s.mountWebAppRoutes()
+}
+
+// mountProjectRoutes 挂载共享项目 ACL 控制面。
+func (s *Server) mountProjectRoutes() {
+	s.router.Get(s.prefixPath("/projects"), s.handlers.project.HandleListProjects)
+	s.router.Post(s.prefixPath("/projects"), s.handlers.project.HandleEnsureProject)
+	s.router.Put(
+		s.prefixPath("/projects/{project_id}/members/{owner_user_id}"),
+		s.handlers.project.HandleGrantProjectMember,
+	)
 }
 
 // mountAdminRoutes 挂载管理员运营接口。
@@ -75,6 +86,7 @@ func (s *Server) mountProviderRoutes() {
 func (s *Server) mountAgentRoutes() {
 	s.router.Get(s.prefixPath("/agents"), s.handlers.agent.HandleListAgents)
 	s.router.Post(s.prefixPath("/agents"), s.handlers.agent.HandleCreateAgent)
+	s.router.Get(s.prefixPath("/agents/profile-template"), s.handlers.agent.HandleGetAgentProfileTemplate)
 	s.router.Get(s.prefixPath("/agents/validate/name"), s.handlers.agent.HandleValidateAgentName)
 	s.router.Get(s.prefixPath("/agents/{agent_id}"), s.handlers.agent.HandleGetAgent)
 	s.router.Patch(s.prefixPath("/agents/{agent_id}"), s.handlers.agent.HandleUpdateAgent)

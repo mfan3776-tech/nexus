@@ -13,6 +13,7 @@ import (
 
 	"github.com/nexus-research-lab/nexus/internal/config"
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
+	"github.com/nexus-research-lab/nexus/internal/infra/confinedfs"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
@@ -75,10 +76,20 @@ func (b *promptBuilder) newBuildScope(agentValue *protocol.Agent) promptBuildSco
 	if workspacePath == "" {
 		workspacePath = ResolveWorkspacePath(b.config, agentValue.OwnerUserID, agentValue.AgentID)
 	}
+	skillNames := make([]string, 0, len(agentValue.Options.SkillIDs))
+	for _, reference := range agentValue.Options.SkillIDs {
+		name := strings.TrimSpace(reference)
+		if externalName, ok := protocol.ParseExternalSkillReference(name); ok {
+			name = externalName
+		}
+		if name != "" {
+			skillNames = append(skillNames, name)
+		}
+	}
 	return promptBuildScope{
 		isMainAgent:   isMainAgentPrompt(agentValue, b.config.DefaultAgentID),
 		workspacePath: workspacePath,
-		skillNames:    append([]string(nil), agentValue.Options.SkillIDs...),
+		skillNames:    skillNames,
 	}
 }
 
@@ -150,8 +161,12 @@ func hasSelectedSkill(scope promptBuildScope, skillName string) bool {
 	if strings.TrimSpace(scope.workspacePath) == "" {
 		return false
 	}
-	skillPath := filepath.Join(scope.workspacePath, ".agents", "skills", skillName, "SKILL.md")
-	_, err := os.Stat(skillPath)
+	root, err := confinedfs.Open(scope.workspacePath)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	_, err = root.Stat(filepath.ToSlash(filepath.Join(".agents", "skills", skillName, "SKILL.md")))
 	return err == nil
 }
 
@@ -262,8 +277,15 @@ func loadWorkspacePromptSections(scope promptBuildScope) ([]string, error) {
 }
 
 func readOptionalWorkspacePromptFile(workspacePath string, fileName string) (string, error) {
-	targetPath := filepath.Join(strings.TrimSpace(workspacePath), fileName)
-	content, err := os.ReadFile(targetPath)
+	root, err := confinedfs.Open(strings.TrimSpace(workspacePath))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer root.Close()
+	content, err := root.ReadFile(filepath.ToSlash(fileName))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil

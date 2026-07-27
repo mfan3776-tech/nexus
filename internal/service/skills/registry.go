@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/nexus-research-lab/nexus/internal/infra/authctx"
+	workspacesvc "github.com/nexus-research-lab/nexus/internal/service/workspace"
 	"github.com/nexus-research-lab/nexus/internal/storage/jsoncodec"
 	skillstore "github.com/nexus-research-lab/nexus/internal/storage/skills"
 )
 
 func (s *Service) loadExternalRecords(ctx context.Context) (map[string]catalogRecord, error) {
-	if err := s.ensureLegacyRegistryMigrated(ctx); err != nil {
+	if err := workspacesvc.EnsureUserSkillLibrary(s.config, authctx.OwnerUserID(ctx)); err != nil {
 		return nil, err
 	}
 	root := s.registryRoot(ctx)
@@ -36,7 +37,13 @@ func (s *Service) loadExternalRecordsFromDB(ctx context.Context, root string) (m
 	}
 	result := map[string]catalogRecord{}
 	for _, record := range records {
+		if validateSkillName(record.SkillName) != nil {
+			continue
+		}
 		item := s.buildExternalRecordFromEntity(root, record)
+		if catalogHasSkillName(result, item.Detail.Name) {
+			continue
+		}
 		result[item.Detail.Name] = item
 	}
 	return result, nil
@@ -44,10 +51,10 @@ func (s *Service) loadExternalRecordsFromDB(ctx context.Context, root string) (m
 
 func (s *Service) buildExternalRecordFromEntity(root string, record skillstore.ImportedSkillEntity) catalogRecord {
 	skillDir := filepath.Join(root, record.SkillName)
-	content, _, fallbackName, err := readSkillSource(skillDir)
+	contentBytes, err := readSkillRegistryFile(root, record.SkillName, "SKILL.md")
 	parsed := parseSkillFrontmatter("", record.SkillName)
 	if err == nil {
-		parsed = parseSkillFrontmatter(content, fallbackName)
+		parsed = parseSkillFrontmatter(string(contentBytes), record.SkillName)
 	}
 	tags := jsoncodec.ParseStringSlice(record.TagsJSON)
 	if tags == nil {
@@ -192,7 +199,7 @@ func (s *Service) importedSkillSourceID(manifest externalManifest) string {
 }
 
 func hashSkillContent(skillDir string) string {
-	payload, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	payload, err := readSkillDirectoryFile(skillDir, "SKILL.md")
 	if err != nil {
 		return ""
 	}
@@ -206,20 +213,25 @@ func buildSkillSourceID(kind string, sourceURL string) string {
 }
 
 func (s *Service) loadExternalRecordsFromRoot(root string) (map[string]catalogRecord, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, err
-	}
 	result := map[string]catalogRecord{}
-	entries, err := os.ReadDir(root)
+	confinedRoot, relativeRoot, entries, err := readSkillRegistryDirectories(root)
 	if err != nil {
 		return nil, err
 	}
+	defer confinedRoot.Close()
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		skillDirRelative := filepath.ToSlash(filepath.Join(relativeRoot, entry.Name()))
+		info, statErr := confinedRoot.Lstat(skillDirRelative)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			continue
 		}
 		skillDir := filepath.Join(root, entry.Name())
-		payload, readErr := os.ReadFile(filepath.Join(skillDir, ".nexus-skill.json"))
+		manifestPath := filepath.ToSlash(filepath.Join(skillDirRelative, ".nexus-skill.json"))
+		manifestInfo, statErr := confinedRoot.Lstat(manifestPath)
+		if statErr != nil || manifestInfo.Mode()&os.ModeSymlink != 0 || !manifestInfo.Mode().IsRegular() {
+			continue
+		}
+		payload, readErr := confinedRoot.ReadFile(manifestPath)
 		if readErr != nil {
 			continue
 		}
@@ -227,14 +239,31 @@ func (s *Service) loadExternalRecordsFromRoot(root string) (map[string]catalogRe
 		if json.Unmarshal(payload, &manifest) != nil {
 			continue
 		}
-		content, _, skillName, sourceErr := readSkillSource(skillDir)
+		if !strings.EqualFold(strings.TrimSpace(manifest.SourceType), sourceTypeExternal) {
+			continue
+		}
+		skillPath := filepath.ToSlash(filepath.Join(skillDirRelative, "SKILL.md"))
+		skillInfo, statErr := confinedRoot.Lstat(skillPath)
+		if statErr != nil || skillInfo.Mode()&os.ModeSymlink != 0 || !skillInfo.Mode().IsRegular() {
+			continue
+		}
+		contentBytes, sourceErr := confinedRoot.ReadFile(skillPath)
 		if sourceErr != nil {
 			continue
 		}
+		content := string(contentBytes)
+		skillName := entry.Name()
 		parsed := parseSkillFrontmatter(content, skillName)
+		canonicalName := firstNonEmpty(manifest.Name, parsed.Name)
+		if validateSkillName(canonicalName) != nil {
+			continue
+		}
+		if catalogHasSkillName(result, canonicalName) {
+			continue
+		}
 		detail := Detail{
 			Info: Info{
-				Name:         firstNonEmpty(manifest.Name, parsed.Name),
+				Name:         canonicalName,
 				Title:        firstNonEmpty(manifest.Title, parsed.Title, skillName),
 				Description:  firstNonEmpty(manifest.Description, parsed.Description),
 				Scope:        defaultSkillScope(firstNonEmpty(manifest.Scope, parsed.Scope)),
@@ -256,44 +285,10 @@ func (s *Service) loadExternalRecordsFromRoot(root string) (map[string]catalogRe
 	return result, nil
 }
 
-func (s *Service) registryBaseRoot() string {
-	base := strings.TrimSpace(s.config.CacheFileDir)
-	if base == "" {
-		base = "cache"
-	}
-	return filepath.Join(base, "skills", "registry")
-}
-
 func (s *Service) registryRoot(ctx context.Context) string {
 	return s.registryRootForOwner(authctx.OwnerUserID(ctx))
 }
 
 func (s *Service) registryRootForOwner(ownerUserID string) string {
-	return filepath.Join(s.registryBaseRoot(), registryUsersDirName, safeRegistrySegment(ownerUserID))
-}
-
-func safeRegistrySegment(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return authctx.SystemUserID
-	}
-	var builder strings.Builder
-	for _, item := range trimmed {
-		switch {
-		case item >= 'a' && item <= 'z':
-			builder.WriteRune(item)
-		case item >= 'A' && item <= 'Z':
-			builder.WriteRune(item)
-		case item >= '0' && item <= '9':
-			builder.WriteRune(item)
-		case item == '-' || item == '_' || item == '.' || item == '@':
-			builder.WriteRune(item)
-		default:
-			builder.WriteRune('_')
-		}
-	}
-	if builder.Len() == 0 {
-		return authctx.SystemUserID
-	}
-	return builder.String()
+	return workspacesvc.UserSkillDiscoveryRoot(s.config, ownerUserID)
 }

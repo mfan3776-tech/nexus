@@ -7,7 +7,9 @@
 
 import { Fragment, memo, useCallback, useMemo } from "react";
 
+import { CONVERSATION_ASSISTANT_CONTENT_WIDTH_CLASS_NAME } from "@/features/conversation/shared/conversation-panel-styles";
 import { MessageItem } from "@/features/conversation/shared/message/item/message-item";
+import { cn } from "@/shared/ui/class-name";
 import type { Message } from "@/types/conversation/message/entity";
 import type { RoomPendingAgentSlotState } from "@/types/agent/agent-conversation";
 import type {
@@ -31,7 +33,7 @@ interface GroupRoundCardGroupProps {
   onOpenAgentContact?: (agentId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
   onPermissionResponse: (payload: PermissionDecisionPayload) => boolean;
-  onStopMessage: (msgId: string) => void;
+  onStopAgentRound: (agentRoundId: string) => void;
   pendingPermissions: PendingPermission[];
   pendingSlots: RoomPendingAgentSlotState[];
   roundId: string;
@@ -45,7 +47,7 @@ function GroupRoundCardGroupInner({
   onOpenAgentContact,
   onOpenWorkspaceFile,
   onPermissionResponse,
-  onStopMessage,
+  onStopAgentRound,
   pendingPermissions,
   pendingSlots,
   roundId,
@@ -105,7 +107,7 @@ function GroupRoundCardGroupInner({
           entry.agent_id,
           entry.agent_round_id,
         );
-        const stopMessageId = entry.stopMessageId;
+        const stopAgentRoundId = entry.stopAgentRoundId;
         return (
           <Fragment key={entry.entry_id}>
             {entry.guidedUserMessages.map((item) => (
@@ -131,9 +133,14 @@ function GroupRoundCardGroupInner({
                 roundId={roundId}
               />
             ) : (
-              <div className="border-b border-(--divider-subtle-color)">
-                <div className="w-full px-2 sm:px-3">
-                  <div className="mx-auto w-full max-w-[980px]">
+              <>
+                <div className="nexus-chat-message-section w-full px-2 sm:px-3">
+                  <div
+                    className={cn(
+                      "w-full",
+                      CONVERSATION_ASSISTANT_CONTENT_WIDTH_CLASS_NAME,
+                    )}
+                  >
                     <GroupAgentStatusCard
                       agentAvatar={entry.agentAvatar}
                       agentId={entry.agent_id}
@@ -143,9 +150,9 @@ function GroupRoundCardGroupInner({
                       onClickThread={toggleEntryThread}
                       onOpenAgentContact={onOpenAgentContact}
                       onPermissionResponse={onPermissionResponse}
-                      onStopMessage={
-                        stopMessageId
-                          ? () => onStopMessage(stopMessageId)
+                      onStopAgentRound={
+                        stopAgentRoundId
+                          ? () => onStopAgentRound(stopAgentRoundId)
                           : undefined
                       }
                       pendingPermissions={entry.pendingPermissions}
@@ -155,7 +162,8 @@ function GroupRoundCardGroupInner({
                     />
                   </div>
                 </div>
-              </div>
+                <hr aria-hidden="true" className="conversation-round-divider" />
+              </>
             )}
           </Fragment>
         );

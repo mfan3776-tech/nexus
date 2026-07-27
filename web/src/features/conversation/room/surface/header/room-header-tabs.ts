@@ -11,7 +11,7 @@ export type RoomSurfaceTabKey =
   | "about"
   | "subagents";
 
-interface RoomHeaderTab {
+export interface RoomHeaderTab {
   anchor?: string;
   icon: LucideIcon;
   key: RoomSurfaceTabKey;
