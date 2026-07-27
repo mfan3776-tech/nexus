@@ -289,6 +289,8 @@ func (h *Handlers) writeWorkflowError(writer http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workflowsvc.ErrDefinitionNotFound), errors.Is(err, workflowsvc.ErrRunNotFound):
 		h.api.WriteFailure(writer, http.StatusNotFound, "资源不存在")
+	case errors.Is(err, workflowsvc.ErrRunConflict):
+		h.api.WriteFailure(writer, http.StatusConflict, "Workflow run 已发生变化，请重试")
 	case errors.Is(err, workflowsvc.ErrInvalidInput), handlershared.IsClientMessageError(err):
 		h.api.WriteFailure(writer, http.StatusBadRequest, err.Error())
 	default:

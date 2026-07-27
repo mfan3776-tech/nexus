@@ -30,6 +30,7 @@ type workflowScriptResult struct {
 	Value         any                          `json:"value,omitempty"`
 	Pending       bool                         `json:"pending,omitempty"`
 	State         map[string]any               `json:"state,omitempty"`
+	StateCaptured bool                         `json:"state_captured,omitempty"`
 	AgentCalls    []workflowScriptAgentCall    `json:"agent_calls,omitempty"`
 	WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls,omitempty"`
 	RoomCalls     []workflowScriptRoomCall     `json:"room_calls,omitempty"`
@@ -168,6 +169,7 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 		Value         any                          `json:"value"`
 		Pending       bool                         `json:"pending"`
 		State         map[string]any               `json:"state"`
+		StateCaptured bool                         `json:"state_captured"`
 		AgentCalls    []workflowScriptAgentCall    `json:"agent_calls"`
 		WorkflowCalls []workflowScriptWorkflowCall `json:"workflow_calls"`
 		RoomCalls     []workflowScriptRoomCall     `json:"room_calls"`
@@ -182,10 +184,16 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 			return workflowScriptResult{}, fmt.Errorf("workflow JS runtime returned invalid JSON: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
 		}
 	}
+	stateCaptured := response.StateCaptured || response.State != nil
+	state := normalizeWorkflowScriptState(response.State)
+	if stateCaptured && state == nil {
+		state = map[string]any{}
+	}
 	result := workflowScriptResult{
 		Value:         response.Value,
 		Pending:       response.Pending,
-		State:         normalizeWorkflowScriptState(response.State),
+		State:         state,
+		StateCaptured: stateCaptured,
 		AgentCalls:    normalizeWorkflowScriptAgentCalls(response.AgentCalls),
 		WorkflowCalls: normalizeWorkflowScriptWorkflowCalls(response.WorkflowCalls),
 		RoomCalls:     normalizeWorkflowScriptRoomCalls(response.RoomCalls),
@@ -211,18 +219,9 @@ func executeWorkflowScriptWithNode(ctx context.Context, definition protocol.Work
 }
 
 func workflowScriptState(run protocol.WorkflowRun) map[string]any {
-	var state map[string]any
-	for _, event := range run.Events {
-		switch event.EventType {
-		case "script_yielded", "script_completed", "script_waiting_for_human", "run_resumed":
-		default:
-			continue
-		}
-		next, ok := workflowMap(event.Payload["state"])
-		if !ok || len(next) == 0 {
-			continue
-		}
-		state = workflowScriptStateWithResumeOverrides(state, normalizeWorkflowScriptState(next))
+	state, captured := workflowRunCommittedState(run)
+	if !captured {
+		return nil
 	}
 	return state
 }
@@ -480,7 +479,7 @@ func normalizeWorkflowScriptStructuredMetadata(input map[string]any) map[string]
 }
 
 func normalizeWorkflowScriptState(input map[string]any) map[string]any {
-	if len(input) == 0 {
+	if input == nil {
 		return nil
 	}
 	state := make(map[string]any, len(input))
@@ -493,9 +492,6 @@ func normalizeWorkflowScriptState(input map[string]any) map[string]any {
 		if ok {
 			state[key] = normalized
 		}
-	}
-	if len(state) == 0 {
-		return nil
 	}
 	return state
 }

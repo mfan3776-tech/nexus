@@ -55,7 +55,7 @@ func (r *Repository) ApplyNodeRunTaskUpdate(ctx context.Context, update NodeRunT
     finished_at = COALESCE(` + r.bind(9) + `, finished_at),
     updated_at = ` + r.bind(10) + `
 WHERE node_run_id = ` + r.bind(11)
-	if _, err := tx.ExecContext(
+	result, err := tx.ExecContext(
 		ctx,
 		query,
 		update.TaskID,
@@ -69,7 +69,11 @@ WHERE node_run_id = ` + r.bind(11)
 		nullableTime(update.FinishedAt),
 		updatedAt,
 		nodeRunID,
-	); err != nil {
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowRowsAffected(result); err != nil {
 		return nil, err
 	}
 
@@ -88,9 +92,11 @@ WHERE node_run_id = ` + r.bind(11)
 		if event.CreatedAt.IsZero() {
 			event.CreatedAt = updatedAt
 		}
-		if err := r.insertEvent(ctx, tx, event); err != nil {
+		if _, err := r.insertEvent(ctx, tx, update.RunID, event); err != nil {
 			return nil, err
 		}
+	} else if err = r.incrementRunRevision(ctx, tx, update.RunID); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -106,6 +112,27 @@ func (r *Repository) CreateDynamicNodeRun(
 	nodeRun protocol.WorkflowNodeRun,
 	event protocol.WorkflowEvent,
 ) (*protocol.WorkflowRun, error) {
+	return r.createDynamicNodeRun(ctx, ownerUserID, nodeRun, event, nil)
+}
+
+// CreateDynamicNodeRunGuarded 只在 run revision 和前态仍匹配时创建动态节点。
+func (r *Repository) CreateDynamicNodeRunGuarded(
+	ctx context.Context,
+	ownerUserID string,
+	nodeRun protocol.WorkflowNodeRun,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	return r.createDynamicNodeRun(ctx, ownerUserID, nodeRun, event, &guard)
+}
+
+func (r *Repository) createDynamicNodeRun(
+	ctx context.Context,
+	ownerUserID string,
+	nodeRun protocol.WorkflowNodeRun,
+	event protocol.WorkflowEvent,
+	guard *RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -116,7 +143,7 @@ func (r *Repository) CreateDynamicNodeRun(
 			_ = tx.Rollback()
 		}
 	}()
-	if err := r.insertNodeRun(ctx, tx, nodeRun); err != nil {
+	if err := r.insertNodeRun(ctx, tx, nodeRun.RunID, nodeRun); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -127,15 +154,21 @@ func (r *Repository) CreateDynamicNodeRun(
     finished_at = NULL,
     updated_at = ` + r.bind(3) + `
 WHERE owner_user_id = ` + r.bind(4) + ` AND run_id = ` + r.bind(5)
-	if _, err := tx.ExecContext(
-		ctx,
-		runQuery,
+	guardClause, guardArgs := r.runTransitionGuardClause(6, guard)
+	runQuery += guardClause
+	args := []any{
 		protocol.WorkflowRunStatusRunning,
 		nodeRun.CreatedAt.UTC(),
 		now,
 		strings.TrimSpace(ownerUserID),
 		strings.TrimSpace(nodeRun.RunID),
-	); err != nil {
+	}
+	args = append(args, guardArgs...)
+	result, err := tx.ExecContext(ctx, runQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowTransitionRowsAffected(result, guard != nil); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(event.EventID) != "" {
@@ -148,9 +181,11 @@ WHERE owner_user_id = ` + r.bind(4) + ` AND run_id = ` + r.bind(5)
 		if event.CreatedAt.IsZero() {
 			event.CreatedAt = nodeRun.CreatedAt
 		}
-		if err := r.insertEvent(ctx, tx, event); err != nil {
+		if _, err := r.insertEvent(ctx, tx, nodeRun.RunID, event); err != nil {
 			return nil, err
 		}
+	} else if err = r.incrementRunRevision(ctx, tx, nodeRun.RunID); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -166,6 +201,40 @@ func (r *Repository) CreateNodeRunRetry(
 	nodeRun protocol.WorkflowNodeRun,
 	event protocol.WorkflowEvent,
 ) (*protocol.WorkflowRun, error) {
+	return r.createNodeRunRetry(ctx, ownerUserID, nodeRun, nil, event, nil)
+}
+
+// CreateNodeRunRetryWithExecution 原子创建节点重试、更新 run execution snapshot 并追加事件。
+func (r *Repository) CreateNodeRunRetryWithExecution(
+	ctx context.Context,
+	ownerUserID string,
+	nodeRun protocol.WorkflowNodeRun,
+	execution *protocol.WorkflowRunExecutionSnapshot,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
+	return r.createNodeRunRetry(ctx, ownerUserID, nodeRun, execution, event, nil)
+}
+
+// CreateNodeRunRetryWithExecutionGuarded 只在 run revision 和前态仍匹配时创建节点重试。
+func (r *Repository) CreateNodeRunRetryWithExecutionGuarded(
+	ctx context.Context,
+	ownerUserID string,
+	nodeRun protocol.WorkflowNodeRun,
+	execution *protocol.WorkflowRunExecutionSnapshot,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	return r.createNodeRunRetry(ctx, ownerUserID, nodeRun, execution, event, &guard)
+}
+
+func (r *Repository) createNodeRunRetry(
+	ctx context.Context,
+	ownerUserID string,
+	nodeRun protocol.WorkflowNodeRun,
+	execution *protocol.WorkflowRunExecutionSnapshot,
+	event protocol.WorkflowEvent,
+	guard *RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -176,7 +245,7 @@ func (r *Repository) CreateNodeRunRetry(
 			_ = tx.Rollback()
 		}
 	}()
-	if err := r.insertNodeRun(ctx, tx, nodeRun); err != nil {
+	if err := r.insertNodeRun(ctx, tx, nodeRun.RunID, nodeRun); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -187,15 +256,21 @@ func (r *Repository) CreateNodeRunRetry(
     finished_at = NULL,
     updated_at = ` + r.bind(3) + `
 WHERE owner_user_id = ` + r.bind(4) + ` AND run_id = ` + r.bind(5)
-	if _, err := tx.ExecContext(
-		ctx,
-		runQuery,
+	guardClause, guardArgs := r.runTransitionGuardClause(6, guard)
+	runQuery += guardClause
+	args := []any{
 		protocol.WorkflowRunStatusRunning,
 		nodeRun.CreatedAt.UTC(),
 		now,
 		strings.TrimSpace(ownerUserID),
 		strings.TrimSpace(nodeRun.RunID),
-	); err != nil {
+	}
+	args = append(args, guardArgs...)
+	result, err := tx.ExecContext(ctx, runQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowTransitionRowsAffected(result, guard != nil); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(event.EventID) != "" {
@@ -208,7 +283,19 @@ WHERE owner_user_id = ` + r.bind(4) + ` AND run_id = ` + r.bind(5)
 		if event.CreatedAt.IsZero() {
 			event.CreatedAt = nodeRun.CreatedAt
 		}
-		if err := r.insertEvent(ctx, tx, event); err != nil {
+		event, err = r.insertEvent(ctx, tx, nodeRun.RunID, event)
+		if err != nil {
+			return nil, err
+		}
+	} else if err = r.incrementRunRevision(ctx, tx, nodeRun.RunID); err != nil {
+		return nil, err
+	}
+	if execution != nil {
+		if event.EventSequence > 0 {
+			execution.LastEventID = event.EventID
+			execution.LastEventSequence = event.EventSequence
+		}
+		if err = r.updateExecutionSnapshot(ctx, tx, nodeRun.RunID, execution); err != nil {
 			return nil, err
 		}
 	}
@@ -227,16 +314,26 @@ func (r *Repository) UpdateNodeRunInput(
 	nodeRunID string,
 	input map[string]any,
 ) (*protocol.WorkflowRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	updatedAt := time.Now().UTC()
 	query := `UPDATE workflow_node_runs SET
     input_json = ` + r.bind(1) + `,
     updated_at = ` + r.bind(2) + `
 WHERE run_id = ` + r.bind(3) + ` AND node_run_id = ` + r.bind(4) + ` AND EXISTS (
     SELECT 1 FROM workflow_runs
-    WHERE workflow_runs.run_id = workflow_node_runs.run_id
-      AND workflow_runs.owner_user_id = ` + r.bind(5) + `
+	    WHERE workflow_runs.run_id = workflow_node_runs.run_id
+	      AND workflow_runs.owner_user_id = ` + r.bind(5) + `
 )`
-	if _, err := r.db.ExecContext(
+	result, err := tx.ExecContext(
 		ctx,
 		query,
 		marshalMap(input),
@@ -244,9 +341,20 @@ WHERE run_id = ` + r.bind(3) + ` AND node_run_id = ` + r.bind(4) + ` AND EXISTS 
 		strings.TrimSpace(runID),
 		strings.TrimSpace(nodeRunID),
 		strings.TrimSpace(ownerUserID),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, err
 	}
+	if err = requireWorkflowRowsAffected(result); err != nil {
+		return nil, err
+	}
+	if err = r.incrementRunRevision(ctx, tx, runID); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	committed = true
 	return r.GetRun(ctx, ownerUserID, runID)
 }
 
@@ -264,7 +372,62 @@ func (r *Repository) UpdateNodeRunStatus(
 	runFinishedAt *time.Time,
 	event protocol.WorkflowEvent,
 ) (*protocol.WorkflowRun, error) {
-	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, event)
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, nil, event, nil)
+}
+
+// UpdateNodeRunStatusGuarded 只在 run revision 和前态仍匹配时更新节点状态。
+func (r *Repository) UpdateNodeRunStatusGuarded(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, nil, event, &guard)
+}
+
+// UpdateNodeRunStatusWithExecution 原子更新节点、run lifecycle、execution snapshot 和事件。
+func (r *Repository) UpdateNodeRunStatusWithExecution(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	execution *protocol.WorkflowRunExecutionSnapshot,
+	event protocol.WorkflowEvent,
+) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, execution, event, nil)
+}
+
+// UpdateNodeRunStatusWithExecutionGuarded 以 CAS 原子更新 node、run、snapshot 和事件。
+func (r *Repository) UpdateNodeRunStatusWithExecutionGuarded(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	execution *protocol.WorkflowRunExecutionSnapshot,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, nil, false, startedAt, finishedAt, runStatus, runFinishedAt, execution, event, &guard)
 }
 
 // UpdateNodeRunResult 更新节点尝试状态和结构化输出，并同步 workflow run 状态。
@@ -282,7 +445,26 @@ func (r *Repository) UpdateNodeRunResult(
 	runFinishedAt *time.Time,
 	event protocol.WorkflowEvent,
 ) (*protocol.WorkflowRun, error) {
-	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, output, true, startedAt, finishedAt, runStatus, runFinishedAt, event)
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, output, true, startedAt, finishedAt, runStatus, runFinishedAt, nil, event, nil)
+}
+
+// UpdateNodeRunResultGuarded 只在 run revision 和前态仍匹配时提交节点结果。
+func (r *Repository) UpdateNodeRunResultGuarded(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	nodeRunID string,
+	status protocol.WorkflowNodeRunStatus,
+	errorMessage string,
+	output map[string]any,
+	startedAt *time.Time,
+	finishedAt *time.Time,
+	runStatus protocol.WorkflowRunStatus,
+	runFinishedAt *time.Time,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	return r.updateNodeRunStatus(ctx, ownerUserID, runID, nodeRunID, status, errorMessage, output, true, startedAt, finishedAt, runStatus, runFinishedAt, nil, event, &guard)
 }
 
 func (r *Repository) updateNodeRunStatus(
@@ -298,7 +480,9 @@ func (r *Repository) updateNodeRunStatus(
 	finishedAt *time.Time,
 	runStatus protocol.WorkflowRunStatus,
 	runFinishedAt *time.Time,
+	execution *protocol.WorkflowRunExecutionSnapshot,
 	event protocol.WorkflowEvent,
+	guard *RunTransitionGuard,
 ) (*protocol.WorkflowRun, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -319,7 +503,7 @@ func (r *Repository) updateNodeRunStatus(
     finished_at = COALESCE(` + r.bind(6) + `, finished_at),
     updated_at = ` + r.bind(7) + `
 WHERE run_id = ` + r.bind(8) + ` AND node_run_id = ` + r.bind(9)
-	if _, err := tx.ExecContext(
+	nodeResult, err := tx.ExecContext(
 		ctx,
 		nodeQuery,
 		status,
@@ -331,7 +515,11 @@ WHERE run_id = ` + r.bind(8) + ` AND node_run_id = ` + r.bind(9)
 		updatedAt,
 		strings.TrimSpace(runID),
 		strings.TrimSpace(nodeRunID),
-	); err != nil {
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowRowsAffected(nodeResult); err != nil {
 		return nil, err
 	}
 	runQuery := `UPDATE workflow_runs SET
@@ -340,16 +528,22 @@ WHERE run_id = ` + r.bind(8) + ` AND node_run_id = ` + r.bind(9)
     finished_at = ` + r.bind(3) + `,
     updated_at = ` + r.bind(4) + `
 WHERE owner_user_id = ` + r.bind(5) + ` AND run_id = ` + r.bind(6)
-	if _, err := tx.ExecContext(
-		ctx,
-		runQuery,
+	guardClause, guardArgs := r.runTransitionGuardClause(7, guard)
+	runQuery += guardClause
+	args := []any{
 		runStatus,
 		strings.TrimSpace(errorMessage),
 		nullableTime(runFinishedAt),
 		updatedAt,
 		strings.TrimSpace(ownerUserID),
 		strings.TrimSpace(runID),
-	); err != nil {
+	}
+	args = append(args, guardArgs...)
+	runResult, err := tx.ExecContext(ctx, runQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowTransitionRowsAffected(runResult, guard != nil); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(event.EventID) != "" {
@@ -359,7 +553,19 @@ WHERE owner_user_id = ` + r.bind(5) + ` AND run_id = ` + r.bind(6)
 		if event.CreatedAt.IsZero() {
 			event.CreatedAt = updatedAt
 		}
-		if err := r.insertEvent(ctx, tx, event); err != nil {
+		event, err = r.insertEvent(ctx, tx, runID, event)
+		if err != nil {
+			return nil, err
+		}
+	} else if err = r.incrementRunRevision(ctx, tx, runID); err != nil {
+		return nil, err
+	}
+	if execution != nil {
+		if event.EventSequence > 0 {
+			execution.LastEventID = event.EventID
+			execution.LastEventSequence = event.EventSequence
+		}
+		if err = r.updateExecutionSnapshot(ctx, tx, runID, execution); err != nil {
 			return nil, err
 		}
 	}

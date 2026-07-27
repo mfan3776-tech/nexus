@@ -65,9 +65,19 @@ func (s *Service) RetryNodeRun(ctx context.Context, runID string, nodeRunID stri
 		},
 		CreatedAt: now,
 	}
-	createdRun, err := s.repo.CreateNodeRunRetry(ctx, ownerUserID, retry, queuedEvent)
+	execution := workflowRunExecutionSnapshot(*run)
+	workflowExecutionClearTerminal(execution)
+	execution.UpdatedAt = now
+	createdRun, err := s.repo.CreateNodeRunRetryWithExecutionGuarded(
+		ctx,
+		ownerUserID,
+		retry,
+		execution,
+		queuedEvent,
+		workflowRunTransitionGuard(*run),
+	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, *run, err)
 	}
 	updatedRun, err := s.dispatchRetriedNodeRun(ctx, *definition, *createdRun, latest, retry)
 	if updatedRun != nil {
@@ -237,7 +247,7 @@ func (s *Service) dispatchRetriedNodeRun(
 		},
 		CreatedAt: now,
 	}
-	return s.repo.UpdateNodeRunStatus(
+	updatedRun, err := s.repo.UpdateNodeRunStatusGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -249,7 +259,12 @@ func (s *Service) dispatchRetriedNodeRun(
 		protocol.WorkflowRunStatusRunning,
 		nil,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
+	return updatedRun, nil
 }
 
 func (s *Service) dispatchRetriedWorkflowNodeRun(
@@ -326,7 +341,10 @@ func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protoc
 		},
 		CreatedAt: now,
 	}
-	failedRun, err := s.repo.UpdateNodeRunStatus(
+	execution := workflowRunExecutionSnapshot(run)
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusFailed, protocol.WorkflowRunTerminalKindNode, event, message)
+	execution.UpdatedAt = now
+	failedRun, err := s.repo.UpdateNodeRunStatusWithExecutionGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -337,10 +355,12 @@ func (s *Service) recordNodeRetryDispatchFailure(ctx context.Context, run protoc
 		&now,
 		protocol.WorkflowRunStatusFailed,
 		&now,
+		execution,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
 	}
 	if failedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "node_retry_dispatch_failed", *failedRun, retry)

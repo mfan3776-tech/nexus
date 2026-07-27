@@ -1,7 +1,7 @@
 /**
- * INPUT: Workflow run events with persisted script state payloads.
+ * INPUT: Canonical Workflow run state plus legacy persisted script-state events.
  * OUTPUT: Latest Room Workflow state snapshot rows for run detail rendering.
- * POS: Pure UI model for durable Workflow script state visibility.
+ * POS: Pure UI model that prefers durable state and keeps event-fold compatibility.
  */
 
 import type { WorkflowRun } from "@/types/conversation/workflow";
@@ -16,15 +16,70 @@ export interface WorkflowRunStateRow {
 }
 
 export function workflowRunStateSnapshot(run: WorkflowRun): Record<string, unknown> | null {
+  if (run.execution?.script.state_captured) {
+    return cloneWorkflowRecord(workflowRecord(run.execution.script.state) ?? {});
+  }
+  if (Object.prototype.hasOwnProperty.call(run, "state")) {
+    const canonical = workflowRecord(run.state);
+    if (canonical) {
+      return cloneWorkflowRecord(canonical);
+    }
+    if (run.state === null) {
+      return null;
+    }
+  }
   let current: Record<string, unknown> | null = null;
-  for (const event of run.events ?? []) {
+  for (const event of workflowEventsInExecutionOrder(run.events ?? [])) {
     const next = workflowRecord(event.payload?.state);
-    if (!next || Object.keys(next).length === 0) {
+    if (!next) {
       continue;
     }
     current = workflowStateWithResumeOverrides(current, cloneWorkflowRecord(next));
   }
   return current;
+}
+
+function workflowEventsInExecutionOrder(
+  events: NonNullable<WorkflowRun["events"]>,
+): NonNullable<WorkflowRun["events"]> {
+  return [...events].sort((left, right) => {
+    const leftSequence = workflowPositiveNumber(left.event_sequence);
+    const rightSequence = workflowPositiveNumber(right.event_sequence);
+    if (leftSequence !== rightSequence) {
+      if (leftSequence === null) {
+        return -1;
+      }
+      if (rightSequence === null) {
+        return 1;
+      }
+      return leftSequence - rightSequence;
+    }
+    const leftRevision = workflowPositiveNumber(left.run_revision);
+    const rightRevision = workflowPositiveNumber(right.run_revision);
+    if (leftRevision !== rightRevision) {
+      if (leftRevision === null) {
+        return -1;
+      }
+      if (rightRevision === null) {
+        return 1;
+      }
+      return leftRevision - rightRevision;
+    }
+    const createdAtOrder = workflowTimestamp(left.created_at) - workflowTimestamp(right.created_at);
+    if (createdAtOrder !== 0) {
+      return createdAtOrder;
+    }
+    return left.event_id.localeCompare(right.event_id);
+  });
+}
+
+function workflowPositiveNumber(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function workflowTimestamp(value: string): number {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
 export function workflowRunStateRows(run: WorkflowRun, limit = 8): WorkflowRunStateRow[] {

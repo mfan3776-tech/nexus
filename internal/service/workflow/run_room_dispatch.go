@@ -149,7 +149,7 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunStatus(
+	updatedRun, err := s.repo.UpdateNodeRunStatusGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -161,7 +161,11 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 		protocol.WorkflowRunStatusRunning,
 		nil,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "node_room_dispatch_started", *updatedRun, nodeRun)
 	}
@@ -273,9 +277,16 @@ func (s *Service) createDynamicNodeRunForRoomCall(
 		},
 		CreatedAt: now,
 	}
-	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	createdRun, err := s.repo.CreateDynamicNodeRunGuarded(
+		ctx,
+		run.OwnerUserID,
+		nodeRun,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
 	if err != nil {
-		return protocol.WorkflowNodeRun{}, run, err
+		current, transitionErr := s.resolveWorkflowRunValueTransitionConflict(ctx, run, err)
+		return protocol.WorkflowNodeRun{}, current, transitionErr
 	}
 	if createdRun == nil {
 		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound

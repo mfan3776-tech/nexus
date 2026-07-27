@@ -13,6 +13,12 @@ func (s *Service) recordRunScriptWaitingForHuman(ctx context.Context, definition
 	if err != nil {
 		return nil, err
 	}
+	if len(artifacts) > 0 {
+		run, err = s.reloadWorkflowRun(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+	}
 	phases := workflowScriptPhaseNames(result.Checkpoints)
 	payload := map[string]any{
 		"workflow_id":      definition.WorkflowID,
@@ -31,7 +37,7 @@ func (s *Service) recordRunScriptWaitingForHuman(ctx context.Context, definition
 		"log_count":        len(result.Logs),
 		"logs":             result.Logs,
 	}
-	if len(result.State) > 0 {
+	if workflowScriptResultStateCaptured(result) {
 		payload["state"] = cloneMap(result.State)
 	}
 	event := protocol.WorkflowEvent{
@@ -42,7 +48,31 @@ func (s *Service) recordRunScriptWaitingForHuman(ctx context.Context, definition
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusPaused, run.Summary, "", &now, nil, event)
+	execution := workflowRunExecutionSnapshot(run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusWaitingForHuman
+	workflowExecutionClearTerminal(execution)
+	workflowExecutionCaptureCommittedState(execution, result)
+	execution.Script.Failure = nil
+	execution.WaitingHumanCheckpoints = workflowExecutionWaitingHumanSnapshots(result)
+	execution.FinalResult = nil
+	workflowExecutionUpdatePhase(execution, result.Checkpoints)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusPaused,
+		run.Summary,
+		"",
+		&now,
+		nil,
+		execution,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_waiting_for_human", *updatedRun)
 	}
@@ -92,6 +122,18 @@ func workflowHumanResumeResponse(resume *workflowResumeEvent) any {
 
 func workflowLatestWaitingHumanCheckpointKey(run protocol.WorkflowRun, requestedKey string) string {
 	requestedKey = strings.TrimSpace(requestedKey)
+	if run.Execution != nil && run.Execution.Version > 0 {
+		for _, checkpoint := range run.Execution.WaitingHumanCheckpoints {
+			key := strings.TrimSpace(checkpoint.Key)
+			if requestedKey != "" && key == requestedKey {
+				return key
+			}
+			if requestedKey == "" && key != "" {
+				return key
+			}
+		}
+		return ""
+	}
 	state := workflowScriptState(run)
 	checkpoints, _ := workflowMap(state["__human_checkpoints"])
 	if requestedKey != "" {
@@ -100,8 +142,9 @@ func workflowLatestWaitingHumanCheckpointKey(run protocol.WorkflowRun, requested
 		}
 		return ""
 	}
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		event := run.Events[index]
+	events := workflowExecutionEvents(run)
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
 		if event.EventType != "script_waiting_for_human" {
 			continue
 		}

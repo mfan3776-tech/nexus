@@ -214,7 +214,7 @@ func (s *Service) recordWorkflowToolCallStarted(
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunStatus(
+	updatedRun, err := s.repo.UpdateNodeRunStatusGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -226,7 +226,11 @@ func (s *Service) recordWorkflowToolCallStarted(
 		protocol.WorkflowRunStatusRunning,
 		nil,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "workflow_tool_call_started", *updatedRun, nodeRun)
 	}
@@ -283,7 +287,7 @@ func (s *Service) recordWorkflowToolCallResult(
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunResult(
+	updatedRun, err := s.repo.UpdateNodeRunResultGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -296,7 +300,16 @@ func (s *Service) recordWorkflowToolCallResult(
 		workflowRunStatusAfterToolNodeUpdate(run.Status),
 		nil,
 		event,
+		workflowRunTransitionGuard(
+			run,
+			protocol.WorkflowRunStatusQueued,
+			protocol.WorkflowRunStatusRunning,
+			protocol.WorkflowRunStatusPaused,
+		),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		updatedNodeRun := nodeRun
 		if candidate, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, nodeRun.NodeRunID); ok {
@@ -480,9 +493,16 @@ func (s *Service) createDynamicNodeRunForToolCall(
 		},
 		CreatedAt: now,
 	}
-	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	createdRun, err := s.repo.CreateDynamicNodeRunGuarded(
+		ctx,
+		run.OwnerUserID,
+		nodeRun,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
 	if err != nil {
-		return protocol.WorkflowNodeRun{}, run, err
+		current, transitionErr := s.resolveWorkflowRunValueTransitionConflict(ctx, run, err)
+		return protocol.WorkflowNodeRun{}, current, transitionErr
 	}
 	if createdRun == nil {
 		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound

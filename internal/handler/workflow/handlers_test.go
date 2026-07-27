@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,6 +17,20 @@ import (
 	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
+
+func TestWriteWorkflowErrorMapsConcurrentRunChangeToConflict(t *testing.T) {
+	handler := New(handlershared.NewAPI(nil), nil)
+	recorder := httptest.NewRecorder()
+
+	handler.writeWorkflowError(
+		recorder,
+		errors.Join(workflowsvc.ErrRunConflict, workflowstore.ErrRunTransitionConflict),
+	)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("workflow conflict HTTP status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
 
 func TestHandleRecommendWorkflowsScopesOwnerAndReturnsProjection(t *testing.T) {
 	cfg := handlertest.NewConfig(t)

@@ -85,6 +85,8 @@ func (h *Handler) BroadcastWorkflowChanged(ctx context.Context, event protocol.W
 		"action":                         strings.TrimSpace(event.Action),
 		"workflow_id":                    strings.TrimSpace(event.WorkflowID),
 		"run_id":                         strings.TrimSpace(event.RunID),
+		"run_revision":                   event.RunRevision,
+		"last_event_sequence":            event.LastEventSequence,
 		"trigger":                        strings.TrimSpace(event.Trigger),
 		"command_name":                   strings.TrimSpace(event.CommandName),
 		"node_run_id":                    strings.TrimSpace(event.NodeRunID),

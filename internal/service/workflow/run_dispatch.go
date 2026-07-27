@@ -691,7 +691,22 @@ func (s *Service) recordRunDispatched(ctx context.Context, definition protocol.W
 		},
 		CreatedAt: now,
 	}
-	return s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", "", &now, nil, event)
+	updatedRun, err := s.repo.UpdateRunStatusGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusRunning,
+		"",
+		"",
+		&now,
+		nil,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
+	return updatedRun, nil
 }
 
 func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun, resume *workflowResumeEvent) (*protocol.WorkflowRun, error) {
@@ -707,10 +722,12 @@ func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun
 	if checkpointKey := strings.TrimSpace(resume.CheckpointKey); checkpointKey != "" {
 		payload["checkpoint_key"] = checkpointKey
 	}
-	if state := workflowRunResumeState(run, resume); len(state) > 0 {
+	resolvedCheckpointKey := workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey))
+	state := workflowRunResumeState(run, resume)
+	if state != nil {
 		payload["state"] = state
-		if checkpointKey := workflowLatestWaitingHumanCheckpointKey(run, strings.TrimSpace(resume.CheckpointKey)); checkpointKey != "" {
-			payload["resolved_checkpoint_key"] = checkpointKey
+		if resolvedCheckpointKey != "" {
+			payload["resolved_checkpoint_key"] = resolvedCheckpointKey
 		}
 	}
 	event := protocol.WorkflowEvent{
@@ -721,7 +738,35 @@ func (s *Service) recordRunResumed(ctx context.Context, run protocol.WorkflowRun
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, "", nil, false, event)
+	execution := workflowRunExecutionSnapshot(run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusRunning
+	workflowExecutionClearTerminal(execution)
+	if state != nil {
+		execution.Script.State = cloneWorkflowExecutionMap(state)
+		execution.Script.StateCaptured = true
+	}
+	workflowExecutionRemoveWaitingHuman(execution, resolvedCheckpointKey)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunControlStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusRunning,
+		"",
+		nil,
+		false,
+		execution,
+		event,
+		workflowRunTransitionGuard(
+			run,
+			protocol.WorkflowRunStatusQueued,
+			protocol.WorkflowRunStatusRunning,
+			protocol.WorkflowRunStatusPaused,
+		),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "run_resumed", *updatedRun)
 		return updatedRun, err
@@ -754,7 +799,27 @@ func (s *Service) recordRunScriptRetryStarted(ctx context.Context, run protocol.
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.RestartRunForScriptRetry(ctx, run.OwnerUserID, run.RunID, event)
+	execution := workflowRunExecutionSnapshot(run)
+	if execution.Script.Attempt < 1 {
+		execution.Script.Attempt = 1
+	}
+	execution.Script.Attempt++
+	execution.Script.Status = protocol.WorkflowRunScriptStatusRetrying
+	workflowExecutionClearTerminal(execution)
+	execution.WaitingHumanCheckpoints = nil
+	execution.FinalResult = nil
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.RestartRunForScriptRetryWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		execution,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusFailed),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_retry_started", *updatedRun)
 		return updatedRun, err
@@ -767,6 +832,12 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)
 	if err != nil {
 		return nil, err
+	}
+	if len(artifacts) > 0 {
+		run, err = s.reloadWorkflowRun(ctx, run)
+		if err != nil {
+			return nil, err
+		}
 	}
 	runStatus, summary, errorMessage := workflowRunStatusFromScriptValue(result.Value)
 	phases := workflowScriptPhaseNames(result.Checkpoints)
@@ -781,7 +852,7 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 		"log_count":        len(result.Logs),
 		"logs":             result.Logs,
 	}
-	if len(result.State) > 0 {
+	if workflowScriptResultStateCaptured(result) {
 		payload["state"] = cloneMap(result.State)
 	}
 	event := protocol.WorkflowEvent{
@@ -792,7 +863,31 @@ func (s *Service) recordRunScriptCompleted(ctx context.Context, run protocol.Wor
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, runStatus, summary, errorMessage, &now, &now, event)
+	execution := workflowRunExecutionSnapshot(run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusCompleted
+	workflowExecutionCaptureCommittedState(execution, result)
+	execution.Script.Failure = nil
+	execution.WaitingHumanCheckpoints = nil
+	execution.FinalResult = &protocol.WorkflowRunFinalResultSnapshot{Value: cloneWorkflowExecutionValue(result.Value), EventID: event.EventID, CompletedAt: now}
+	workflowExecutionSetTerminal(execution, runStatus, protocol.WorkflowRunTerminalKindResult, event, errorMessage)
+	workflowExecutionUpdatePhase(execution, result.Checkpoints)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		runStatus,
+		summary,
+		errorMessage,
+		&now,
+		&now,
+		execution,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_completed", *updatedRun)
 		if _, parentErr := s.recordWorkflowChildRunTerminal(ctx, *updatedRun); parentErr != nil && err == nil {
@@ -807,6 +902,12 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 	artifacts, err := s.persistWorkflowScriptArtifacts(ctx, run, result, now)
 	if err != nil {
 		return nil, err
+	}
+	if len(artifacts) > 0 {
+		run, err = s.reloadWorkflowRun(ctx, run)
+		if err != nil {
+			return nil, err
+		}
 	}
 	phases := workflowScriptPhaseNames(result.Checkpoints)
 	payload := map[string]any{
@@ -826,7 +927,7 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		"log_count":        len(result.Logs),
 		"logs":             result.Logs,
 	}
-	if len(result.State) > 0 {
+	if workflowScriptResultStateCaptured(result) {
 		payload["state"] = cloneMap(result.State)
 	}
 	event := protocol.WorkflowEvent{
@@ -837,7 +938,31 @@ func (s *Service) recordRunScriptYielded(ctx context.Context, definition protoco
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusRunning, run.Summary, "", &now, nil, event)
+	execution := workflowRunExecutionSnapshot(run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusYielded
+	workflowExecutionClearTerminal(execution)
+	workflowExecutionCaptureCommittedState(execution, result)
+	execution.Script.Failure = nil
+	execution.WaitingHumanCheckpoints = nil
+	execution.FinalResult = nil
+	workflowExecutionUpdatePhase(execution, result.Checkpoints)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusRunning,
+		run.Summary,
+		"",
+		&now,
+		nil,
+		execution,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_yielded", *updatedRun)
 	}
@@ -871,6 +996,12 @@ func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.Workf
 	if err != nil {
 		return nil, err
 	}
+	if len(artifacts) > 0 {
+		run, err = s.reloadWorkflowRun(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+	}
 	phases := workflowScriptPhaseNames(result.Checkpoints)
 	payload := map[string]any{
 		"error":            message,
@@ -889,7 +1020,7 @@ func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.Workf
 		"log_count":        len(result.Logs),
 		"logs":             result.Logs,
 	}
-	if len(result.State) > 0 {
+	if workflowScriptResultStateCaptured(result) {
 		payload["state"] = cloneMap(result.State)
 	}
 	event := protocol.WorkflowEvent{
@@ -900,9 +1031,39 @@ func (s *Service) recordRunScriptFailure(ctx context.Context, run protocol.Workf
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	failedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusFailed, "", message, nil, &now, event)
+	execution := workflowRunExecutionSnapshot(run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusFailed
+	execution.Script.Failure = &protocol.WorkflowRunScriptFailure{
+		Error:         message,
+		State:         cloneWorkflowExecutionMap(result.State),
+		StateCaptured: workflowScriptResultStateCaptured(result),
+		EventID:       event.EventID,
+		Attempt:       execution.Script.Attempt,
+		FailedAt:      now,
+	}
+	if execution.Script.Failure.StateCaptured && execution.Script.Failure.State == nil {
+		execution.Script.Failure.State = map[string]any{}
+	}
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusFailed, protocol.WorkflowRunTerminalKindScript, event, message)
+	execution.WaitingHumanCheckpoints = nil
+	execution.FinalResult = nil
+	workflowExecutionUpdatePhase(execution, result.Checkpoints)
+	execution.UpdatedAt = now
+	failedRun, err := s.repo.UpdateRunStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusFailed,
+		"",
+		message,
+		nil,
+		&now,
+		execution,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
 	}
 	if failedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "script_failed", *failedRun)
@@ -926,9 +1087,29 @@ func (s *Service) recordRunDispatchFailure(ctx context.Context, run protocol.Wor
 		Message:   message,
 		CreatedAt: now,
 	}
-	failedRun, err := s.repo.UpdateRunStatus(ctx, run.OwnerUserID, run.RunID, protocol.WorkflowRunStatusFailed, "", message, nil, &now, event)
+	execution := workflowRunExecutionSnapshot(run)
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusFailed, protocol.WorkflowRunTerminalKindDispatch, event, message)
+	execution.UpdatedAt = now
+	failedRun, err := s.repo.UpdateRunStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusFailed,
+		"",
+		message,
+		nil,
+		&now,
+		execution,
+		event,
+		workflowRunTransitionGuard(
+			run,
+			protocol.WorkflowRunStatusQueued,
+			protocol.WorkflowRunStatusRunning,
+			protocol.WorkflowRunStatusFailed,
+		),
+	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
 	}
 	if failedRun != nil {
 		s.notifyWorkflowRunChanged(ctx, "room_dispatch_failed", *failedRun)
@@ -993,7 +1174,7 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunResult(
+	updatedRun, err := s.repo.UpdateNodeRunResultGuarded(
 		ctx,
 		parentRun.OwnerUserID,
 		parentRun.RunID,
@@ -1006,9 +1187,15 @@ func (s *Service) recordWorkflowChildRunTerminal(ctx context.Context, childRun p
 		workflowRunStatusAfterChildNodeUpdate(parentRun.Status),
 		nil,
 		event,
+		workflowRunTransitionGuard(
+			*parentRun,
+			protocol.WorkflowRunStatusQueued,
+			protocol.WorkflowRunStatusRunning,
+			protocol.WorkflowRunStatusPaused,
+		),
 	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, *parentRun, err)
 	}
 	if updatedRun != nil {
 		updatedNodeRun := parentNodeRun
@@ -1113,7 +1300,7 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunStatus(
+	updatedRun, err := s.repo.UpdateNodeRunStatusGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -1125,7 +1312,11 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		protocol.WorkflowRunStatusRunning,
 		nil,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "node_dispatch_started", *updatedRun, nodeRun)
 	}
@@ -1216,7 +1407,7 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		Payload:   payload,
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateNodeRunResult(
+	updatedRun, err := s.repo.UpdateNodeRunResultGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -1229,7 +1420,16 @@ func (s *Service) dispatchWorkflowNodeWorkflowCall(
 		workflowRunStatusAfterChildNodeUpdate(run.Status),
 		nil,
 		event,
+		workflowRunTransitionGuard(
+			run,
+			protocol.WorkflowRunStatusQueued,
+			protocol.WorkflowRunStatusRunning,
+			protocol.WorkflowRunStatusPaused,
+		),
 	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
+	}
 	if updatedRun != nil {
 		updatedNodeRun := nodeRun
 		if candidate, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, nodeRun.NodeRunID); ok {
@@ -1583,7 +1783,10 @@ func (s *Service) recordWorkflowChildDispatchFailure(
 		},
 		CreatedAt: now,
 	}
-	failedRun, err := s.repo.UpdateNodeRunStatus(
+	execution := workflowRunExecutionSnapshot(run)
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusFailed, protocol.WorkflowRunTerminalKindNode, event, message)
+	execution.UpdatedAt = now
+	failedRun, err := s.repo.UpdateNodeRunStatusWithExecutionGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -1594,10 +1797,12 @@ func (s *Service) recordWorkflowChildDispatchFailure(
 		&now,
 		protocol.WorkflowRunStatusFailed,
 		&now,
+		execution,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
 	}
 	if failedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "workflow_child_dispatch_failed", *failedRun, nodeRun)
@@ -1636,7 +1841,10 @@ func (s *Service) recordNodeDispatchFailure(ctx context.Context, run protocol.Wo
 		},
 		CreatedAt: now,
 	}
-	failedRun, err := s.repo.UpdateNodeRunStatus(
+	execution := workflowRunExecutionSnapshot(run)
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusFailed, protocol.WorkflowRunTerminalKindNode, event, message)
+	execution.UpdatedAt = now
+	failedRun, err := s.repo.UpdateNodeRunStatusWithExecutionGuarded(
 		ctx,
 		run.OwnerUserID,
 		run.RunID,
@@ -1647,10 +1855,12 @@ func (s *Service) recordNodeDispatchFailure(ctx context.Context, run protocol.Wo
 		&now,
 		protocol.WorkflowRunStatusFailed,
 		&now,
+		execution,
 		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
 	)
 	if err != nil {
-		return nil, err
+		return s.resolveWorkflowRunTransitionConflict(ctx, run, err)
 	}
 	if failedRun != nil {
 		s.notifyWorkflowNodeRunChanged(ctx, "node_dispatch_failed", *failedRun, nodeRun)
@@ -1981,9 +2191,16 @@ func (s *Service) createDynamicNodeRunForAgentCall(
 		},
 		CreatedAt: now,
 	}
-	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	createdRun, err := s.repo.CreateDynamicNodeRunGuarded(
+		ctx,
+		run.OwnerUserID,
+		nodeRun,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
 	if err != nil {
-		return protocol.WorkflowNodeRun{}, run, err
+		current, transitionErr := s.resolveWorkflowRunValueTransitionConflict(ctx, run, err)
+		return protocol.WorkflowNodeRun{}, current, transitionErr
 	}
 	if createdRun == nil {
 		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound
@@ -2075,9 +2292,16 @@ func (s *Service) createDynamicNodeRunForWorkflowCall(
 		},
 		CreatedAt: now,
 	}
-	createdRun, err := s.repo.CreateDynamicNodeRun(ctx, run.OwnerUserID, nodeRun, event)
+	createdRun, err := s.repo.CreateDynamicNodeRunGuarded(
+		ctx,
+		run.OwnerUserID,
+		nodeRun,
+		event,
+		workflowRunTransitionGuard(run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
 	if err != nil {
-		return protocol.WorkflowNodeRun{}, run, err
+		current, transitionErr := s.resolveWorkflowRunValueTransitionConflict(ctx, run, err)
+		return protocol.WorkflowNodeRun{}, current, transitionErr
 	}
 	if createdRun == nil {
 		return protocol.WorkflowNodeRun{}, run, ErrRunNotFound

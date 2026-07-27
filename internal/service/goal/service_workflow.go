@@ -34,6 +34,12 @@ func workflowGoalEventPayload(event protocol.WorkflowChangeEvent) map[string]any
 	if runID := strings.TrimSpace(event.RunID); runID != "" {
 		payload["run_id"] = runID
 	}
+	if event.RunRevision > 0 {
+		payload["run_revision"] = event.RunRevision
+	}
+	if event.LastEventSequence > 0 {
+		payload["last_event_sequence"] = event.LastEventSequence
+	}
 	if trigger := strings.TrimSpace(event.Trigger); trigger != "" {
 		payload["trigger"] = trigger
 	}

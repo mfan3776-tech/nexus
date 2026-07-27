@@ -940,6 +940,7 @@ async function main() {
       artifacts: safe_json(artifacts),
       logs: safe_json(logs),
       state: safe_json(workflow_state),
+	  state_captured: true,
     }),
   );
 }

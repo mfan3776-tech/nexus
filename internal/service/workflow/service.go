@@ -397,6 +397,7 @@ func (s *Service) createRunWithDefinition(ctx context.Context, definition protoc
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
+	run.Execution = newWorkflowRunExecutionSnapshot(now)
 	if run.SessionKey == "" && run.ConversationID != "" {
 		run.SessionKey = protocol.BuildRoomSharedSessionKey(run.ConversationID)
 	}

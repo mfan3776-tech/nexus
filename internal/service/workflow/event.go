@@ -37,17 +37,19 @@ func (s *Service) notifyWorkflowRunChanged(ctx context.Context, action string, r
 		return
 	}
 	event := protocol.WorkflowChangeEvent{
-		Action:         strings.TrimSpace(action),
-		WorkflowID:     strings.TrimSpace(run.WorkflowID),
-		RunID:          strings.TrimSpace(run.RunID),
-		Trigger:        workflowRunTrigger(run),
-		CommandName:    workflowRunCommandName(run),
-		RoomID:         strings.TrimSpace(run.RoomID),
-		ConversationID: strings.TrimSpace(run.ConversationID),
-		GoalID:         strings.TrimSpace(run.GoalID),
-		GoalTaskID:     strings.TrimSpace(run.GoalTaskID),
-		Status:         run.Status,
-		LatestPhase:    latestWorkflowRunPhase(run),
+		Action:            strings.TrimSpace(action),
+		WorkflowID:        strings.TrimSpace(run.WorkflowID),
+		RunID:             strings.TrimSpace(run.RunID),
+		RunRevision:       run.Revision,
+		LastEventSequence: run.LastEventSequence,
+		Trigger:           workflowRunTrigger(run),
+		CommandName:       workflowRunCommandName(run),
+		RoomID:            strings.TrimSpace(run.RoomID),
+		ConversationID:    strings.TrimSpace(run.ConversationID),
+		GoalID:            strings.TrimSpace(run.GoalID),
+		GoalTaskID:        strings.TrimSpace(run.GoalTaskID),
+		Status:            run.Status,
+		LatestPhase:       latestWorkflowRunPhase(run),
 	}
 	workflowApplyRunSnapshot(&event, run)
 	s.notifier.NotifyWorkflowChanged(ctx, event)
@@ -61,6 +63,8 @@ func (s *Service) notifyWorkflowNodeRunChanged(ctx context.Context, action strin
 		Action:              strings.TrimSpace(action),
 		WorkflowID:          strings.TrimSpace(run.WorkflowID),
 		RunID:               strings.TrimSpace(run.RunID),
+		RunRevision:         run.Revision,
+		LastEventSequence:   run.LastEventSequence,
 		Trigger:             workflowRunTrigger(run),
 		CommandName:         workflowRunCommandName(run),
 		NodeRunID:           strings.TrimSpace(nodeRun.NodeRunID),
@@ -238,8 +242,12 @@ func workflowRunCommandName(run protocol.WorkflowRun) string {
 }
 
 func latestWorkflowRunPhase(run protocol.WorkflowRun) string {
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		event := run.Events[index]
+	if run.Execution != nil && run.Execution.Version > 0 {
+		return strings.TrimSpace(run.Execution.LatestPhase)
+	}
+	events := workflowExecutionEvents(run)
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
 		if phase := latestWorkflowEventPhase(event.Payload); phase != "" {
 			return phase
 		}

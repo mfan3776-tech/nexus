@@ -1115,6 +1115,8 @@ func workflowRunSummary(run protocol.WorkflowRun) map[string]any {
 		"run_id":              run.RunID,
 		"workflow_id":         run.WorkflowID,
 		"status":              run.Status,
+		"revision":            run.Revision,
+		"last_event_sequence": run.LastEventSequence,
 		"trigger":             workflowStringValue(run.Input["trigger"]),
 		"command_name":        workflowStringValue(run.Input["command_name"]),
 		"goal_id":             run.GoalID,
@@ -1139,6 +1141,9 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	item["goal_task_id"] = run.GoalTaskID
 	item["summary"] = run.Summary
 	item["error"] = run.Error
+	if run.Execution != nil {
+		item["execution"] = run.Execution
+	}
 	if run.Provenance != nil {
 		item["workflow_provenance"] = run.Provenance
 	}
@@ -1151,7 +1156,7 @@ func workflowRunDetail(run *protocol.WorkflowRun) map[string]any {
 	if completedResults := workflowCompletedResultOutputs(run.CompletedResults); len(completedResults) > 0 {
 		item["completed_results"] = completedResults
 	}
-	if state := workflowRunStateOutput(*run); len(state) > 0 {
+	if state, captured := workflowRunStateOutput(*run); captured {
 		item["state"] = state
 	}
 	return item
@@ -1420,27 +1425,55 @@ func workflowEventOutputs(items []protocol.WorkflowEvent) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
-			"event_id":   item.EventID,
-			"event_type": item.EventType,
-			"node_id":    item.NodeID,
-			"message":    item.Message,
-			"payload":    item.Payload,
-			"created_at": item.CreatedAt,
+			"event_id":       item.EventID,
+			"event_sequence": item.EventSequence,
+			"run_revision":   item.RunRevision,
+			"event_type":     item.EventType,
+			"node_id":        item.NodeID,
+			"message":        item.Message,
+			"payload":        item.Payload,
+			"created_at":     item.CreatedAt,
 		})
 	}
 	return result
 }
 
-func workflowRunStateOutput(run protocol.WorkflowRun) map[string]any {
+func workflowRunStateOutput(run protocol.WorkflowRun) (map[string]any, bool) {
+	if run.Execution != nil && run.Execution.Version > 0 && run.Execution.Script.StateCaptured {
+		return cloneWorkflowStateMap(run.Execution.Script.State), true
+	}
+	if run.State != nil {
+		return cloneWorkflowStateMap(run.State), true
+	}
 	var state map[string]any
+	captured := false
 	for _, event := range run.Events {
-		payloadState, ok := workflowPayloadMap(event.Payload["state"])
-		if !ok || len(payloadState) == 0 {
+		rawState, exists := event.Payload["state"]
+		if !exists {
 			continue
 		}
-		state = cloneWorkflowPayloadMap(payloadState)
+		payloadState, ok := workflowPayloadMap(rawState)
+		if !ok {
+			continue
+		}
+		state = cloneWorkflowStateMap(payloadState)
+		captured = true
 	}
-	return state
+	return state, captured
+}
+
+func cloneWorkflowStateMap(source map[string]any) map[string]any {
+	if source == nil {
+		return map[string]any{}
+	}
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		key = strings.TrimSpace(key)
+		if key != "" {
+			result[key] = value
+		}
+	}
+	return result
 }
 
 func workflowPayloadMap(value any) (map[string]any, bool) {

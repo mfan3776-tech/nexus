@@ -142,8 +142,22 @@ func workflowWaitingHumanCheckpoint(run protocol.WorkflowRun, requestedKey strin
 	if checkpointKey == "" {
 		return "", nil
 	}
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		event := run.Events[index]
+	if run.Execution != nil && run.Execution.Version > 0 {
+		for _, checkpoint := range run.Execution.WaitingHumanCheckpoints {
+			if strings.TrimSpace(checkpoint.Key) != checkpointKey {
+				continue
+			}
+			result := cloneWorkflowExecutionMap(checkpoint.Details)
+			if result == nil {
+				result = map[string]any{}
+			}
+			result["key"] = checkpointKey
+			return checkpointKey, result
+		}
+	}
+	events := workflowExecutionEvents(run)
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
 		if event.EventType != "script_waiting_for_human" {
 			continue
 		}

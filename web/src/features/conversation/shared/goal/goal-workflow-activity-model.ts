@@ -20,6 +20,8 @@ export interface GoalWorkflowActivity {
   latestNodeRunId: string;
   latestAttempt: number | null;
   latestAgentType: string;
+  runRevision: number;
+  lastEventSequence: number;
   nodeCount: number;
   activeNodeCount: number;
   completedNodeCount: number;
@@ -133,6 +135,8 @@ interface MutableWorkflowActivity {
   latestNodeKey: string;
   latestNodeRunId: string;
   latestPhase: string;
+  runRevision: number;
+  lastEventSequence: number;
   runId: string;
   status: WorkflowRunStatus | "";
   updatedAt: string;
@@ -176,18 +180,36 @@ export function projectGoalWorkflowActivities(
   events: GoalEvent[],
   limit = 3,
 ): GoalWorkflowActivity[] {
-  const groups = new Map<string, MutableWorkflowActivity>();
-  for (const event of [...events]
-    .filter((item) => item.event_type === "workflow_changed")
-    .sort((left, right) => eventTimestamp(left) - eventTimestamp(right))) {
+  const eventGroups = new Map<string, {
+    events: GoalEvent[];
+    runId: string;
+    workflowId: string;
+  }>();
+  for (const event of events.filter((item) => item.event_type === "workflow_changed")) {
     const workflowId = payloadString(event, "workflow_id");
     const runId = payloadString(event, "run_id");
     const groupKey = runId || workflowId || event.id;
-    const current = groups.get(groupKey) ?? createActivityGroup(workflowId, runId, event);
-    applyWorkflowEvent(current, event);
-    groups.set(groupKey, current);
+    const group = eventGroups.get(groupKey) ?? { events: [], runId, workflowId };
+    group.events.push(event);
+    eventGroups.set(groupKey, group);
   }
-  return [...groups.values()]
+  const activities: MutableWorkflowActivity[] = [];
+  for (const group of eventGroups.values()) {
+    const orderedEvents = [...group.events].sort(compareWorkflowProjectionEvents);
+    const firstEvent = orderedEvents[0];
+    if (!firstEvent) {
+      continue;
+    }
+    const activity = createActivityGroup(group.workflowId, group.runId, firstEvent);
+    for (const event of orderedEvents) {
+      if (workflowProjectionEventIsStale(activity, event)) {
+        continue;
+      }
+      applyWorkflowEvent(activity, event);
+    }
+    activities.push(activity);
+  }
+  return activities
     .map(finalizeWorkflowActivity)
     .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
     .slice(0, Math.max(0, limit));
@@ -207,6 +229,8 @@ function createActivityGroup(
     latestNodeKey: "",
     latestNodeRunId: "",
     latestPhase: "",
+    lastEventSequence: 0,
+    runRevision: 0,
     activeNodeRunIds: [],
     activeNodeCount: null,
     completedNodeCount: null,
@@ -240,6 +264,11 @@ function createActivityGroup(
 }
 
 function applyWorkflowEvent(activity: MutableWorkflowActivity, event: GoalEvent): void {
+  activity.runRevision = Math.max(activity.runRevision, workflowProjectionRunRevision(event));
+  activity.lastEventSequence = Math.max(
+    activity.lastEventSequence,
+    workflowProjectionLastEventSequence(event),
+  );
   activity.events.push(event);
   activity.updatedAt = event.created_at;
   activity.workflowId = payloadString(event, "workflow_id") || activity.workflowId;
@@ -373,6 +402,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     id: activity.runId || activity.workflowId || activity.events[activity.events.length - 1]?.id || "workflow",
     latestAttempt: activity.latestAttempt,
     latestAgentType: activity.latestAgentType,
+    lastEventSequence: activity.lastEventSequence,
     latestNodeKey: activity.latestNodeKey,
     latestNodeRunId: activity.latestNodeRunId,
     latestPhase: activity.latestPhase,
@@ -404,6 +434,7 @@ function finalizeWorkflowActivity(activity: MutableWorkflowActivity): GoalWorkfl
     retryableNodeCount,
     retryableNodeRunIds: [...activity.retryableNodeRunIds],
     retryableNodeRunId,
+    runRevision: activity.runRevision,
     runId: activity.runId,
     status: activity.status,
     updatedAt: activity.updatedAt,
@@ -836,6 +867,67 @@ function nextPayloadStringList(
     return next;
   }
   return count === 0 ? [] : current;
+}
+
+function compareWorkflowProjectionEvents(left: GoalEvent, right: GoalEvent): number {
+  const leftRevision = workflowProjectionRunRevision(left);
+  const rightRevision = workflowProjectionRunRevision(right);
+  if (leftRevision !== rightRevision) {
+    if (leftRevision === 0) {
+      return -1;
+    }
+    if (rightRevision === 0) {
+      return 1;
+    }
+    return leftRevision - rightRevision;
+  }
+  const leftSequence = workflowProjectionLastEventSequence(left);
+  const rightSequence = workflowProjectionLastEventSequence(right);
+  if (leftSequence !== rightSequence) {
+    if (leftSequence === 0) {
+      return -1;
+    }
+    if (rightSequence === 0) {
+      return 1;
+    }
+    return leftSequence - rightSequence;
+  }
+  const timestampOrder = eventTimestamp(left) - eventTimestamp(right);
+  if (timestampOrder !== 0) {
+    return timestampOrder;
+  }
+  return left.id.localeCompare(right.id);
+}
+
+function workflowProjectionEventIsStale(
+  activity: MutableWorkflowActivity,
+  event: GoalEvent,
+): boolean {
+  const revision = workflowProjectionRunRevision(event);
+  if (revision === 0) {
+    return activity.runRevision > 0;
+  }
+  if (revision < activity.runRevision) {
+    return true;
+  }
+  if (revision > activity.runRevision || activity.events.length === 0) {
+    return false;
+  }
+  const lastEventSequence = workflowProjectionLastEventSequence(event);
+  return lastEventSequence === 0 || lastEventSequence <= activity.lastEventSequence;
+}
+
+function workflowProjectionRunRevision(event: GoalEvent): number {
+  return workflowProjectionPositiveInteger(event, "run_revision");
+}
+
+function workflowProjectionLastEventSequence(event: GoalEvent): number {
+  return workflowProjectionPositiveInteger(event, "last_event_sequence");
+}
+
+function workflowProjectionPositiveInteger(event: GoalEvent, key: string): number {
+  const value = payloadNumber(event, key);
+  return value !== null && Number.isInteger(value) && value > 0 ? value : 0;
 }
 
 function payloadNumber(event: GoalEvent, key: string): number | null {

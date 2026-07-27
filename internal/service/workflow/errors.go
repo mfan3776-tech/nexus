@@ -5,6 +5,7 @@ import "github.com/nexus-research-lab/nexus/internal/protocol"
 var (
 	ErrDefinitionNotFound = protocol.ErrWorkflowDefinitionNotFound
 	ErrRunNotFound        = protocol.ErrWorkflowRunNotFound
+	ErrRunConflict        = protocol.ErrWorkflowRunConflict
 	ErrInvalidInput       = protocol.ErrWorkflowInvalidInput
 )
 

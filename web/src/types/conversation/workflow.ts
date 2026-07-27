@@ -12,6 +12,21 @@ export type WorkflowRunStatus =
   | "succeeded"
   | "failed"
   | "cancelled";
+export type WorkflowRunScriptStatus =
+  | "not_started"
+  | "running"
+  | "yielded"
+  | "waiting_for_human"
+  | "failed"
+  | "retrying"
+  | "completed"
+  | "cancelled";
+export type WorkflowRunTerminalKind =
+  | "script"
+  | "result"
+  | "dispatch"
+  | "node"
+  | "control";
 export type WorkflowNodeRunStatus =
   | "pending"
   | "running"
@@ -126,6 +141,8 @@ export interface WorkflowDefinition {
 export interface WorkflowEvent {
   event_id: string;
   run_id: string;
+  event_sequence?: number;
+  run_revision?: number;
   event_type: string;
   node_id?: string;
   message?: string;
@@ -263,6 +280,54 @@ export interface WorkflowRunProvenance {
   tool_use_event_count?: number;
 }
 
+export interface WorkflowRunScriptFailure {
+  error: string;
+  state?: Record<string, unknown>;
+  state_captured: boolean;
+  event_id: string;
+  attempt: number;
+  failed_at: string;
+}
+
+export interface WorkflowRunScriptSnapshot {
+  status: WorkflowRunScriptStatus;
+  attempt: number;
+  state?: Record<string, unknown>;
+  state_captured: boolean;
+  failure?: WorkflowRunScriptFailure;
+}
+
+export interface WorkflowRunHumanCheckpointSnapshot {
+  key: string;
+  details?: Record<string, unknown>;
+}
+
+export interface WorkflowRunFinalResultSnapshot {
+  value: unknown;
+  event_id: string;
+  completed_at: string;
+}
+
+export interface WorkflowRunTerminalSnapshot {
+  status: WorkflowRunStatus;
+  kind: WorkflowRunTerminalKind;
+  event_id?: string;
+  message?: string;
+  occurred_at: string;
+}
+
+export interface WorkflowRunExecutionSnapshot {
+  version: number;
+  script: WorkflowRunScriptSnapshot;
+  latest_phase?: string;
+  waiting_human_checkpoints?: WorkflowRunHumanCheckpointSnapshot[];
+  final_result?: WorkflowRunFinalResultSnapshot;
+  terminal?: WorkflowRunTerminalSnapshot;
+  last_event_id?: string;
+  last_event_sequence: number;
+  updated_at: string;
+}
+
 export interface WorkflowRun {
   run_id: string;
   workflow_id: string;
@@ -277,6 +342,10 @@ export interface WorkflowRun {
   decision?: Record<string, unknown>;
   summary?: string;
   error?: string;
+  revision?: number;
+  last_event_sequence?: number;
+  execution?: WorkflowRunExecutionSnapshot;
+  state?: Record<string, unknown> | null;
   latest_phase?: string;
   progress?: WorkflowRunProgress;
   recovery?: WorkflowRunRecovery;

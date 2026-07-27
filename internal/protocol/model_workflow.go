@@ -26,6 +26,31 @@ const (
 	WorkflowRunStatusCancelled WorkflowRunStatus = "cancelled"
 )
 
+// WorkflowRunScriptStatus 表示 durable execution snapshot 中 JS 脚本的执行状态。
+type WorkflowRunScriptStatus string
+
+const (
+	WorkflowRunScriptStatusNotStarted      WorkflowRunScriptStatus = "not_started"
+	WorkflowRunScriptStatusRunning         WorkflowRunScriptStatus = "running"
+	WorkflowRunScriptStatusYielded         WorkflowRunScriptStatus = "yielded"
+	WorkflowRunScriptStatusWaitingForHuman WorkflowRunScriptStatus = "waiting_for_human"
+	WorkflowRunScriptStatusFailed          WorkflowRunScriptStatus = "failed"
+	WorkflowRunScriptStatusRetrying        WorkflowRunScriptStatus = "retrying"
+	WorkflowRunScriptStatusCompleted       WorkflowRunScriptStatus = "completed"
+	WorkflowRunScriptStatusCancelled       WorkflowRunScriptStatus = "cancelled"
+)
+
+// WorkflowRunTerminalKind 表示当前 run 终态由哪类执行边界产生。
+type WorkflowRunTerminalKind string
+
+const (
+	WorkflowRunTerminalKindScript   WorkflowRunTerminalKind = "script"
+	WorkflowRunTerminalKindResult   WorkflowRunTerminalKind = "result"
+	WorkflowRunTerminalKindDispatch WorkflowRunTerminalKind = "dispatch"
+	WorkflowRunTerminalKindNode     WorkflowRunTerminalKind = "node"
+	WorkflowRunTerminalKindControl  WorkflowRunTerminalKind = "control"
+)
+
 // WorkflowRunGoalScope 表示 workflow run 查询或恢复时的 Goal 绑定范围。
 type WorkflowRunGoalScope string
 
@@ -64,6 +89,8 @@ var (
 	ErrWorkflowDefinitionNotFound = errors.New("workflow definition not found")
 	// ErrWorkflowRunNotFound 表示 workflow 运行记录不存在。
 	ErrWorkflowRunNotFound = errors.New("workflow run not found")
+	// ErrWorkflowRunConflict 表示 workflow run 已在调用方读取后发生并发变化。
+	ErrWorkflowRunConflict = errors.New("workflow run changed concurrently")
 	// ErrWorkflowInvalidInput 表示 workflow 请求参数非法。
 	ErrWorkflowInvalidInput = errors.New("workflow invalid input")
 )
@@ -198,31 +225,90 @@ type WorkflowNode struct {
 
 // WorkflowRun 表示一次 workflow 执行记录。
 type WorkflowRun struct {
-	RunID            string                                `json:"run_id"`
-	WorkflowID       string                                `json:"workflow_id"`
-	OwnerUserID      string                                `json:"owner_user_id,omitempty"`
-	RoomID           string                                `json:"room_id,omitempty"`
-	ConversationID   string                                `json:"conversation_id,omitempty"`
-	SessionKey       string                                `json:"session_key,omitempty"`
-	GoalID           string                                `json:"goal_id,omitempty"`
-	GoalTaskID       string                                `json:"goal_task_id,omitempty"`
-	Status           WorkflowRunStatus                     `json:"status"`
-	Input            map[string]any                        `json:"input,omitempty"`
-	Decision         map[string]any                        `json:"decision,omitempty"`
-	Summary          string                                `json:"summary,omitempty"`
-	Error            string                                `json:"error,omitempty"`
-	LatestPhase      string                                `json:"latest_phase,omitempty"`
-	Progress         *WorkflowRunProgress                  `json:"progress,omitempty"`
-	Recovery         *WorkflowRunRecovery                  `json:"recovery,omitempty"`
-	Provenance       *WorkflowRunProvenance                `json:"workflow_provenance,omitempty"`
-	CompletedResults map[string]WorkflowRunCompletedResult `json:"completed_results,omitempty"`
-	NodeRuns         []WorkflowNodeRun                     `json:"node_runs,omitempty"`
-	Events           []WorkflowEvent                       `json:"events,omitempty"`
-	Artifacts        []WorkflowArtifact                    `json:"artifacts,omitempty"`
-	StartedAt        *time.Time                            `json:"started_at,omitempty"`
-	FinishedAt       *time.Time                            `json:"finished_at,omitempty"`
-	CreatedAt        time.Time                             `json:"created_at"`
-	UpdatedAt        time.Time                             `json:"updated_at"`
+	RunID             string                                `json:"run_id"`
+	WorkflowID        string                                `json:"workflow_id"`
+	OwnerUserID       string                                `json:"owner_user_id,omitempty"`
+	RoomID            string                                `json:"room_id,omitempty"`
+	ConversationID    string                                `json:"conversation_id,omitempty"`
+	SessionKey        string                                `json:"session_key,omitempty"`
+	GoalID            string                                `json:"goal_id,omitempty"`
+	GoalTaskID        string                                `json:"goal_task_id,omitempty"`
+	Status            WorkflowRunStatus                     `json:"status"`
+	Input             map[string]any                        `json:"input,omitempty"`
+	Decision          map[string]any                        `json:"decision,omitempty"`
+	Summary           string                                `json:"summary,omitempty"`
+	Error             string                                `json:"error,omitempty"`
+	Revision          int64                                 `json:"revision"`
+	LastEventSequence int64                                 `json:"last_event_sequence"`
+	Execution         *WorkflowRunExecutionSnapshot         `json:"execution,omitempty"`
+	State             map[string]any                        `json:"state"`
+	LatestPhase       string                                `json:"latest_phase,omitempty"`
+	Progress          *WorkflowRunProgress                  `json:"progress,omitempty"`
+	Recovery          *WorkflowRunRecovery                  `json:"recovery,omitempty"`
+	Provenance        *WorkflowRunProvenance                `json:"workflow_provenance,omitempty"`
+	CompletedResults  map[string]WorkflowRunCompletedResult `json:"completed_results,omitempty"`
+	NodeRuns          []WorkflowNodeRun                     `json:"node_runs,omitempty"`
+	Events            []WorkflowEvent                       `json:"events,omitempty"`
+	ExecutionEvents   []WorkflowEvent                       `json:"-"`
+	Artifacts         []WorkflowArtifact                    `json:"artifacts,omitempty"`
+	StartedAt         *time.Time                            `json:"started_at,omitempty"`
+	FinishedAt        *time.Time                            `json:"finished_at,omitempty"`
+	CreatedAt         time.Time                             `json:"created_at"`
+	UpdatedAt         time.Time                             `json:"updated_at"`
+}
+
+// WorkflowRunExecutionSnapshot 是 run 当前可恢复执行真相；events 仅保留审计职责。
+type WorkflowRunExecutionSnapshot struct {
+	Version                 int                                  `json:"version"`
+	Script                  WorkflowRunScriptSnapshot            `json:"script"`
+	LatestPhase             string                               `json:"latest_phase,omitempty"`
+	WaitingHumanCheckpoints []WorkflowRunHumanCheckpointSnapshot `json:"waiting_human_checkpoints,omitempty"`
+	FinalResult             *WorkflowRunFinalResultSnapshot      `json:"final_result,omitempty"`
+	Terminal                *WorkflowRunTerminalSnapshot         `json:"terminal,omitempty"`
+	LastEventID             string                               `json:"last_event_id,omitempty"`
+	LastEventSequence       int64                                `json:"last_event_sequence"`
+	UpdatedAt               time.Time                            `json:"updated_at"`
+}
+
+// WorkflowRunScriptSnapshot 保存最后一次 committed state，并把失败现场作为独立证据保留。
+type WorkflowRunScriptSnapshot struct {
+	Status        WorkflowRunScriptStatus   `json:"status"`
+	Attempt       int                       `json:"attempt"`
+	State         map[string]any            `json:"state,omitempty"`
+	StateCaptured bool                      `json:"state_captured"`
+	Failure       *WorkflowRunScriptFailure `json:"failure,omitempty"`
+}
+
+// WorkflowRunScriptFailure 保存脚本失败现场；retry 默认仍从 committed state 恢复。
+type WorkflowRunScriptFailure struct {
+	Error         string         `json:"error"`
+	State         map[string]any `json:"state,omitempty"`
+	StateCaptured bool           `json:"state_captured"`
+	EventID       string         `json:"event_id"`
+	Attempt       int            `json:"attempt"`
+	FailedAt      time.Time      `json:"failed_at"`
+}
+
+// WorkflowRunHumanCheckpointSnapshot 保存一个仍待响应的人工 checkpoint。
+type WorkflowRunHumanCheckpointSnapshot struct {
+	Key     string         `json:"key"`
+	Details map[string]any `json:"details,omitempty"`
+}
+
+// WorkflowRunFinalResultSnapshot 区分显式 return null 与尚无最终结果。
+type WorkflowRunFinalResultSnapshot struct {
+	Value       any       `json:"value"`
+	EventID     string    `json:"event_id"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+// WorkflowRunTerminalSnapshot 将当前终态绑定到产生它的事件，避免旧失败证据误导恢复。
+type WorkflowRunTerminalSnapshot struct {
+	Status     WorkflowRunStatus       `json:"status"`
+	Kind       WorkflowRunTerminalKind `json:"kind"`
+	EventID    string                  `json:"event_id,omitempty"`
+	Message    string                  `json:"message,omitempty"`
+	OccurredAt time.Time               `json:"occurred_at"`
 }
 
 // WorkflowRunCompletedResult 表示脚本重入时按 helper call key 注入的 latest-attempt 完成结果。
@@ -332,13 +418,15 @@ type WorkflowNodeRun struct {
 
 // WorkflowEvent 表示 workflow run 的审计和可视化事件。
 type WorkflowEvent struct {
-	EventID   string         `json:"event_id"`
-	RunID     string         `json:"run_id"`
-	EventType string         `json:"event_type"`
-	NodeID    string         `json:"node_id,omitempty"`
-	Message   string         `json:"message,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
+	EventID       string         `json:"event_id"`
+	RunID         string         `json:"run_id"`
+	EventSequence int64          `json:"event_sequence"`
+	RunRevision   int64          `json:"run_revision"`
+	EventType     string         `json:"event_type"`
+	NodeID        string         `json:"node_id,omitempty"`
+	Message       string         `json:"message,omitempty"`
+	Payload       map[string]any `json:"payload,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
 }
 
 // WorkflowArtifact 表示 workflow run 产出的结构化结果。
@@ -533,6 +621,8 @@ type WorkflowChangeEvent struct {
 	Action                      string                       `json:"action"`
 	WorkflowID                  string                       `json:"workflow_id,omitempty"`
 	RunID                       string                       `json:"run_id,omitempty"`
+	RunRevision                 int64                        `json:"run_revision,omitempty"`
+	LastEventSequence           int64                        `json:"last_event_sequence,omitempty"`
 	Trigger                     string                       `json:"trigger,omitempty"`
 	CommandName                 string                       `json:"command_name,omitempty"`
 	NodeRunID                   string                       `json:"node_run_id,omitempty"`

@@ -13,14 +13,16 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 	notifier := &fakeWorkflowChangeNotifier{}
 	service := &Service{notifier: notifier}
 	run := protocol.WorkflowRun{
-		WorkflowID:     "wf-1",
-		RunID:          "run-1",
-		RoomID:         "room-1",
-		ConversationID: "conversation-1",
-		GoalID:         "goal-1",
-		GoalTaskID:     "goal-task-1",
-		Status:         protocol.WorkflowRunStatusRunning,
-		Input:          map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
+		WorkflowID:        "wf-1",
+		RunID:             "run-1",
+		RoomID:            "room-1",
+		ConversationID:    "conversation-1",
+		GoalID:            "goal-1",
+		GoalTaskID:        "goal-task-1",
+		Status:            protocol.WorkflowRunStatusRunning,
+		Revision:          9,
+		LastEventSequence: 7,
+		Input:             map[string]any{"trigger": "workflow_tool", "command_name": "deep-research"},
 		Events: []protocol.WorkflowEvent{
 			{
 				EventID:   "event-phase",
@@ -61,6 +63,8 @@ func TestNotifyWorkflowNodeRunChangedIncludesRunSnapshot(t *testing.T) {
 	if event.Action != "node_task_failed" ||
 		event.WorkflowID != "wf-1" ||
 		event.RunID != "run-1" ||
+		event.RunRevision != 9 ||
+		event.LastEventSequence != 7 ||
 		event.Trigger != "workflow_tool" ||
 		event.CommandName != "deep-research" ||
 		event.NodeRunID != "node-failed" ||

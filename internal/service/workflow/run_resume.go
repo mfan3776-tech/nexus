@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
@@ -81,32 +82,51 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 	if s == nil || s.repo == nil {
 		return 0, nil
 	}
-	runs, err := s.repo.ListResumableRuns(ctx, limit)
-	if err != nil {
-		return 0, err
+	batchSize := limit
+	if batchSize <= 0 || batchSize > 100 {
+		batchSize = 100
 	}
+	throughUpdatedAt := time.Now().UTC()
+	var afterUpdatedAt *time.Time
+	afterRunID := ""
 	resumedCount := 0
 	var firstErr error
-	for _, run := range runs {
-		if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusAutoResumable(run.Status) {
-			continue
+	for {
+		runs, err := s.repo.ListResumableRunsPage(ctx, afterUpdatedAt, afterRunID, throughUpdatedAt, batchSize)
+		if err != nil {
+			return resumedCount, err
 		}
-		resumed, resumeErr := s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
-			Dispatch: workflowDispatchOptions{
-				RedispatchActiveCalls: true,
-				ResumeEvent: &workflowResumeEvent{
-					Source: "startup_recovery",
-				},
-			},
-		})
-		if resumeErr != nil {
-			if firstErr == nil {
-				firstErr = resumeErr
+		if len(runs) == 0 {
+			break
+		}
+		cursorTime := runs[len(runs)-1].UpdatedAt
+		cursorRunID := runs[len(runs)-1].RunID
+		for _, run := range runs {
+			if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusAutoResumable(run.Status) {
+				continue
 			}
-			continue
+			resumed, resumeErr := s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+				Dispatch: workflowDispatchOptions{
+					RedispatchActiveCalls: true,
+					ResumeEvent: &workflowResumeEvent{
+						Source: "startup_recovery",
+					},
+				},
+			})
+			if resumeErr != nil {
+				if firstErr == nil {
+					firstErr = resumeErr
+				}
+				continue
+			}
+			if resumed != nil {
+				resumedCount++
+			}
 		}
-		if resumed != nil {
-			resumedCount++
+		afterUpdatedAt = &cursorTime
+		afterRunID = cursorRunID
+		if len(runs) < batchSize {
+			break
 		}
 	}
 	return resumedCount, firstErr

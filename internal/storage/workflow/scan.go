@@ -61,6 +61,9 @@ func runSelectQuery(where string) string {
     decision_json,
     summary,
     error,
+	revision,
+	last_event_sequence,
+	execution_snapshot_json,
     started_at,
     finished_at,
     created_at,
@@ -73,6 +76,8 @@ func eventSelectQuery(where string) string {
 	return `SELECT
     event_id,
     run_id,
+	event_sequence,
+	run_revision,
     event_type,
     node_id,
     message,
@@ -200,6 +205,7 @@ func scanRun(scanner interface{ Scan(...any) error }) (protocol.WorkflowRun, err
 	var status string
 	var inputJSON string
 	var decisionJSON string
+	var executionSnapshotJSON string
 	var startedAt sql.NullTime
 	var finishedAt sql.NullTime
 	err := scanner.Scan(
@@ -216,6 +222,9 @@ func scanRun(scanner interface{ Scan(...any) error }) (protocol.WorkflowRun, err
 		&decisionJSON,
 		&item.Summary,
 		&item.Error,
+		&item.Revision,
+		&item.LastEventSequence,
+		&executionSnapshotJSON,
 		&startedAt,
 		&finishedAt,
 		&item.CreatedAt,
@@ -232,6 +241,7 @@ func scanRun(scanner interface{ Scan(...any) error }) (protocol.WorkflowRun, err
 	item.Status = protocol.WorkflowRunStatus(strings.TrimSpace(status))
 	item.Input = parseMap(inputJSON)
 	item.Decision = parseMap(decisionJSON)
+	item.Execution = parseExecutionSnapshot(executionSnapshotJSON)
 	item.StartedAt = nullTimePointer(startedAt)
 	item.FinishedAt = nullTimePointer(finishedAt)
 	item.CreatedAt = item.CreatedAt.UTC()
@@ -295,6 +305,8 @@ func scanEvent(scanner interface{ Scan(...any) error }) (protocol.WorkflowEvent,
 	err := scanner.Scan(
 		&item.EventID,
 		&item.RunID,
+		&item.EventSequence,
+		&item.RunRevision,
 		&item.EventType,
 		&nodeID,
 		&item.Message,

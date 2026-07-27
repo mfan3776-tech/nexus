@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Claude-compatible `Workflow({ scriptPath, args })` / `script_path` launch support so MCP starts and child Workflow calls can target synced `.claude` and plugin workflow files directly while keeping duplicate-run preflight and scope validation.
 - Added retry policies for JS `Workflow({ retry })` child calls so failed child workflow nodes can automatically create a new child run attempt before the parent script resumes.
 - Added a durable JS Workflow `state()` API so scripts can persist checkpoint state across yields, reloads, and resumes, with model-visible run details surfacing the latest state snapshot.
+- Added versioned Workflow execution snapshots with committed script state, failure evidence, current terminal kind/event references, pending human checkpoints, final results, CAS-guarded run revisions, and per-run event sequences so HTTP, MCP, Room, Goal, and restart recovery share one durable execution truth without mistaking an older script crash for a later dispatch or control failure.
 - Preserved partial JS Workflow failure evidence so `state()`, checkpoints, logs, pending helper calls, and artifacts recorded before a thrown script error remain visible in the `script_failed` event and run artifacts.
 - Added explicit failed JS Workflow script retry recovery so `recovery.suggested_actions` can call `resume_workflow` with `retry_failed_script=true`, restart the run from persisted checkpoint state, and preserve ordinary resume as duplicate-safe.
 - Added JS Workflow `human()` / `waitForUser()` / `confirm()` checkpoints so long-running scripts can pause on human review, persist waiting state, and resume with a structured response.
@@ -160,6 +161,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed long Workflow runs losing current state, phase, human checkpoint, failed-script retry eligibility, or final result after bounded audit-event windows; stale script/node transitions can no longer overwrite a newer cancel, resume, or retry snapshot, concurrent HTTP controls now return `409 Conflict`, and startup recovery drains every stable cursor page instead of stopping after the first 100 runs.
 - Aligned nxs and Claude Code message projection across effective result errors, empty assistant suppression, streamed tool input, nested tool ancestry, throttled shell progress, and forward-compatible content blocks so malformed or newer runtime output cannot silently end a conversation.
 - Fixed imported transcripts exposing SDK output-limit recovery prompts as repeated user messages and generating empty interrupted assistant bubbles in the conversation timeline.
 - Fixed Room Skills failing before runtime startup when legacy or imported skills did not define the removed `runtime_instructions` field; Room now injects each selected Skill's frontmatter-stripped body directly.

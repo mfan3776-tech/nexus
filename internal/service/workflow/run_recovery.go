@@ -10,6 +10,11 @@ import (
 )
 
 func workflowRunWithRecovery(run protocol.WorkflowRun) protocol.WorkflowRun {
+	if state, captured := workflowRunCommittedState(run); captured {
+		run.State = state
+	} else {
+		run.State = nil
+	}
 	run.LatestPhase = latestWorkflowRunPhase(run)
 	run.Progress = workflowRunProgress(run)
 	run.Recovery = workflowRunRecovery(run)
@@ -143,12 +148,25 @@ func workflowNodeRunWorkflowID(nodeRun protocol.WorkflowNodeRun) string {
 }
 
 func workflowRunWaitingHumanCheckpoint(run protocol.WorkflowRun) map[string]any {
+	if run.Execution != nil && run.Execution.Version > 0 {
+		if len(run.Execution.WaitingHumanCheckpoints) == 0 {
+			return nil
+		}
+		checkpoint := run.Execution.WaitingHumanCheckpoints[0]
+		result := cloneWorkflowExecutionMap(checkpoint.Details)
+		if result == nil {
+			result = map[string]any{}
+		}
+		result["key"] = checkpoint.Key
+		return result
+	}
 	checkpointKey := workflowLatestWaitingHumanCheckpointKey(run, "")
 	if checkpointKey == "" {
 		return nil
 	}
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		event := run.Events[index]
+	events := workflowExecutionEvents(run)
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
 		if event.EventType != "script_waiting_for_human" {
 			continue
 		}
@@ -182,8 +200,25 @@ func workflowRunCanRetryFailedScript(run protocol.WorkflowRun) bool {
 	if run.Status != protocol.WorkflowRunStatusFailed {
 		return false
 	}
-	for index := len(run.Events) - 1; index >= 0; index-- {
-		eventType := strings.TrimSpace(run.Events[index].EventType)
+	if run.Execution != nil && run.Execution.Version > 0 {
+		failure := run.Execution.Script.Failure
+		if run.Execution.Script.Status != protocol.WorkflowRunScriptStatusFailed || failure == nil {
+			return false
+		}
+		if terminal := run.Execution.Terminal; terminal != nil {
+			return terminal.Status == protocol.WorkflowRunStatusFailed &&
+				terminal.Kind == protocol.WorkflowRunTerminalKindScript &&
+				strings.TrimSpace(terminal.EventID) != "" &&
+				strings.TrimSpace(terminal.EventID) == strings.TrimSpace(failure.EventID)
+		}
+		return run.Execution.Version < workflowRunExecutionSnapshotVersion &&
+			strings.TrimSpace(run.Execution.LastEventID) != "" &&
+			strings.TrimSpace(run.Execution.LastEventID) == strings.TrimSpace(failure.EventID) &&
+			run.Execution.LastEventSequence == run.LastEventSequence
+	}
+	events := workflowExecutionEvents(run)
+	for index := len(events) - 1; index >= 0; index-- {
+		eventType := strings.TrimSpace(events[index].EventType)
 		switch {
 		case eventType == "":
 			continue

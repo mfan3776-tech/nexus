@@ -1143,6 +1143,72 @@ test("Room Workflow state rows keep durable checkpoint resume state", async () =
       ["__human_checkpoints", "resumed 1"],
     ],
   );
+
+  const canonical = workflowRunStateSnapshot({
+    ...run,
+    state: {
+      cursor: { phase: "Stale projection", step: 3 },
+      __human_checkpoints: {
+        "human:approval": { status: "waiting" },
+      },
+    },
+    execution: {
+      version: 1,
+      script: {
+        status: "yielded",
+        attempt: 1,
+        state: {
+          cursor: { phase: "Canonical", step: 4 },
+          __human_checkpoints: {
+            "human:approval": { status: "resumed", response: { approved: true } },
+          },
+        },
+        state_captured: true,
+      },
+      last_event_sequence: 4,
+      updated_at: "2026-07-04T12:04:00Z",
+    },
+  });
+  assert.equal(canonical.cursor.phase, "Canonical");
+  assert.equal(canonical.__human_checkpoints["human:approval"].status, "resumed");
+
+  assert.deepEqual(workflowRunStateSnapshot({
+    ...run,
+    state: {},
+    execution: {
+      version: 1,
+      script: {
+        status: "yielded",
+        attempt: 1,
+        state: {},
+        state_captured: true,
+      },
+      last_event_sequence: 4,
+      updated_at: "2026-07-04T12:04:00Z",
+    },
+  }), {});
+
+  assert.deepEqual(workflowRunStateSnapshot({
+    ...run,
+    events: [
+      {
+        event_id: "clear-newer",
+        run_id: "run-state",
+        event_sequence: 5,
+        run_revision: 5,
+        event_type: "script_yielded",
+        payload: { state: {} },
+        created_at: "2026-07-04T12:04:00Z",
+      },
+      {
+        ...run.events[0],
+        event_id: "stale-older",
+        event_sequence: 4,
+        run_revision: 4,
+        created_at: "2026-07-04T12:05:00Z",
+      },
+    ],
+  }), {});
 });
 
 test("Room Workflow completed result rows summarize helper snapshots", async () => {
@@ -1381,6 +1447,59 @@ test("Goal Workflow rail groups events by run and keeps recovery signals", async
     reason: "Goal rail suggested cancel.",
     runId: "run-a",
   });
+});
+
+test("Goal Workflow rail orders same-run recovery by durable revision", async () => {
+  const { projectGoalWorkflowActivities } = await server.ssrLoadModule(
+    "/src/features/conversation/shared/goal/goal-workflow-activity-model.ts",
+  );
+  const event = (id, createdAt, payload) => ({
+    id,
+    goal_id: "goal-1",
+    session_key: "room:group:1",
+    event_type: "workflow_changed",
+    source: "system",
+    payload,
+    created_at: createdAt,
+  });
+
+  const [activity] = projectGoalWorkflowActivities([
+    event("revision-3", "2026-07-04T12:01:00Z", {
+      action: "run_resumed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      run_revision: 3,
+      last_event_sequence: 3,
+      status: "running",
+      recovery_state: "running",
+      recovery_next_action: "wait_for_active_nodes",
+      recovery_can_retry: false,
+      retryable_node_count: 0,
+    }),
+    event("revision-2-delayed", "2026-07-04T12:02:00Z", {
+      action: "node_task_failed",
+      workflow_id: "wf-a",
+      run_id: "run-a",
+      run_revision: 2,
+      last_event_sequence: 2,
+      status: "failed",
+      recovery_state: "retryable_node",
+      recovery_next_action: "retry_workflow_node",
+      recovery_can_retry: true,
+      retryable_node_count: 1,
+      retryable_node_run_ids: ["node-run-stale"],
+    }),
+  ]);
+
+  assert.equal(activity.runRevision, 3);
+  assert.equal(activity.lastEventSequence, 3);
+  assert.equal(activity.status, "running");
+  assert.equal(activity.recoveryState, "running");
+  assert.equal(activity.recoveryNextAction, "wait_for_active_nodes");
+  assert.equal(activity.recoveryCanRetry, false);
+  assert.equal(activity.retryableNodeCount, 0);
+  assert.deepEqual(activity.retryableNodeRunIds, []);
+  assert.equal(activity.updatedAt, "2026-07-04T12:01:00Z");
 });
 
 test("Goal Workflow rail keeps retry target after later parallel node updates", async () => {

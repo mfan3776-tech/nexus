@@ -147,7 +147,7 @@ func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateR
 			Name:             "phase",
 			Signature:        "phase(name)",
 			Description:      "Record the current workflow phase in the event stream for UI, Goal rail, and model recovery context.",
-			RecoveryBehavior: "Latest phase is recomputed from persisted checkpoints after every run read.",
+			RecoveryBehavior: "Latest phase is committed into the durable execution snapshot; legacy runs fall back to persisted checkpoint events.",
 		}
 	case "pipeline":
 		return protocol.WorkflowTemplateRuntimeHelper{
@@ -175,7 +175,7 @@ func workflowTemplateRuntimeHelperByName(name string) protocol.WorkflowTemplateR
 			Name:             "state",
 			Signature:        "state(key?, value?)",
 			Description:      "Read, merge, or write durable script state for cursors, cached preflights, summaries, and checkpoint bookkeeping.",
-			RecoveryBehavior: "State is rebuilt from yielded, completed, waiting, and resumed events before each script execution.",
+			RecoveryBehavior: "Committed state is restored from the versioned execution snapshot before each script execution; legacy runs fall back to yielded, completed, waiting, and resumed events.",
 		}
 	case "tool":
 		return protocol.WorkflowTemplateRuntimeHelper{

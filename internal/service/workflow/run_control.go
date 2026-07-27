@@ -29,7 +29,23 @@ func (s *Service) PauseRun(ctx context.Context, runID string, request protocol.P
 		},
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusPaused, "", nil, false, event)
+	execution := workflowRunExecutionSnapshot(*run)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunControlStatusWithExecutionGuarded(
+		ctx,
+		request.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusPaused,
+		"",
+		nil,
+		false,
+		execution,
+		event,
+		workflowRunTransitionGuard(*run, protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, *run, err)
+	}
 	if updatedRun != nil {
 		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "run_paused", *updatedRun)
@@ -63,12 +79,48 @@ func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request p
 	reason := workflowFirstNonEmpty(strings.TrimSpace(request.Reason), "Workflow run cancelled.")
 	stopResult := s.stopWorkflowRunTasks(ctx, *run)
 	childRunIDs := activeWorkflowChildRunIDs(*run)
+	execution := workflowRunExecutionSnapshot(*run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
+	execution.WaitingHumanCheckpoints = nil
+	workflowExecutionSetTerminal(
+		execution,
+		protocol.WorkflowRunStatusCancelled,
+		protocol.WorkflowRunTerminalKindControl,
+		protocol.WorkflowEvent{CreatedAt: now},
+		reason,
+	)
+	execution.UpdatedAt = now
 	var childCancelResult workflowChildCancelResult
 	if len(childRunIDs) > 0 {
-		if _, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusCancelled, reason, &now, true, protocol.WorkflowEvent{}); err != nil {
-			return nil, err
+		markedRun, markErr := s.repo.UpdateRunControlStatusWithExecutionGuarded(
+			ctx,
+			request.OwnerUserID,
+			run.RunID,
+			protocol.WorkflowRunStatusCancelled,
+			reason,
+			&now,
+			true,
+			execution,
+			protocol.WorkflowEvent{},
+			workflowRunTransitionGuard(
+				*run,
+				protocol.WorkflowRunStatusQueued,
+				protocol.WorkflowRunStatusRunning,
+				protocol.WorkflowRunStatusPaused,
+			),
+		)
+		if markErr != nil {
+			return s.resolveWorkflowRunTransitionConflict(ctx, *run, markErr)
+		}
+		if markedRun != nil {
+			run = markedRun
 		}
 		childCancelResult = s.cancelWorkflowChildRuns(ctx, request.OwnerUserID, childRunIDs, reason, visited)
+		currentRun, reloadErr := s.reloadWorkflowRun(ctx, *run)
+		if reloadErr != nil {
+			return nil, reloadErr
+		}
+		run = &currentRun
 	}
 	event := protocol.WorkflowEvent{
 		EventID:   s.idFactory("wfe"),
@@ -85,7 +137,26 @@ func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request p
 		},
 		CreatedAt: now,
 	}
-	updatedRun, err := s.repo.UpdateRunControlStatus(ctx, request.OwnerUserID, run.RunID, protocol.WorkflowRunStatusCancelled, reason, &now, true, event)
+	execution = workflowRunExecutionSnapshot(*run)
+	execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
+	execution.WaitingHumanCheckpoints = nil
+	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusCancelled, protocol.WorkflowRunTerminalKindControl, event, reason)
+	execution.UpdatedAt = now
+	updatedRun, err := s.repo.UpdateRunControlStatusWithExecutionGuarded(
+		ctx,
+		request.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusCancelled,
+		reason,
+		&now,
+		true,
+		execution,
+		event,
+		workflowRunTransitionGuard(*run),
+	)
+	if err != nil {
+		return s.resolveWorkflowRunTransitionConflict(ctx, *run, err)
+	}
 	if updatedRun != nil {
 		*updatedRun = workflowRunWithRecovery(*updatedRun)
 		s.notifyWorkflowRunChanged(ctx, "run_cancelled", *updatedRun)

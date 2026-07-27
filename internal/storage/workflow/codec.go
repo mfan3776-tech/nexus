@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/nexus-research-lab/nexus/internal/protocol"
 )
 
 func marshalMap(value map[string]any) string {
@@ -51,6 +53,45 @@ func parseStringSlice(raw string) []string {
 		return nil
 	}
 	return result
+}
+
+func marshalExecutionSnapshot(value *protocol.WorkflowRunExecutionSnapshot) string {
+	if value == nil || value.Version <= 0 {
+		return "{}"
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return "{}"
+	}
+	return string(payload)
+}
+
+func parseExecutionSnapshot(raw string) *protocol.WorkflowRunExecutionSnapshot {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" || raw == "null" {
+		return nil
+	}
+	var result protocol.WorkflowRunExecutionSnapshot
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || result.Version <= 0 {
+		return nil
+	}
+	result.UpdatedAt = result.UpdatedAt.UTC()
+	if result.Script.StateCaptured && result.Script.State == nil {
+		result.Script.State = map[string]any{}
+	}
+	if result.Script.Failure != nil {
+		result.Script.Failure.FailedAt = result.Script.Failure.FailedAt.UTC()
+		if result.Script.Failure.StateCaptured && result.Script.Failure.State == nil {
+			result.Script.Failure.State = map[string]any{}
+		}
+	}
+	if result.FinalResult != nil {
+		result.FinalResult.CompletedAt = result.FinalResult.CompletedAt.UTC()
+	}
+	if result.Terminal != nil {
+		result.Terminal.OccurredAt = result.Terminal.OccurredAt.UTC()
+	}
+	return &result
 }
 
 func workflowStoreString(value any) string {
