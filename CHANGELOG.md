@@ -162,6 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed late or replayed Room task events mutating terminal Workflow node attempts after cancel/success/failure; task callbacks now commit through an owner-scoped run-revision and node-prestate guard, use deterministic source-event identities, keep the first terminal attempt result, and never rebind an old task to a retry attempt.
 - Fixed server-start Workflow recovery pagination to use an immutable `created_at/run_id` scan window, so an unseen active run cannot disappear from the current recovery pass when task, heartbeat, or control activity changes its `updated_at`; runs created after the scan boundary remain deferred to the next pass.
 - Fixed long Workflow runs losing current state, phase, human checkpoint, failed-script retry eligibility, or final result after bounded audit-event windows; stale script/node transitions can no longer overwrite a newer cancel, resume, or retry snapshot, concurrent HTTP controls now return `409 Conflict`, and startup recovery drains every stable cursor page instead of stopping after the first 100 runs.
 - Fixed Docker startup crashing when legacy or runtime JSON settings were `null`; empty JSON values now normalize to an empty object while invalid non-object configuration remains rejected.

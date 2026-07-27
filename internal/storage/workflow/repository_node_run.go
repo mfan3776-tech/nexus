@@ -1,3 +1,6 @@
+// INPUT: Owner-scoped Workflow node attempts, Room task lifecycle updates, and expected run revisions.
+// OUTPUT: Transactional node/run/event mutations that preserve terminal truth and task-event idempotency.
+// POS: Workflow node-attempt persistence and the linearization boundary for asynchronous task callbacks.
 package workflow
 
 import (
@@ -14,9 +17,10 @@ func (r *Repository) ApplyNodeRunTaskUpdate(ctx context.Context, update NodeRunT
 	if r == nil || r.db == nil {
 		return nil, nil
 	}
+	update.OwnerUserID = strings.TrimSpace(update.OwnerUserID)
 	update.RunID = strings.TrimSpace(update.RunID)
 	update.TaskID = strings.TrimSpace(update.TaskID)
-	if update.RunID == "" || update.TaskID == "" {
+	if update.OwnerUserID == "" || update.RunID == "" || update.TaskID == "" {
 		return nil, nil
 	}
 	if update.Status == "" {
@@ -34,7 +38,25 @@ func (r *Repository) ApplyNodeRunTaskUpdate(ctx context.Context, update NodeRunT
 		}
 	}()
 
-	nodeRunID, err := r.findNodeRunIDForTask(ctx, tx, update.RunID, update.TaskID, update.PreferredNodeRunID, update.PreferredNodeKey)
+	if eventID := strings.TrimSpace(update.Event.EventID); eventID != "" {
+		exists, existsErr := r.workflowRunEventExistsTx(ctx, tx, update.OwnerUserID, update.RunID, eventID)
+		if existsErr != nil {
+			return nil, existsErr
+		}
+		if exists {
+			return nil, nil
+		}
+	}
+
+	nodeRunID, err := r.findNodeRunIDForTask(
+		ctx,
+		tx,
+		update.OwnerUserID,
+		update.RunID,
+		update.TaskID,
+		update.PreferredNodeRunID,
+		update.PreferredNodeKey,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +65,21 @@ func (r *Repository) ApplyNodeRunTaskUpdate(ctx context.Context, update NodeRunT
 	}
 
 	updatedAt := time.Now().UTC()
+	runQuery := `UPDATE workflow_runs SET
+    updated_at = ` + r.bind(1) + `
+WHERE owner_user_id = ` + r.bind(2) + ` AND run_id = ` + r.bind(3)
+	guardClause, guardArgs := r.runTransitionGuardClause(4, &update.Guard)
+	runQuery += guardClause
+	runArgs := []any{updatedAt, update.OwnerUserID, update.RunID}
+	runArgs = append(runArgs, guardArgs...)
+	runResult, err := tx.ExecContext(ctx, runQuery, runArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowTransitionRowsAffected(runResult, true); err != nil {
+		return nil, err
+	}
+
 	hasOutput := len(update.Output) > 0
 	hasError := strings.TrimSpace(update.Error) != ""
 	query := `UPDATE workflow_node_runs SET
@@ -54,7 +91,16 @@ func (r *Repository) ApplyNodeRunTaskUpdate(ctx context.Context, update NodeRunT
     started_at = COALESCE(started_at, ` + r.bind(8) + `),
     finished_at = COALESCE(` + r.bind(9) + `, finished_at),
     updated_at = ` + r.bind(10) + `
-WHERE node_run_id = ` + r.bind(11)
+WHERE run_id = ` + r.bind(11) + `
+  AND node_run_id = ` + r.bind(12) + `
+  AND status IN (` + r.bind(13) + `, ` + r.bind(14) + `)
+  AND (task_id IS NULL OR task_id = ` + r.bind(15) + `)
+  AND EXISTS (
+      SELECT 1
+      FROM workflow_runs
+      WHERE workflow_runs.run_id = workflow_node_runs.run_id
+        AND workflow_runs.owner_user_id = ` + r.bind(16) + `
+  )`
 	result, err := tx.ExecContext(
 		ctx,
 		query,
@@ -68,13 +114,22 @@ WHERE node_run_id = ` + r.bind(11)
 		nullableTime(update.StartedAt),
 		nullableTime(update.FinishedAt),
 		updatedAt,
+		update.RunID,
 		nodeRunID,
+		protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning,
+		update.TaskID,
+		update.OwnerUserID,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if err = requireWorkflowRowsAffected(result); err != nil {
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
 		return nil, err
+	}
+	if rowsAffected == 0 {
+		return nil, nil
 	}
 
 	nodeRun, err := r.getNodeRunByIDTx(ctx, tx, nodeRunID)
@@ -103,6 +158,33 @@ WHERE node_run_id = ` + r.bind(11)
 	}
 	committed = true
 	return &nodeRun, nil
+}
+
+func (r *Repository) workflowRunEventExistsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	ownerUserID string,
+	runID string,
+	eventID string,
+) (bool, error) {
+	var exists int
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT 1
+FROM workflow_events AS event
+JOIN workflow_runs AS run ON run.run_id = event.run_id
+WHERE event.event_id = `+r.bind(1)+`
+  AND event.run_id = `+r.bind(2)+`
+  AND run.owner_user_id = `+r.bind(3)+`
+LIMIT 1`,
+		strings.TrimSpace(eventID),
+		strings.TrimSpace(runID),
+		strings.TrimSpace(ownerUserID),
+	).Scan(&exists)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // CreateDynamicNodeRun 创建脚本运行期 fan-out 出来的节点尝试。
@@ -576,77 +658,140 @@ WHERE owner_user_id = ` + r.bind(5) + ` AND run_id = ` + r.bind(6)
 	return r.GetRun(ctx, ownerUserID, runID)
 }
 
-func (r *Repository) findNodeRunIDForTask(ctx context.Context, tx *sql.Tx, runID string, taskID string, preferredNodeRunID string, preferredNodeKey string) (string, error) {
-	var nodeRunID string
-	err := tx.QueryRowContext(
+type nodeRunTaskTarget struct {
+	NodeRunID string
+	NodeKey   string
+	TaskID    string
+	Status    protocol.WorkflowNodeRunStatus
+}
+
+func (target nodeRunTaskTarget) activeForTask(taskID string) bool {
+	return workflowNodeRunStatusAcceptsTaskUpdate(target.Status) &&
+		(target.TaskID == "" || target.TaskID == strings.TrimSpace(taskID))
+}
+
+func workflowNodeRunStatusAcceptsTaskUpdate(status protocol.WorkflowNodeRunStatus) bool {
+	return status == protocol.WorkflowNodeRunStatusPending || status == protocol.WorkflowNodeRunStatusRunning
+}
+
+func (r *Repository) findNodeRunIDForTask(
+	ctx context.Context,
+	tx *sql.Tx,
+	ownerUserID string,
+	runID string,
+	taskID string,
+	preferredNodeRunID string,
+	preferredNodeKey string,
+) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	preferredNodeRunID = strings.TrimSpace(preferredNodeRunID)
+	preferredNodeKey = strings.TrimSpace(preferredNodeKey)
+
+	target, found, err := r.findNodeRunTaskTarget(
 		ctx,
-		`SELECT node_run_id
-FROM workflow_node_runs
-WHERE run_id = `+r.bind(1)+` AND task_id = `+r.bind(2)+`
-ORDER BY created_at ASC, node_key ASC, attempt ASC
-LIMIT 1`,
+		tx,
+		`node_run.task_id = `+r.bind(3)+`
+ORDER BY node_run.created_at ASC, node_run.node_key ASC, node_run.attempt ASC`,
+		ownerUserID,
 		runID,
 		taskID,
-	).Scan(&nodeRunID)
-	if err == nil {
-		return nodeRunID, nil
-	}
-	if err != sql.ErrNoRows {
+	)
+	if err != nil {
 		return "", err
 	}
+	if found {
+		if !target.activeForTask(taskID) ||
+			(preferredNodeRunID != "" && target.NodeRunID != preferredNodeRunID) ||
+			(preferredNodeKey != "" && target.NodeKey != preferredNodeKey) {
+			return "", nil
+		}
+		return target.NodeRunID, nil
+	}
 
-	preferredNodeRunID = strings.TrimSpace(preferredNodeRunID)
 	if preferredNodeRunID != "" {
-		err = tx.QueryRowContext(
+		target, found, err = r.findNodeRunTaskTarget(
 			ctx,
-			`SELECT node_run_id
-FROM workflow_node_runs
-WHERE run_id = `+r.bind(1)+` AND node_run_id = `+r.bind(2)+` AND task_id IS NULL AND status IN ('pending', 'running')
-LIMIT 1`,
+			tx,
+			`node_run.node_run_id = `+r.bind(3),
+			ownerUserID,
 			runID,
 			preferredNodeRunID,
-		).Scan(&nodeRunID)
-		if err == nil {
-			return nodeRunID, nil
-		}
-		if err != sql.ErrNoRows {
+		)
+		if err != nil || !found || !target.activeForTask(taskID) {
 			return "", err
 		}
+		return target.NodeRunID, nil
 	}
 
-	preferredNodeKey = strings.TrimSpace(preferredNodeKey)
 	if preferredNodeKey != "" {
-		err = tx.QueryRowContext(
+		target, found, err = r.findNodeRunTaskTarget(
 			ctx,
-			`SELECT node_run_id
-FROM workflow_node_runs
-WHERE run_id = `+r.bind(1)+` AND node_key = `+r.bind(2)+` AND task_id IS NULL AND status IN ('pending', 'running')
-ORDER BY attempt DESC, created_at DESC, node_run_id ASC
-LIMIT 1`,
+			tx,
+			`node_run.node_key = `+r.bind(3)+`
+  AND node_run.status IN (`+r.bind(4)+`, `+r.bind(5)+`)
+  AND (node_run.task_id IS NULL OR node_run.task_id = `+r.bind(6)+`)
+ORDER BY node_run.attempt DESC, node_run.created_at DESC, node_run.node_run_id ASC`,
+			ownerUserID,
 			runID,
 			preferredNodeKey,
-		).Scan(&nodeRunID)
-		if err == nil {
-			return nodeRunID, nil
-		}
-		if err != sql.ErrNoRows {
+			protocol.WorkflowNodeRunStatusPending,
+			protocol.WorkflowNodeRunStatusRunning,
+			taskID,
+		)
+		if err != nil || !found {
 			return "", err
 		}
+		return target.NodeRunID, nil
 	}
 
-	err = tx.QueryRowContext(
+	target, found, err = r.findNodeRunTaskTarget(
 		ctx,
-		`SELECT node_run_id
-FROM workflow_node_runs
-WHERE run_id = `+r.bind(1)+` AND task_id IS NULL AND status IN ('pending', 'running')
-ORDER BY created_at ASC, node_key ASC, attempt ASC
-LIMIT 1`,
+		tx,
+		`node_run.status IN (`+r.bind(3)+`, `+r.bind(4)+`)
+  AND node_run.task_id IS NULL
+ORDER BY node_run.created_at ASC, node_run.node_key ASC, node_run.attempt ASC`,
+		ownerUserID,
 		runID,
-	).Scan(&nodeRunID)
-	if err == sql.ErrNoRows {
-		return "", nil
+		protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning,
+	)
+	if err != nil || !found {
+		return "", err
 	}
-	return nodeRunID, err
+	return target.NodeRunID, nil
+}
+
+func (r *Repository) findNodeRunTaskTarget(
+	ctx context.Context,
+	tx *sql.Tx,
+	predicate string,
+	args ...any,
+) (nodeRunTaskTarget, bool, error) {
+	query := `SELECT
+    node_run.node_run_id,
+    node_run.node_key,
+    COALESCE(node_run.task_id, ''),
+    node_run.status
+FROM workflow_node_runs AS node_run
+JOIN workflow_runs AS run ON run.run_id = node_run.run_id
+WHERE run.owner_user_id = ` + r.bind(1) + `
+  AND node_run.run_id = ` + r.bind(2) + `
+  AND ` + predicate + `
+LIMIT 1`
+	var target nodeRunTaskTarget
+	err := tx.QueryRowContext(ctx, query, args...).Scan(
+		&target.NodeRunID,
+		&target.NodeKey,
+		&target.TaskID,
+		&target.Status,
+	)
+	if err == sql.ErrNoRows {
+		return nodeRunTaskTarget{}, false, nil
+	}
+	if err != nil {
+		return nodeRunTaskTarget{}, false, err
+	}
+	return target, true, nil
 }
 
 func (r *Repository) getNodeRunByIDTx(ctx context.Context, tx *sql.Tx, nodeRunID string) (protocol.WorkflowNodeRun, error) {

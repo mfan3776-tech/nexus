@@ -1076,7 +1076,7 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	service.nowFn = func() time.Time {
 		return time.Date(2026, 7, 3, 15, 0, 0, 0, time.UTC)
 	}
-	ids := []string{"wf-test", "node-test", "wfr-test", "wfe-created", "wfnr-test", "workflow-round-test", "wfe-dispatched", "wfe-node-running", "wfe-node-succeeded"}
+	ids := []string{"wf-test", "node-test", "wfr-test", "wfe-created", "wfnr-test", "workflow-round-test", "wfe-dispatched"}
 	service.idFactory = func(string) string {
 		if len(ids) == 0 {
 			t.Fatal("unexpected id request")
@@ -1104,6 +1104,8 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
 	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
 		return []workflowScriptAgentCall{
 			{
@@ -1190,7 +1192,7 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 		t.Fatal("workflow room request should install event observer")
 	}
 
-	request.EventObserver(ctx, protocol.EventMessage{
+	taskStartedEvent := protocol.EventMessage{
 		EventType:  protocol.EventTypeMessage,
 		SessionKey: run.SessionKey,
 		Data: map[string]any{
@@ -1207,7 +1209,8 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 			},
 		},
 		Timestamp: time.Date(2026, 7, 3, 15, 1, 0, 0, time.UTC).UnixMilli(),
-	})
+	}
+	request.EventObserver(ctx, taskStartedEvent)
 	updatedRun, err := service.GetRun(ctx, "owner-1", run.RunID)
 	if err != nil {
 		t.Fatal(err)
@@ -1218,6 +1221,21 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 		updatedRun.NodeRuns[0].Output["description"] != "Audit release notes" ||
 		updatedRun.NodeRuns[0].Output["goal_id"] != "goal-1" {
 		t.Fatalf("node run after task_started = %+v", updatedRun.NodeRuns)
+	}
+	startedRevision := updatedRun.Revision
+	startedEventSequence := updatedRun.LastEventSequence
+	startedEventCount := len(updatedRun.Events)
+	startedNotificationCount := notifier.actionCounts()["node_task_running"]
+	request.EventObserver(ctx, taskStartedEvent)
+	afterDuplicateStart, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDuplicateStart.Revision != startedRevision ||
+		afterDuplicateStart.LastEventSequence != startedEventSequence ||
+		len(afterDuplicateStart.Events) != startedEventCount ||
+		notifier.actionCounts()["node_task_running"] != startedNotificationCount {
+		t.Fatalf("duplicate task_started changed durable state: %+v", afterDuplicateStart)
 	}
 
 	request.EventObserver(ctx, protocol.EventMessage{
@@ -2015,13 +2033,10 @@ func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 		"wfnr-original",
 		"workflow-round-original",
 		"wfe-dispatched",
-		"wfe-node-running",
-		"wfe-node-failed",
 		"wfnr-retry",
 		"wfe-retry-queued",
 		"workflow-round-retry",
 		"wfe-retry-dispatched",
-		"wfe-retry-node-running",
 	}
 	service.idFactory = func(string) string {
 		if len(ids) == 0 {
@@ -2623,6 +2638,63 @@ func TestWorkflowRunResumesAfterRetriedNodeCompletionWithoutReturnedCallMetadata
 	}
 }
 
+func TestWorkflowRoomTaskEventIDIgnoresObserverFallbackTime(t *testing.T) {
+	firstTime := time.Date(2026, 7, 4, 9, 0, 0, 0, time.UTC)
+	secondTime := firstTime.Add(time.Minute)
+	first := workflowRoomTaskEvent{
+		Subtype:   "task_started",
+		TaskID:    "task-stable-source",
+		Status:    protocol.WorkflowNodeRunStatusRunning,
+		EventTime: firstTime,
+		Output: map[string]any{
+			"message_id": "room-message-stable-source",
+			"event_time": firstTime.Format(time.RFC3339Nano),
+		},
+	}
+	second := first
+	second.EventTime = secondTime
+	second.Output = cloneMap(first.Output)
+	second.Output["event_time"] = secondTime.Format(time.RFC3339Nano)
+	firstSessionSeq := int64(10)
+	secondSessionSeq := int64(11)
+	firstDelivery := protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		EnvelopeID: "delivery-envelope-1",
+		SessionSeq: &firstSessionSeq,
+		Timestamp:  firstTime.UnixMilli(),
+	}
+	secondDelivery := protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		EnvelopeID: "delivery-envelope-2",
+		SessionSeq: &secondSessionSeq,
+		Timestamp:  secondTime.UnixMilli(),
+	}
+	if firstID, secondID := workflowRoomTaskEventID("run-stable-source", firstDelivery, first),
+		workflowRoomTaskEventID("run-stable-source", secondDelivery, second); firstID != secondID {
+		t.Fatalf("stable source IDs differ across fallback time: %q != %q", firstID, secondID)
+	}
+	changedSourcePayload := second
+	changedSourcePayload.Output = cloneMap(second.Output)
+	changedSourcePayload.Output["patch"] = map[string]any{"summary": "changed"}
+	if firstID, secondID := workflowRoomTaskEventID("run-stable-source", firstDelivery, first),
+		workflowRoomTaskEventID("run-stable-source", secondDelivery, changedSourcePayload); firstID == secondID {
+		t.Fatalf("same source with different semantic payload shares event ID: %q", firstID)
+	}
+
+	delete(first.Output, "message_id")
+	delete(second.Output, "message_id")
+	if firstID, secondID := workflowRoomTaskEventID("run-stable-fallback", firstDelivery, first),
+		workflowRoomTaskEventID("run-stable-fallback", secondDelivery, second); firstID != secondID {
+		t.Fatalf("semantic fallback IDs differ across observer time: %q != %q", firstID, secondID)
+	}
+
+	second.Output["patch"] = map[string]any{"summary": "changed"}
+	if firstID, secondID := workflowRoomTaskEventID("run-stable-fallback", firstDelivery, first),
+		workflowRoomTaskEventID("run-stable-fallback", secondDelivery, second); firstID == secondID {
+		t.Fatalf("different semantic task payloads share event ID: %q", firstID)
+	}
+}
+
 func TestRoomTaskEventBindsWorkflowNodeByMetadata(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -2641,8 +2713,6 @@ func TestRoomTaskEventBindsWorkflowNodeByMetadata(t *testing.T) {
 		"wfe-dispatch-first",
 		"workflow-round-second",
 		"wfe-dispatch-second",
-		"wfe-second",
-		"wfe-first",
 	}
 	service.idFactory = func(string) string {
 		if len(ids) == 0 {
@@ -3281,10 +3351,11 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 
 	finishedAt := time.Date(2026, 7, 3, 19, 1, 0, 0, time.UTC)
 	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-		RunID:      run.RunID,
-		TaskID:     "task-first",
-		SessionKey: run.SessionKey,
-		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		OwnerUserID: run.OwnerUserID,
+		RunID:       run.RunID,
+		TaskID:      "task-first",
+		SessionKey:  run.SessionKey,
+		Status:      protocol.WorkflowNodeRunStatusSucceeded,
 		Output: map[string]any{
 			"workflow_call_key": "resume:first",
 			"patch":             map[string]any{"summary": "facts"},
@@ -3300,6 +3371,7 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 			Message:   "Workflow node task succeeded outside the live observer.",
 			CreatedAt: finishedAt,
 		},
+		Guard: workflowRunTransitionGuard(*run),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -3361,10 +3433,11 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 		t.Fatalf("batch node runs = %+v", batchRun.NodeRuns)
 	}
 	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-		RunID:      batchRun.RunID,
-		TaskID:     "task-batch-first",
-		SessionKey: batchRun.SessionKey,
-		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		OwnerUserID: batchRun.OwnerUserID,
+		RunID:       batchRun.RunID,
+		TaskID:      "task-batch-first",
+		SessionKey:  batchRun.SessionKey,
+		Status:      protocol.WorkflowNodeRunStatusSucceeded,
 		Output: map[string]any{
 			"workflow_call_key": "resume:first",
 			"patch":             map[string]any{"summary": "batch facts"},
@@ -3380,6 +3453,7 @@ func TestResumeRunContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 			Message:   "Workflow node task succeeded outside the live observer.",
 			CreatedAt: finishedAt,
 		},
+		Guard: workflowRunTransitionGuard(*batchRun),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -3481,10 +3555,11 @@ func TestCreateRunWithResumeFromRunIDContinuesExistingRun(t *testing.T) {
 	}
 	finishedAt := service.nowFn().Add(time.Minute)
 	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-		RunID:      run.RunID,
-		TaskID:     "task-resume-from-first",
-		SessionKey: run.SessionKey,
-		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		OwnerUserID: run.OwnerUserID,
+		RunID:       run.RunID,
+		TaskID:      "task-resume-from-first",
+		SessionKey:  run.SessionKey,
+		Status:      protocol.WorkflowNodeRunStatusSucceeded,
 		Output: map[string]any{
 			"workflow_call_key": "resume-from:first",
 			"patch":             map[string]any{"summary": "resume facts"},
@@ -3500,6 +3575,7 @@ func TestCreateRunWithResumeFromRunIDContinuesExistingRun(t *testing.T) {
 			Message:   "Workflow node task succeeded before resumeFromRunId.",
 			CreatedAt: finishedAt,
 		},
+		Guard: workflowRunTransitionGuard(*run),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -3933,10 +4009,11 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 
 	finishedAt := time.Date(2026, 7, 3, 20, 1, 0, 0, time.UTC)
 	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-		RunID:      run.RunID,
-		TaskID:     "task-startup-first",
-		SessionKey: run.SessionKey,
-		Status:     protocol.WorkflowNodeRunStatusSucceeded,
+		OwnerUserID: run.OwnerUserID,
+		RunID:       run.RunID,
+		TaskID:      "task-startup-first",
+		SessionKey:  run.SessionKey,
+		Status:      protocol.WorkflowNodeRunStatusSucceeded,
 		Output: map[string]any{
 			"workflow_call_key": "startup:first",
 			"patch":             map[string]any{"summary": "boot facts"},
@@ -3952,6 +4029,7 @@ func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 			Message:   "Workflow node task succeeded before startup recovery.",
 			CreatedAt: finishedAt,
 		},
+		Guard: workflowRunTransitionGuard(*run),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -4215,10 +4293,11 @@ func TestResumeActiveRunsUsesGoalScope(t *testing.T) {
 		}
 		finishedAt := service.nowFn()
 		if _, updateErr := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-			RunID:      run.RunID,
-			TaskID:     "task-" + summary,
-			SessionKey: run.SessionKey,
-			Status:     protocol.WorkflowNodeRunStatusSucceeded,
+			OwnerUserID: run.OwnerUserID,
+			RunID:       run.RunID,
+			TaskID:      "task-" + summary,
+			SessionKey:  run.SessionKey,
+			Status:      protocol.WorkflowNodeRunStatusSucceeded,
 			Output: map[string]any{
 				"workflow_call_key": "scope:first",
 				"patch":             map[string]any{"summary": summary},
@@ -4234,6 +4313,7 @@ func TestResumeActiveRunsUsesGoalScope(t *testing.T) {
 				Message:   "Workflow node task succeeded before scoped recovery.",
 				CreatedAt: finishedAt,
 			},
+			Guard: workflowRunTransitionGuard(*run),
 		}); updateErr != nil {
 			t.Fatal(updateErr)
 		}
@@ -4687,6 +4767,8 @@ func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
 		},
 	}
 	service.SetRoomRunner(room)
+	notifier := &fakeWorkflowChangeNotifier{}
+	service.SetChangeNotifier(notifier)
 	service.scriptExecutor = twoStepResumeScript("pause:first", "pause:second")
 
 	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
@@ -4753,29 +4835,43 @@ func TestPauseRunStopsAutomaticResumeUntilManualResume(t *testing.T) {
 		t.Fatalf("paused run after active resume = %+v", paused)
 	}
 
-	finishedAt := time.Date(2026, 7, 4, 10, 1, 0, 0, time.UTC)
-	if _, err := service.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-		RunID:      run.RunID,
-		TaskID:     "task-pause-first",
+	pausedTaskCompleted := protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
 		SessionKey: run.SessionKey,
-		Status:     protocol.WorkflowNodeRunStatusSucceeded,
-		Output: map[string]any{
-			"workflow_call_key": "pause:first",
-			"patch":             map[string]any{"summary": "paused facts"},
+		Data: map[string]any{
+			"message_id": "task-pause-first-completed",
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-pause-first",
+				"status":  "completed",
+				"patch":   map[string]any{"summary": "paused facts"},
+			},
 		},
-		StartedAt:          &finishedAt,
-		FinishedAt:         &finishedAt,
-		PreferredNodeRunID: run.NodeRuns[0].NodeRunID,
-		Event: protocol.WorkflowEvent{
-			EventID:   service.idFactory("wfe"),
-			RunID:     run.RunID,
-			NodeID:    run.NodeRuns[0].NodeID,
-			EventType: "node_task_succeeded",
-			Message:   "Workflow node task succeeded while paused.",
-			CreatedAt: finishedAt,
-		},
-	}); err != nil {
+		Timestamp: time.Date(2026, 7, 4, 10, 1, 0, 0, time.UTC).UnixMilli(),
+	}
+	beforeTaskNotificationCount := notifier.actionCounts()["node_task_succeeded"]
+	room.requests[0].EventObserver(ctx, pausedTaskCompleted)
+	afterPausedTask, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if afterPausedTask.Status != protocol.WorkflowRunStatusPaused ||
+		len(afterPausedTask.NodeRuns) != 1 ||
+		afterPausedTask.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		notifier.actionCounts()["node_task_succeeded"] != beforeTaskNotificationCount+1 {
+		t.Fatalf("paused task completion = run:%+v notifications:%+v", afterPausedTask, notifier.events)
+	}
+	pausedTaskRevision := afterPausedTask.Revision
+	pausedTaskEventSequence := afterPausedTask.LastEventSequence
+	room.requests[0].EventObserver(ctx, pausedTaskCompleted)
+	afterPausedTaskReplay, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterPausedTaskReplay.Revision != pausedTaskRevision ||
+		afterPausedTaskReplay.LastEventSequence != pausedTaskEventSequence ||
+		notifier.actionCounts()["node_task_succeeded"] != beforeTaskNotificationCount+1 {
+		t.Fatalf("paused task replay changed state: run:%+v notifications:%+v", afterPausedTaskReplay, notifier.events)
 	}
 	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
 		t.Fatal(err)
@@ -5065,6 +5161,40 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 	}
 	if len(room.requests) != 1 {
 		t.Fatalf("room requests after cancelled resume = %d, want 1", len(room.requests))
+	}
+
+	cancelledRevision := cancelled.Revision
+	cancelledEventSequence := cancelled.LastEventSequence
+	cancelledEventCount := len(cancelled.Events)
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"message_id": "late-task-completed-after-workflow-cancel",
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": "task-cancel-first",
+				"status":  "completed",
+				"patch":   map[string]any{"summary": "late success"},
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 11, 2, 0, 0, time.UTC).UnixMilli(),
+	})
+	afterLateTask, err := service.GetRun(ctx, "owner-1", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterLateTask.Status != protocol.WorkflowRunStatusCancelled ||
+		len(afterLateTask.NodeRuns) != 1 ||
+		afterLateTask.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled ||
+		afterLateTask.Revision != cancelledRevision ||
+		afterLateTask.LastEventSequence != cancelledEventSequence ||
+		len(afterLateTask.Events) != cancelledEventCount ||
+		workflowRunEventCount(afterLateTask.Events, "node_task_succeeded") != 0 ||
+		afterLateTask.Execution == nil ||
+		afterLateTask.Execution.Terminal == nil ||
+		afterLateTask.Execution.Terminal.EventID != cancelEvent.EventID {
+		t.Fatalf("late Room task overwrote cancel truth: %+v", afterLateTask)
 	}
 }
 

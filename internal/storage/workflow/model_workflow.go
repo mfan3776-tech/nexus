@@ -1,3 +1,6 @@
+// INPUT: Workflow query filters, durable event windows, and asynchronous task mutation requests.
+// OUTPUT: Semantic storage models shared by Workflow repository operations.
+// POS: Storage-layer contracts; protocol-facing response models remain in internal/protocol.
 package workflow
 
 import (
@@ -29,6 +32,7 @@ type RunEventWindow struct {
 
 // NodeRunTaskUpdate 表示从 Room subagent task 事件反写到 workflow 节点尝试的状态变更。
 type NodeRunTaskUpdate struct {
+	OwnerUserID        string
 	RunID              string
 	PreferredNodeRunID string
 	PreferredNodeKey   string
@@ -40,4 +44,5 @@ type NodeRunTaskUpdate struct {
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	Event              protocol.WorkflowEvent
+	Guard              RunTransitionGuard
 }

@@ -140,18 +140,23 @@ func TestRepositoryWorkflowDefinitionAndRun(t *testing.T) {
 	}
 	startedAt := now.Add(time.Minute)
 	nodeRun, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
-		RunID:      "run-1",
-		TaskID:     "task-1",
-		SessionKey: "room:group:conversation-1",
-		Status:     protocol.WorkflowNodeRunStatusRunning,
-		Output:     map[string]any{"description": "Discover evidence"},
-		StartedAt:  &startedAt,
+		OwnerUserID: "owner-1",
+		RunID:       "run-1",
+		TaskID:      "task-1",
+		SessionKey:  "room:group:conversation-1",
+		Status:      protocol.WorkflowNodeRunStatusRunning,
+		Output:      map[string]any{"description": "Discover evidence"},
+		StartedAt:   &startedAt,
 		Event: protocol.WorkflowEvent{
 			EventID:   "event-2",
 			RunID:     "run-1",
 			EventType: "node_task_running",
 			Message:   "running",
 			CreatedAt: startedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: createdRun.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{createdRun.Status},
 		},
 	})
 	if err != nil {
@@ -687,11 +692,16 @@ func TestRepositoryEventlessAggregateMutationsAdvanceRevisionOnce(t *testing.T) 
 
 	startedAt := now.Add(time.Minute)
 	if _, err = repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
 		RunID:              run.RunID,
 		TaskID:             "task-eventless",
 		Status:             protocol.WorkflowNodeRunStatusRunning,
 		StartedAt:          &startedAt,
 		PreferredNodeRunID: nodeRun.NodeRunID,
+		Guard: RunTransitionGuard{
+			ExpectedRevision: updated.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{updated.Status},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -913,6 +923,374 @@ func TestRepositoryGuardedSnapshotTransitionRejectsStaleRevision(t *testing.T) {
 		after.Execution.Terminal.EventID != cancelEvent.EventID ||
 		staleEventStored {
 		t.Fatalf("stale transition overwrote cancellation: %+v", after)
+	}
+}
+
+func TestRepositoryGuardedTaskUpdatePreservesCancelledTerminalTruth(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 4, 18, 0, 0, 0, time.UTC)
+	run, nodeRun := createRepositoryRunFixture(t, repository, "task-cancel-guard", "owner-task-cancel", now, true)
+
+	startedAt := now.Add(time.Second)
+	_, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-cancel-guard",
+		Status:             protocol.WorkflowNodeRunStatusRunning,
+		StartedAt:          &startedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-cancel-guard-started",
+			RunID:     run.RunID,
+			EventType: "node_task_running",
+			CreatedAt: startedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	advanced, err := repository.UpdateRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		running.Status,
+		running.Summary,
+		running.Error,
+		running.StartedAt,
+		running.FinishedAt,
+		protocol.WorkflowEvent{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleProgressAt := now.Add(2 * time.Second)
+	_, err = repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-cancel-guard",
+		Status:             protocol.WorkflowNodeRunStatusRunning,
+		StartedAt:          &staleProgressAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-cancel-guard-stale-progress",
+			RunID:     run.RunID,
+			EventType: "node_task_running",
+			CreatedAt: staleProgressAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: running.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{running.Status},
+		},
+	})
+	if !errors.Is(err, ErrRunTransitionConflict) {
+		t.Fatalf("stale active task update error = %v", err)
+	}
+
+	cancelledAt := now.Add(3 * time.Second)
+	cancelEvent := protocol.WorkflowEvent{
+		EventID:   "task-cancel-guard-cancelled",
+		RunID:     run.RunID,
+		EventType: "run_cancelled",
+		CreatedAt: cancelledAt,
+	}
+	cancelExecution := &protocol.WorkflowRunExecutionSnapshot{
+		Version: 2,
+		Script: protocol.WorkflowRunScriptSnapshot{
+			Status:  protocol.WorkflowRunScriptStatusCancelled,
+			Attempt: 1,
+		},
+		Terminal: &protocol.WorkflowRunTerminalSnapshot{
+			Status:     protocol.WorkflowRunStatusCancelled,
+			Kind:       protocol.WorkflowRunTerminalKindControl,
+			EventID:    cancelEvent.EventID,
+			OccurredAt: cancelEvent.CreatedAt,
+		},
+		UpdatedAt: cancelledAt,
+	}
+	cancelled, err := repository.UpdateRunControlStatusWithExecutionGuarded(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		protocol.WorkflowRunStatusCancelled,
+		"cancel wins",
+		&cancelledAt,
+		true,
+		cancelExecution,
+		cancelEvent,
+		RunTransitionGuard{
+			ExpectedRevision: advanced.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{advanced.Status},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	finishedAt := now.Add(4 * time.Second)
+	lateNode, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-cancel-guard",
+		Status:             protocol.WorkflowNodeRunStatusSucceeded,
+		FinishedAt:         &finishedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-cancel-guard-late-success",
+			RunID:     run.RunID,
+			EventType: "node_task_succeeded",
+			CreatedAt: finishedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: running.Revision,
+			AllowedStatuses: []protocol.WorkflowRunStatus{
+				protocol.WorkflowRunStatusQueued,
+				protocol.WorkflowRunStatusRunning,
+				protocol.WorkflowRunStatusPaused,
+			},
+		},
+	})
+	if err != nil || lateNode != nil {
+		t.Fatalf("late task update = node:%+v err:%v", lateNode, err)
+	}
+
+	after, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != protocol.WorkflowRunStatusCancelled ||
+		len(after.NodeRuns) != 1 ||
+		after.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled ||
+		after.Revision != cancelled.Revision ||
+		after.LastEventSequence != cancelled.LastEventSequence ||
+		len(after.Events) != len(cancelled.Events) ||
+		after.Execution == nil ||
+		after.Execution.Terminal == nil ||
+		after.Execution.Terminal.EventID != cancelEvent.EventID {
+		t.Fatalf("late task update changed cancelled truth: %+v", after)
+	}
+	for _, event := range after.Events {
+		if event.EventID == "task-cancel-guard-late-success" {
+			t.Fatalf("late task event was persisted: %+v", event)
+		}
+	}
+
+	wrongOwnerNode, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        "other-owner",
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-cancel-guard",
+		Status:             protocol.WorkflowNodeRunStatusRunning,
+		Guard: RunTransitionGuard{
+			ExpectedRevision: cancelled.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{protocol.WorkflowRunStatusCancelled},
+		},
+	})
+	if err != nil || wrongOwnerNode != nil {
+		t.Fatalf("wrong-owner task update = node:%+v err:%v", wrongOwnerNode, err)
+	}
+}
+
+func TestRepositoryTaskUpdateIsIdempotentAndFirstTerminalWins(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 4, 18, 30, 0, 0, time.UTC)
+	run, nodeRun := createRepositoryRunFixture(t, repository, "task-idempotency", "owner-task-idempotency", now, true)
+	startedAt := now.Add(time.Second)
+	startUpdate := NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-idempotency",
+		Status:             protocol.WorkflowNodeRunStatusRunning,
+		StartedAt:          &startedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-idempotency-started",
+			RunID:     run.RunID,
+			EventType: "node_task_running",
+			CreatedAt: startedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	}
+	if _, err := repository.ApplyNodeRunTaskUpdate(ctx, startUpdate); err != nil {
+		t.Fatal(err)
+	}
+	afterStart, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUpdate.Guard.ExpectedRevision = afterStart.Revision
+	duplicate, err := repository.ApplyNodeRunTaskUpdate(ctx, startUpdate)
+	if err != nil || duplicate != nil {
+		t.Fatalf("duplicate running update = node:%+v err:%v", duplicate, err)
+	}
+	afterDuplicate, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDuplicate.Revision != afterStart.Revision ||
+		afterDuplicate.LastEventSequence != afterStart.LastEventSequence ||
+		len(afterDuplicate.Events) != len(afterStart.Events) {
+		t.Fatalf("duplicate running update changed run: %+v", afterDuplicate)
+	}
+
+	finishedAt := now.Add(2 * time.Second)
+	successUpdate := NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: nodeRun.NodeRunID,
+		TaskID:             "task-idempotency",
+		Status:             protocol.WorkflowNodeRunStatusSucceeded,
+		FinishedAt:         &finishedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-idempotency-succeeded",
+			RunID:     run.RunID,
+			EventType: "node_task_succeeded",
+			CreatedAt: finishedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: afterStart.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{afterStart.Status},
+		},
+	}
+	if _, err := repository.ApplyNodeRunTaskUpdate(ctx, successUpdate); err != nil {
+		t.Fatal(err)
+	}
+	afterSuccess, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	successUpdate.Guard.ExpectedRevision = afterSuccess.Revision
+	duplicate, err = repository.ApplyNodeRunTaskUpdate(ctx, successUpdate)
+	if err != nil || duplicate != nil {
+		t.Fatalf("duplicate terminal update = node:%+v err:%v", duplicate, err)
+	}
+	conflictingUpdate := successUpdate
+	conflictingUpdate.Status = protocol.WorkflowNodeRunStatusFailed
+	conflictingUpdate.Error = "late failure"
+	conflictingUpdate.Event = protocol.WorkflowEvent{
+		EventID:   "task-idempotency-late-failed",
+		RunID:     run.RunID,
+		EventType: "node_task_failed",
+		CreatedAt: now.Add(3 * time.Second),
+	}
+	conflicting, err := repository.ApplyNodeRunTaskUpdate(ctx, conflictingUpdate)
+	if err != nil || conflicting != nil {
+		t.Fatalf("conflicting terminal update = node:%+v err:%v", conflicting, err)
+	}
+	afterTerminalReplay, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterTerminalReplay.NodeRuns) != 1 ||
+		afterTerminalReplay.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusSucceeded ||
+		afterTerminalReplay.Revision != afterSuccess.Revision ||
+		afterTerminalReplay.LastEventSequence != afterSuccess.LastEventSequence ||
+		len(afterTerminalReplay.Events) != len(afterSuccess.Events) {
+		t.Fatalf("terminal replay changed first result: %+v", afterTerminalReplay)
+	}
+}
+
+func TestRepositoryTaskUpdateDoesNotRebindTerminalAttemptToRetry(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 4, 19, 0, 0, 0, time.UTC)
+	run, firstAttempt := createRepositoryRunFixture(t, repository, "task-retry-isolation", "owner-task-retry", now, true)
+	failedAt := now.Add(time.Second)
+	failedRun, err := repository.UpdateNodeRunStatus(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		firstAttempt.NodeRunID,
+		protocol.WorkflowNodeRunStatusFailed,
+		"first attempt failed before task binding",
+		&failedAt,
+		&failedAt,
+		protocol.WorkflowRunStatusRunning,
+		nil,
+		protocol.WorkflowEvent{
+			EventID:   "task-retry-isolation-failed",
+			RunID:     run.RunID,
+			EventType: "node_failed",
+			CreatedAt: failedAt,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryAttempt := protocol.WorkflowNodeRun{
+		NodeRunID:    "task-retry-isolation-node-run-2",
+		RunID:        run.RunID,
+		NodeID:       firstAttempt.NodeID,
+		NodeKey:      firstAttempt.NodeKey,
+		Attempt:      2,
+		Status:       protocol.WorkflowNodeRunStatusPending,
+		ExecutorType: firstAttempt.ExecutorType,
+		CreatedAt:    now.Add(2 * time.Second),
+		UpdatedAt:    now.Add(2 * time.Second),
+	}
+	withRetry, err := repository.CreateNodeRunRetry(
+		ctx,
+		run.OwnerUserID,
+		retryAttempt,
+		protocol.WorkflowEvent{
+			EventID:   "task-retry-isolation-retry",
+			RunID:     run.RunID,
+			EventType: "node_retry_started",
+			CreatedAt: retryAttempt.CreatedAt,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateStartedAt := now.Add(3 * time.Second)
+	late, err := repository.ApplyNodeRunTaskUpdate(ctx, NodeRunTaskUpdate{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		PreferredNodeRunID: firstAttempt.NodeRunID,
+		TaskID:             "task-from-terminal-attempt",
+		Status:             protocol.WorkflowNodeRunStatusRunning,
+		StartedAt:          &lateStartedAt,
+		Event: protocol.WorkflowEvent{
+			EventID:   "task-retry-isolation-late-start",
+			RunID:     run.RunID,
+			EventType: "node_task_running",
+			CreatedAt: lateStartedAt,
+		},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: withRetry.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{withRetry.Status},
+		},
+	})
+	if err != nil || late != nil {
+		t.Fatalf("late old-attempt update = node:%+v err:%v failedRun:%+v", late, err, failedRun)
+	}
+	after, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != withRetry.Revision ||
+		after.LastEventSequence != withRetry.LastEventSequence ||
+		len(after.NodeRuns) != 2 {
+		t.Fatalf("late old-attempt update changed run: %+v", after)
+	}
+	for _, candidate := range after.NodeRuns {
+		if candidate.NodeRunID == retryAttempt.NodeRunID &&
+			(candidate.Status != protocol.WorkflowNodeRunStatusPending || candidate.TaskID != "") {
+			t.Fatalf("retry attempt was rebound by old task: %+v", candidate)
+		}
 	}
 }
 

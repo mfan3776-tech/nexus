@@ -1,7 +1,13 @@
+// INPUT: Room runtime task lifecycle events and their owner-scoped Workflow run/attempt identity.
+// OUTPUT: Idempotent durable task updates plus post-commit Workflow notifications and continuation.
+// POS: Async Room task callback adapter; storage owns the revision/terminal-truth linearization point.
 package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -41,61 +47,151 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 		if !workflowRoomTaskEventMatchesRun(run, taskEvent, preferred) {
 			return
 		}
-		currentRun, err := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
-		if err != nil || currentRun == nil || currentRun.Status == protocol.WorkflowRunStatusCancelled {
+		updatedRun, updatedNodeRun := s.persistRoomWorkflowTaskEvent(ctx, run, event, taskEvent, preferred)
+		if updatedRun == nil || updatedNodeRun == nil || strings.TrimSpace(updatedNodeRun.NodeRunID) == "" {
 			return
 		}
-		taskEvent = workflowRoomTaskEventWithSchemaValidation(*currentRun, taskEvent, preferred)
-		startedAt := taskEvent.EventTime
-		var finishedAt *time.Time
-		if workflowNodeRunStatusTerminal(taskEvent.Status) {
-			finishedAt = &startedAt
-		}
-		workflowEvent := protocol.WorkflowEvent{
-			EventID:   s.idFactory("wfe"),
-			RunID:     run.RunID,
-			EventType: workflowNodeTaskEventType(taskEvent.Status),
-			Message:   workflowNodeTaskMessage(taskEvent),
-			Payload:   taskEvent.Output,
-			CreatedAt: taskEvent.EventTime,
-		}
-		updatedNodeRun, _ := s.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
-			RunID:              run.RunID,
-			TaskID:             taskEvent.TaskID,
-			SessionKey:         workflowFirstNonEmpty(event.SessionKey, run.SessionKey),
-			Status:             taskEvent.Status,
-			Output:             taskEvent.Output,
-			Error:              taskEvent.Error,
-			StartedAt:          &startedAt,
-			FinishedAt:         finishedAt,
-			Event:              workflowEvent,
-			PreferredNodeRunID: workflowFirstNonEmpty(taskEvent.NodeRunID, preferred),
-			PreferredNodeKey:   taskEvent.NodeKey,
-		})
-		if updatedNodeRun != nil &&
-			(strings.TrimSpace(updatedNodeRun.NodeRunID) != "") {
-			updatedRun, updatedRunErr := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
-			if updatedRunErr != nil || updatedRun == nil {
+		s.notifyWorkflowNodeRunChanged(ctx, workflowNodeTaskEventType(updatedNodeRun.Status), *updatedRun, *updatedNodeRun)
+		if workflowNodeRunStatusTerminal(updatedNodeRun.Status) {
+			if !workflowRunStatusAutoResumable(updatedRun.Status) {
 				return
 			}
-			s.notifyWorkflowNodeRunChanged(ctx, workflowNodeTaskEventType(updatedNodeRun.Status), *updatedRun, *updatedNodeRun)
-			if workflowNodeRunStatusTerminal(updatedNodeRun.Status) {
-				if !workflowRunStatusAutoResumable(updatedRun.Status) {
-					return
-				}
-				if s.autoRetryWorkflowNodeRun(ctx, run.OwnerUserID, run.RunID, *updatedNodeRun) {
-					return
-				}
-				if workflowNodeRunCallKey(*updatedNodeRun) != "" {
-					_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
-						ResumeEvent: &workflowResumeEvent{
-							Source: "room_task_update",
-						},
-					})
-				}
+			if s.autoRetryWorkflowNodeRun(ctx, run.OwnerUserID, run.RunID, *updatedNodeRun) {
+				return
+			}
+			if workflowNodeRunCallKey(*updatedNodeRun) != "" {
+				_, _ = s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+					ResumeEvent: &workflowResumeEvent{
+						Source: "room_task_update",
+					},
+				})
 			}
 		}
 	}
+}
+
+func (s *Service) persistRoomWorkflowTaskEvent(
+	ctx context.Context,
+	run protocol.WorkflowRun,
+	event protocol.EventMessage,
+	taskEvent workflowRoomTaskEvent,
+	preferredNodeRunID string,
+) (*protocol.WorkflowRun, *protocol.WorkflowNodeRun) {
+	conflictCount := 0
+	for {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
+		currentRun, err := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
+		if err != nil || currentRun == nil || workflowRunStatusTerminal(currentRun.Status) {
+			return nil, nil
+		}
+		validatedTaskEvent := workflowRoomTaskEventWithSchemaValidation(*currentRun, taskEvent, preferredNodeRunID)
+		startedAt := validatedTaskEvent.EventTime
+		var finishedAt *time.Time
+		if workflowNodeRunStatusTerminal(validatedTaskEvent.Status) {
+			finishedAt = &startedAt
+		}
+		workflowEvent := protocol.WorkflowEvent{
+			EventID:   workflowRoomTaskEventID(run.RunID, event, validatedTaskEvent),
+			RunID:     run.RunID,
+			EventType: workflowNodeTaskEventType(validatedTaskEvent.Status),
+			Message:   workflowNodeTaskMessage(validatedTaskEvent),
+			Payload:   validatedTaskEvent.Output,
+			CreatedAt: validatedTaskEvent.EventTime,
+		}
+		updatedNodeRun, applyErr := s.repo.ApplyNodeRunTaskUpdate(ctx, workflowstore.NodeRunTaskUpdate{
+			OwnerUserID:        run.OwnerUserID,
+			RunID:              run.RunID,
+			TaskID:             validatedTaskEvent.TaskID,
+			SessionKey:         workflowFirstNonEmpty(event.SessionKey, run.SessionKey),
+			Status:             validatedTaskEvent.Status,
+			Output:             validatedTaskEvent.Output,
+			Error:              validatedTaskEvent.Error,
+			StartedAt:          &startedAt,
+			FinishedAt:         finishedAt,
+			Event:              workflowEvent,
+			PreferredNodeRunID: workflowFirstNonEmpty(validatedTaskEvent.NodeRunID, preferredNodeRunID),
+			PreferredNodeKey:   validatedTaskEvent.NodeKey,
+			Guard: workflowstore.RunTransitionGuard{
+				ExpectedRevision: currentRun.Revision,
+				AllowedStatuses: []protocol.WorkflowRunStatus{
+					protocol.WorkflowRunStatusQueued,
+					protocol.WorkflowRunStatusRunning,
+					protocol.WorkflowRunStatusPaused,
+				},
+			},
+		})
+		if errors.Is(applyErr, workflowstore.ErrRunTransitionConflict) {
+			conflictCount++
+			if !workflowWaitForRoomTaskReconcile(ctx, conflictCount) {
+				return nil, nil
+			}
+			continue
+		}
+		if applyErr != nil || updatedNodeRun == nil {
+			return nil, nil
+		}
+		updatedRun, reloadErr := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
+		if reloadErr != nil || updatedRun == nil || workflowRunStatusTerminal(updatedRun.Status) {
+			return nil, nil
+		}
+		currentNodeRun, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, updatedNodeRun.NodeRunID)
+		if !ok ||
+			currentNodeRun.Status != updatedNodeRun.Status ||
+			currentNodeRun.TaskID != updatedNodeRun.TaskID ||
+			!currentNodeRun.UpdatedAt.Equal(updatedNodeRun.UpdatedAt) {
+			return nil, nil
+		}
+		return updatedRun, &currentNodeRun
+	}
+}
+
+func workflowWaitForRoomTaskReconcile(ctx context.Context, conflictCount int) bool {
+	delay := time.Millisecond
+	for step := 1; step < conflictCount && delay < 25*time.Millisecond; step++ {
+		delay *= 2
+	}
+	if delay > 25*time.Millisecond {
+		delay = 25 * time.Millisecond
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func workflowRoomTaskEventID(runID string, event protocol.EventMessage, taskEvent workflowRoomTaskEvent) string {
+	output := cloneMap(taskEvent.Output)
+	delete(output, "event_time")
+	delete(output, "session_key")
+	fingerprint := map[string]any{
+		"run_id":       strings.TrimSpace(runID),
+		"task_id":      strings.TrimSpace(taskEvent.TaskID),
+		"subtype":      strings.TrimSpace(taskEvent.Subtype),
+		"status":       taskEvent.Status,
+		"status_raw":   strings.TrimSpace(taskEvent.StatusRaw),
+		"workflow_id":  strings.TrimSpace(taskEvent.WorkflowID),
+		"node_run_id":  strings.TrimSpace(taskEvent.NodeRunID),
+		"node_key":     strings.TrimSpace(taskEvent.NodeKey),
+		"error":        strings.TrimSpace(taskEvent.Error),
+		"output":       output,
+		"message_type": event.EventType,
+	}
+	sourceID := workflowFirstNonEmpty(
+		event.MessageID,
+		workflowString(taskEvent.Output["message_id"]),
+	)
+	if sourceID != "" {
+		fingerprint["source_id"] = sourceID
+	}
+	encoded, _ := json.Marshal(fingerprint)
+	digest := sha256.Sum256(encoded)
+	return fmt.Sprintf("wfe-room-%x", digest[:16])
 }
 
 func workflowRoomTaskEventFromRoomEvent(event protocol.EventMessage, fallback time.Time) (workflowRoomTaskEvent, bool) {
