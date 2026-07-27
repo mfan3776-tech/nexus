@@ -86,20 +86,20 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 	if batchSize <= 0 || batchSize > 100 {
 		batchSize = 100
 	}
-	throughUpdatedAt := time.Now().UTC()
-	var afterUpdatedAt *time.Time
+	throughCreatedAt := time.Now().UTC()
+	var afterCreatedAt *time.Time
 	afterRunID := ""
 	resumedCount := 0
 	var firstErr error
 	for {
-		runs, err := s.repo.ListResumableRunsPage(ctx, afterUpdatedAt, afterRunID, throughUpdatedAt, batchSize)
+		runs, err := s.repo.ListResumableRunsPage(ctx, afterCreatedAt, afterRunID, throughCreatedAt, batchSize)
 		if err != nil {
 			return resumedCount, err
 		}
 		if len(runs) == 0 {
 			break
 		}
-		cursorTime := runs[len(runs)-1].UpdatedAt
+		cursorTime := runs[len(runs)-1].CreatedAt
 		cursorRunID := runs[len(runs)-1].RunID
 		for _, run := range runs {
 			if !s.shouldDispatchRoomRun(&run) || !workflowRunStatusAutoResumable(run.Status) {
@@ -123,7 +123,7 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 				resumedCount++
 			}
 		}
-		afterUpdatedAt = &cursorTime
+		afterCreatedAt = &cursorTime
 		afterRunID = cursorRunID
 		if len(runs) < batchSize {
 			break

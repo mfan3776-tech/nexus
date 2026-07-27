@@ -3763,6 +3763,129 @@ func TestRoomExecutorDispatchesRoomNode(t *testing.T) {
 	}
 }
 
+func TestResumeAllActiveRunsKeepsImmutableScanWindowWhileRunsChange(t *testing.T) {
+	ctx := context.Background()
+	service, db := newTestServiceWithDB(t)
+	service.SetRoomRunner(&fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-recovery-window", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	})
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-recovery-window",
+		Scope:       "room",
+		RoomID:      "room-recovery-window",
+		Name:        "recovery-window-flow",
+		Title:       "Recovery window flow",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdAt := time.Now().UTC().Add(-time.Hour)
+	createQueuedRun := func(runID string, runCreatedAt time.Time) {
+		t.Helper()
+		_, createErr := service.repo.CreateRun(ctx, protocol.WorkflowRun{
+			RunID:          runID,
+			WorkflowID:     definition.WorkflowID,
+			OwnerUserID:    definition.OwnerUserID,
+			RoomID:         "room-recovery-window",
+			ConversationID: "conversation-recovery-window",
+			SessionKey:     "room:group:conversation-recovery-window",
+			Status:         protocol.WorkflowRunStatusQueued,
+			Execution:      newWorkflowRunExecutionSnapshot(runCreatedAt),
+			CreatedAt:      runCreatedAt,
+			UpdatedAt:      runCreatedAt,
+		}, protocol.WorkflowEvent{
+			EventID:   runID + "-created",
+			RunID:     runID,
+			EventType: "run_created",
+			CreatedAt: runCreatedAt,
+		}, nil)
+		if createErr != nil {
+			t.Fatal(createErr)
+		}
+	}
+	for index := 0; index < 4; index++ {
+		createQueuedRun(fmt.Sprintf("run-recovery-window-%02d", index), createdAt)
+	}
+
+	mutated := false
+	service.scriptExecutor = func(ctx context.Context, _ protocol.WorkflowDefinition, _ protocol.WorkflowRun) (workflowScriptResult, error) {
+		if !mutated {
+			mutated = true
+			if _, updateErr := db.ExecContext(
+				ctx,
+				"UPDATE workflow_runs SET updated_at = ? WHERE run_id = ?",
+				time.Now().UTC().Add(time.Hour),
+				"run-recovery-window-02",
+			); updateErr != nil {
+				return workflowScriptResult{}, updateErr
+			}
+			cancelledAt := time.Now().UTC()
+			if _, updateErr := service.repo.UpdateRunStatus(
+				ctx,
+				definition.OwnerUserID,
+				"run-recovery-window-03",
+				protocol.WorkflowRunStatusCancelled,
+				"",
+				"",
+				nil,
+				&cancelledAt,
+				protocol.WorkflowEvent{
+					EventID:   "run-recovery-window-03-cancelled",
+					RunID:     "run-recovery-window-03",
+					EventType: "run_cancelled",
+					CreatedAt: cancelledAt,
+				},
+			); updateErr != nil {
+				return workflowScriptResult{}, updateErr
+			}
+			createQueuedRun("run-recovery-window-new", time.Now().UTC().Add(time.Minute))
+		}
+		return workflowScriptResult{Pending: true}, nil
+	}
+
+	resumed, err := service.ResumeAllActiveRuns(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != 3 {
+		t.Fatalf("resumed runs = %d, want 3", resumed)
+	}
+	for _, runID := range []string{
+		"run-recovery-window-00",
+		"run-recovery-window-01",
+		"run-recovery-window-02",
+	} {
+		run, getErr := service.GetRun(ctx, definition.OwnerUserID, runID)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if workflowRunEventCount(run.Events, "script_yielded") != 1 {
+			t.Fatalf("existing run %s was skipped: %+v", runID, run.Events)
+		}
+	}
+	cancelled, err := service.GetRun(ctx, definition.OwnerUserID, "run-recovery-window-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != protocol.WorkflowRunStatusCancelled ||
+		workflowRunEventCount(cancelled.Events, "script_yielded") != 0 {
+		t.Fatalf("terminal run changed during scan: %+v", cancelled)
+	}
+	newRun, err := service.GetRun(ctx, definition.OwnerUserID, "run-recovery-window-new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newRun.Status != protocol.WorkflowRunStatusQueued ||
+		workflowRunEventCount(newRun.Events, "script_yielded") != 0 {
+		t.Fatalf("run created after scan boundary was included: %+v", newRun)
+	}
+}
+
 func TestResumeAllActiveRunsContinuesPersistedWorkflowCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
@@ -10095,6 +10218,7 @@ func newTestServiceWithDB(t *testing.T) (*Service, *sql.DB) {
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00051_workflows.sql")
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00052_workflow_node_runs.sql")
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00053_workflow_run_execution_snapshot.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00054_workflow_resumable_created_cursor.sql")
 	service := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
 	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
 		return workflowScriptResult{}, nil

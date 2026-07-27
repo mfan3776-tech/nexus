@@ -1000,6 +1000,7 @@ func newTestRepository(t *testing.T) *Repository {
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00051_workflows.sql")
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00052_workflow_node_runs.sql")
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00053_workflow_run_execution_snapshot.sql")
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00054_workflow_resumable_created_cursor.sql")
 	return NewRepository(config.Config{DatabaseDriver: "sqlite"}, db)
 }
 

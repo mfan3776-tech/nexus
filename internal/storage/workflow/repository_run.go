@@ -602,25 +602,25 @@ func (r *Repository) ListResumableRuns(ctx context.Context, limit int) ([]protoc
 	return r.ListResumableRunsPage(ctx, nil, "", time.Now().UTC(), limit)
 }
 
-// ListResumableRunsPage 按稳定的 updated_at/run_id 游标读取启动恢复批次。
+// ListResumableRunsPage 按不可变的 created_at/run_id 游标读取固定启动恢复窗口。
 func (r *Repository) ListResumableRunsPage(
 	ctx context.Context,
-	afterUpdatedAt *time.Time,
+	afterCreatedAt *time.Time,
 	afterRunID string,
-	throughUpdatedAt time.Time,
+	throughCreatedAt time.Time,
 	limit int,
 ) ([]protocol.WorkflowRun, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	where := "status IN (" + r.bind(1) + ", " + r.bind(2) + ") AND updated_at <= " + r.bind(3)
-	args := []any{protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning, throughUpdatedAt.UTC()}
-	if afterUpdatedAt != nil {
-		where += " AND (updated_at > " + r.bind(4) + " OR (updated_at = " + r.bind(5) + " AND run_id > " + r.bind(6) + "))"
-		args = append(args, afterUpdatedAt.UTC(), afterUpdatedAt.UTC(), strings.TrimSpace(afterRunID))
-		where += " ORDER BY updated_at ASC, run_id ASC LIMIT " + r.bind(7)
+	where := "status IN (" + r.bind(1) + ", " + r.bind(2) + ") AND created_at <= " + r.bind(3)
+	args := []any{protocol.WorkflowRunStatusQueued, protocol.WorkflowRunStatusRunning, throughCreatedAt.UTC()}
+	if afterCreatedAt != nil {
+		where += " AND (created_at > " + r.bind(4) + " OR (created_at = " + r.bind(5) + " AND run_id > " + r.bind(6) + "))"
+		args = append(args, afterCreatedAt.UTC(), afterCreatedAt.UTC(), strings.TrimSpace(afterRunID))
+		where += " ORDER BY created_at ASC, run_id ASC LIMIT " + r.bind(7)
 	} else {
-		where += " ORDER BY updated_at ASC, run_id ASC LIMIT " + r.bind(4)
+		where += " ORDER BY created_at ASC, run_id ASC LIMIT " + r.bind(4)
 	}
 	args = append(args, limit)
 	rows, err := r.db.QueryContext(
