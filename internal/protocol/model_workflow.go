@@ -1,3 +1,6 @@
+// INPUT: Workflow HTTP, MCP, Room, Goal, and web clients exchanging canonical workflow definitions and runs.
+// OUTPUT: Shared protocol structs, enums, recovery projections, execution snapshots, and dispatch truth.
+// POS: Cross-boundary Workflow contract source consumed by backend services, storage projections, and TS mirrors.
 package protocol
 
 import (
@@ -71,6 +74,26 @@ const (
 	WorkflowNodeRunStatusFailed    WorkflowNodeRunStatus = "failed"
 	WorkflowNodeRunStatusSkipped   WorkflowNodeRunStatus = "skipped"
 	WorkflowNodeRunStatusCancelled WorkflowNodeRunStatus = "cancelled"
+)
+
+// WorkflowDispatchKind 表示 workflow 节点向外部执行面发出的调用类型。
+type WorkflowDispatchKind string
+
+const (
+	WorkflowDispatchKindAgent WorkflowDispatchKind = "agent"
+	WorkflowDispatchKindRoom  WorkflowDispatchKind = "room"
+)
+
+// WorkflowDispatchStatus 表示 durable outbound dispatch 的生命周期状态。
+type WorkflowDispatchStatus string
+
+const (
+	WorkflowDispatchStatusPlanned   WorkflowDispatchStatus = "planned"
+	WorkflowDispatchStatusClaimed   WorkflowDispatchStatus = "claimed"
+	WorkflowDispatchStatusAccepted  WorkflowDispatchStatus = "accepted"
+	WorkflowDispatchStatusSettled   WorkflowDispatchStatus = "settled"
+	WorkflowDispatchStatusAmbiguous WorkflowDispatchStatus = "ambiguous"
+	WorkflowDispatchStatusFailed    WorkflowDispatchStatus = "failed"
 )
 
 // WorkflowExecutorType 表示 workflow 节点的执行主体。
@@ -410,10 +433,37 @@ type WorkflowNodeRun struct {
 	Input        map[string]any        `json:"input,omitempty"`
 	Output       map[string]any        `json:"output,omitempty"`
 	Error        string                `json:"error,omitempty"`
+	Dispatch     *WorkflowDispatch     `json:"dispatch,omitempty"`
 	StartedAt    *time.Time            `json:"started_at,omitempty"`
 	FinishedAt   *time.Time            `json:"finished_at,omitempty"`
 	CreatedAt    time.Time             `json:"created_at"`
 	UpdatedAt    time.Time             `json:"updated_at"`
+}
+
+// WorkflowDispatch 是节点尝试当前 durable outbound dispatch 的 canonical truth。
+type WorkflowDispatch struct {
+	DispatchID         string                 `json:"dispatch_id"`
+	RunID              string                 `json:"run_id"`
+	NodeRunID          string                 `json:"node_run_id"`
+	Kind               WorkflowDispatchKind   `json:"kind"`
+	Epoch              int                    `json:"epoch"`
+	IdempotencyKey     string                 `json:"idempotency_key"`
+	RequestFingerprint string                 `json:"request_fingerprint"`
+	Status             WorkflowDispatchStatus `json:"status"`
+	LeaseOwner         string                 `json:"lease_owner,omitempty"`
+	LeaseExpiresAt     *time.Time             `json:"lease_expires_at,omitempty"`
+	FencingToken       int64                  `json:"fencing_token"`
+	Attempt            int                    `json:"attempt"`
+	RoundID            string                 `json:"round_id,omitempty"`
+	UserMessageID      string                 `json:"user_message_id,omitempty"`
+	ExternalID         string                 `json:"external_id,omitempty"`
+	RedispatchSource   string                 `json:"redispatch_source,omitempty"`
+	Receipt            map[string]any         `json:"receipt,omitempty"`
+	LastError          string                 `json:"last_error,omitempty"`
+	AcceptedAt         *time.Time             `json:"accepted_at,omitempty"`
+	SettledAt          *time.Time             `json:"settled_at,omitempty"`
+	CreatedAt          time.Time              `json:"created_at"`
+	UpdatedAt          time.Time              `json:"updated_at"`
 }
 
 // WorkflowEvent 表示 workflow run 的审计和可视化事件。

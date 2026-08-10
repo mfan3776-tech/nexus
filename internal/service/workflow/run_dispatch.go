@@ -1,9 +1,13 @@
+// INPUT: JS workflow helper calls, persisted node attempts, Room context, and dispatch recovery options.
+// OUTPUT: Agent node scheduling, dynamic node creation, durable dispatch claims, and run progression events.
+// POS: Workflow script execution dispatcher that bridges reusable definitions to Room-backed agent work.
 package workflow
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1257,14 +1261,12 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 	}
 	metadata := workflowNodeCallMetadata(definition, run, nodeRun, call)
 	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
-	if err := s.room.HandleChat(ctx, roomrealtime.ChatRequest{
+	delivery, err := s.deliverWorkflowRoomChat(ctx, run, nodeRun, protocol.WorkflowDispatchKindAgent, roomrealtime.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,
 		ConversationID:       run.ConversationID,
 		Content:              renderRoomNodeInstruction(definition, run, nodeRun, call, metadata),
 		TargetAgentIDs:       targetAgentIDs,
-		RoundID:              s.idFactory("workflow_round"),
-		ClientRequestID:      nodeRun.NodeRunID,
 		BroadcastUserMessage: true,
 		Internal:             true,
 		EventObserver:        s.observeRoomWorkflowEvent(run, nodeRun.NodeRunID),
@@ -1273,8 +1275,24 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 			Purpose:   "workflow_node",
 			Metadata:  metadata,
 		},
-	}); err != nil {
-		return s.recordNodeDispatchFailure(ctx, run, nodeRun, call, err)
+	}, redispatchSource)
+	if err != nil {
+		if errors.Is(err, ErrWorkflowDispatchAmbiguous) ||
+			delivery.Dispatch.Status != protocol.WorkflowDispatchStatusFailed {
+			return &delivery.Run, err
+		}
+		return s.recordNodeDispatchFailure(ctx, delivery.Run, nodeRun, call, err)
+	}
+	if !delivery.Accepted {
+		return &delivery.Run, nil
+	}
+	run = delivery.Run
+	if currentNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+		nodeRun = currentNodeRun
+	}
+	if workflowNodeRunStatusTerminal(nodeRun.Status) ||
+		workflowRunHasDispatchStartedEvent(run, delivery.Dispatch.DispatchID) {
+		return &run, nil
 	}
 	now := s.nowFn()
 	payload := map[string]any{
@@ -1287,6 +1305,11 @@ func (s *Service) dispatchWorkflowNodeAgentCall(
 		"phase":            call.Phase,
 		"agent_type":       call.AgentType,
 		"target_agent_ids": targetAgentIDs,
+		"dispatch_id":      delivery.Dispatch.DispatchID,
+		"dispatch_epoch":   delivery.Dispatch.Epoch,
+		"idempotency_key":  delivery.Dispatch.IdempotencyKey,
+		"round_id":         delivery.Dispatch.RoundID,
+		"user_message_id":  delivery.Dispatch.UserMessageID,
 	}
 	if redispatchSource != "" {
 		payload["redispatch_source"] = redispatchSource

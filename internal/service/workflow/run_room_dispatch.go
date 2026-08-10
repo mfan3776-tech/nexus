@@ -1,7 +1,11 @@
+// INPUT: JS room(...) helper calls, Room identity, persisted node attempts, and recovery dispatch options.
+// OUTPUT: Durable Room node dispatches, Room delivery events, and resume-safe room call results.
+// POS: Workflow Room-node dispatcher that keeps Room synthesis work in the same recovery model as agent nodes.
 package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -106,14 +110,12 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 	}
 	metadata := workflowNodeRoomCallMetadata(definition, run, nodeRun, call)
 	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
-	if err := s.room.HandleChat(ctx, roomrealtime.ChatRequest{
+	delivery, err := s.deliverWorkflowRoomChat(ctx, run, nodeRun, protocol.WorkflowDispatchKindRoom, roomrealtime.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,
 		ConversationID:       run.ConversationID,
 		Content:              renderRoomNodeInstruction(definition, run, nodeRun, workflowRoomCallAsAgentCall(call), metadata),
 		TargetAgentIDs:       targetAgentIDs,
-		RoundID:              s.idFactory("workflow_round"),
-		ClientRequestID:      nodeRun.NodeRunID,
 		BroadcastUserMessage: true,
 		Internal:             true,
 		EventObserver:        s.observeRoomWorkflowEvent(run, nodeRun.NodeRunID),
@@ -122,8 +124,24 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 			Purpose:   "workflow_room_node",
 			Metadata:  metadata,
 		},
-	}); err != nil {
-		return s.recordNodeDispatchFailure(ctx, run, nodeRun, workflowRoomCallAsAgentCall(call), err)
+	}, redispatchSource)
+	if err != nil {
+		if errors.Is(err, ErrWorkflowDispatchAmbiguous) ||
+			delivery.Dispatch.Status != protocol.WorkflowDispatchStatusFailed {
+			return &delivery.Run, err
+		}
+		return s.recordNodeDispatchFailure(ctx, delivery.Run, nodeRun, workflowRoomCallAsAgentCall(call), err)
+	}
+	if !delivery.Accepted {
+		return &delivery.Run, nil
+	}
+	run = delivery.Run
+	if currentNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, nodeRun.NodeRunID); ok {
+		nodeRun = currentNodeRun
+	}
+	if workflowNodeRunStatusTerminal(nodeRun.Status) ||
+		workflowRunHasDispatchStartedEvent(run, delivery.Dispatch.DispatchID) {
+		return &run, nil
 	}
 	now := s.nowFn()
 	payload := map[string]any{
@@ -136,6 +154,11 @@ func (s *Service) dispatchWorkflowNodeRoomCall(
 		"phase":            call.Phase,
 		"agent_type":       workflowScriptRoomMetadata(call, "agent_type"),
 		"target_agent_ids": targetAgentIDs,
+		"dispatch_id":      delivery.Dispatch.DispatchID,
+		"dispatch_epoch":   delivery.Dispatch.Epoch,
+		"idempotency_key":  delivery.Dispatch.IdempotencyKey,
+		"round_id":         delivery.Dispatch.RoundID,
+		"user_message_id":  delivery.Dispatch.UserMessageID,
 	}
 	if redispatchSource != "" {
 		payload["redispatch_source"] = redispatchSource

@@ -1,5 +1,5 @@
-// INPUT: Owner-scoped Workflow node attempts, Room task lifecycle updates, and expected run revisions.
-// OUTPUT: Transactional node/run/event mutations that preserve terminal truth and task-event idempotency.
+// INPUT: Owner-scoped Workflow node attempts, Room task lifecycle updates, accepted dispatch settlements, and expected run revisions.
+// OUTPUT: Transactional node/run/dispatch/event mutations that preserve terminal truth and task-event idempotency.
 // POS: Workflow node-attempt persistence and the linearization boundary for asynchronous task callbacks.
 package workflow
 
@@ -153,11 +153,145 @@ WHERE run_id = ` + r.bind(11) + `
 	} else if err = r.incrementRunRevision(ctx, tx, update.RunID); err != nil {
 		return nil, err
 	}
+	if err = r.settleNodeDispatchForTaskTx(ctx, tx, update, nodeRun); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	committed = true
 	return &nodeRun, nil
+}
+
+func (r *Repository) settleNodeDispatchForTaskTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	update NodeRunTaskUpdate,
+	nodeRun protocol.WorkflowNodeRun,
+) error {
+	if update.DispatchSettlement == nil {
+		return nil
+	}
+	if !workflowNodeRunStatusTerminalForStorage(update.Status) {
+		return ErrNodeDispatchStateConflict
+	}
+	outcome := *update.DispatchSettlement
+	if err := normalizeNodeDispatchOutcome(&outcome); err != nil {
+		return err
+	}
+	if outcome.OwnerUserID != update.OwnerUserID ||
+		outcome.RunID != update.RunID ||
+		outcome.NodeRunID != nodeRun.NodeRunID {
+		return ErrNodeDispatchStateConflict
+	}
+	current, err := r.getNodeDispatchTx(
+		ctx,
+		tx,
+		outcome.OwnerUserID,
+		outcome.RunID,
+		outcome.NodeRunID,
+		outcome.DispatchID,
+	)
+	if err != nil {
+		return err
+	}
+	if err = validateNodeDispatchFence(current, outcome.LeaseOwner, outcome.FencingToken); err != nil {
+		return err
+	}
+	if current.Status == protocol.WorkflowDispatchStatusSettled {
+		return nil
+	}
+	switch current.Status {
+	case protocol.WorkflowDispatchStatusClaimed,
+		protocol.WorkflowDispatchStatusAmbiguous,
+		protocol.WorkflowDispatchStatusAccepted:
+	default:
+		return ErrNodeDispatchStateConflict
+	}
+
+	hasReceipt := len(outcome.Receipt) > 0
+	result, err := tx.ExecContext(
+		ctx,
+		`UPDATE workflow_dispatches SET
+	    status = `+r.bind(1)+`,
+	    lease_expires_at = NULL,
+	    recovery_not_before = NULL,
+	    external_id = COALESCE(NULLIF(`+r.bind(2)+`, ''), external_id),
+	    receipt_json = CASE WHEN `+r.bind(3)+` THEN `+r.bind(4)+` ELSE receipt_json END,
+	    last_error = `+r.bind(5)+`,
+	    accepted_at = COALESCE(accepted_at, `+r.bind(6)+`),
+	    settled_at = COALESCE(settled_at, `+r.bind(7)+`),
+	    updated_at = `+r.bind(8)+`
+WHERE dispatch_id = `+r.bind(9)+`
+  AND run_id = `+r.bind(10)+`
+  AND node_run_id = `+r.bind(11)+`
+  AND fencing_token = `+r.bind(12)+`
+  AND status IN (`+r.bind(13)+`, `+r.bind(14)+`, `+r.bind(15)+`)
+  AND EXISTS (
+      SELECT 1 FROM workflow_runs
+      WHERE workflow_runs.run_id = workflow_dispatches.run_id
+        AND workflow_runs.owner_user_id = `+r.bind(16)+`
+        AND workflow_runs.status IN (`+r.bind(17)+`, `+r.bind(18)+`, `+r.bind(19)+`)
+  )`,
+		protocol.WorkflowDispatchStatusSettled,
+		outcome.ExternalID,
+		hasReceipt,
+		marshalMap(outcome.Receipt),
+		outcome.Error,
+		outcome.OccurredAt,
+		outcome.OccurredAt,
+		outcome.OccurredAt,
+		outcome.DispatchID,
+		outcome.RunID,
+		outcome.NodeRunID,
+		outcome.FencingToken,
+		protocol.WorkflowDispatchStatusClaimed,
+		protocol.WorkflowDispatchStatusAmbiguous,
+		protocol.WorkflowDispatchStatusAccepted,
+		outcome.OwnerUserID,
+		protocol.WorkflowRunStatusQueued,
+		protocol.WorkflowRunStatusRunning,
+		protocol.WorkflowRunStatusPaused,
+	)
+	if err != nil {
+		return err
+	}
+	if err = requireDispatchMutationRowsAffected(result); err != nil {
+		return err
+	}
+	settled, err := r.getNodeDispatchTx(
+		ctx,
+		tx,
+		outcome.OwnerUserID,
+		outcome.RunID,
+		outcome.NodeRunID,
+		outcome.DispatchID,
+	)
+	if err != nil {
+		return err
+	}
+	event := dispatchTransitionEvent(
+		outcome.Event,
+		outcome.RunID,
+		nodeRun.NodeID,
+		settled,
+		"node_dispatch_settled",
+		"Workflow node dispatch settled",
+	)
+	_, err = r.insertEvent(ctx, tx, outcome.RunID, event)
+	return err
+}
+
+func workflowNodeRunStatusTerminalForStorage(status protocol.WorkflowNodeRunStatus) bool {
+	switch status {
+	case protocol.WorkflowNodeRunStatusSucceeded,
+		protocol.WorkflowNodeRunStatusFailed,
+		protocol.WorkflowNodeRunStatusSkipped,
+		protocol.WorkflowNodeRunStatusCancelled:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Repository) workflowRunEventExistsTx(
@@ -431,6 +565,123 @@ WHERE run_id = ` + r.bind(3) + ` AND node_run_id = ` + r.bind(4) + ` AND EXISTS 
 		return nil, err
 	}
 	if err = r.incrementRunRevision(ctx, tx, runID); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	committed = true
+	return r.GetRun(ctx, ownerUserID, runID)
+}
+
+// ReplaceActiveNodeRun atomically fences an active attempt and creates its explicit replacement attempt.
+func (r *Repository) ReplaceActiveNodeRun(
+	ctx context.Context,
+	ownerUserID string,
+	runID string,
+	previousNodeRunID string,
+	replacement protocol.WorkflowNodeRun,
+	reason string,
+	event protocol.WorkflowEvent,
+	guard RunTransitionGuard,
+) (*protocol.WorkflowRun, error) {
+	if r == nil || r.db == nil {
+		return nil, nil
+	}
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	runID = strings.TrimSpace(runID)
+	previousNodeRunID = strings.TrimSpace(previousNodeRunID)
+	replacement.RunID = strings.TrimSpace(replacement.RunID)
+	if ownerUserID == "" || runID == "" || previousNodeRunID == "" ||
+		replacement.NodeRunID == "" || replacement.RunID != runID {
+		return nil, ErrNodeDispatchStateConflict
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	updatedAt := time.Now().UTC()
+	runQuery := `UPDATE workflow_runs SET updated_at = ` + r.bind(1) + `
+WHERE owner_user_id = ` + r.bind(2) + ` AND run_id = ` + r.bind(3)
+	guardClause, guardArgs := r.runTransitionGuardClause(4, &guard)
+	runQuery += guardClause
+	runArgs := []any{updatedAt, ownerUserID, runID}
+	runArgs = append(runArgs, guardArgs...)
+	runResult, err := tx.ExecContext(ctx, runQuery, runArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowTransitionRowsAffected(runResult, true); err != nil {
+		return nil, err
+	}
+
+	var previous protocol.WorkflowNodeRun
+	previous, err = r.getNodeRunByIDTx(ctx, tx, previousNodeRunID)
+	if err != nil {
+		return nil, err
+	}
+	if previous.RunID != runID ||
+		!workflowNodeRunStatusAcceptsTaskUpdate(previous.Status) ||
+		replacement.NodeKey != previous.NodeKey ||
+		replacement.Attempt != previous.Attempt+1 {
+		return nil, ErrNodeDispatchStateConflict
+	}
+	finishedAt := replacement.CreatedAt
+	if finishedAt.IsZero() {
+		finishedAt = updatedAt
+	}
+	nodeResult, err := tx.ExecContext(
+		ctx,
+		`UPDATE workflow_node_runs SET
+    status = `+r.bind(1)+`,
+    error = `+r.bind(2)+`,
+    finished_at = COALESCE(finished_at, `+r.bind(3)+`),
+    updated_at = `+r.bind(4)+`
+WHERE run_id = `+r.bind(5)+`
+  AND node_run_id = `+r.bind(6)+`
+  AND status IN (`+r.bind(7)+`, `+r.bind(8)+`)`,
+		protocol.WorkflowNodeRunStatusCancelled,
+		strings.TrimSpace(reason),
+		finishedAt,
+		updatedAt,
+		runID,
+		previousNodeRunID,
+		protocol.WorkflowNodeRunStatusPending,
+		protocol.WorkflowNodeRunStatusRunning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireWorkflowRowsAffected(nodeResult); err != nil {
+		return nil, err
+	}
+	if replacement.CreatedAt.IsZero() {
+		replacement.CreatedAt = updatedAt
+	}
+	if replacement.UpdatedAt.IsZero() {
+		replacement.UpdatedAt = replacement.CreatedAt
+	}
+	if err = r.insertNodeRun(ctx, tx, runID, replacement); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(event.RunID) == "" {
+		event.RunID = runID
+	}
+	if strings.TrimSpace(event.NodeID) == "" {
+		event.NodeID = replacement.NodeID
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = updatedAt
+	}
+	if _, err = r.insertEvent(ctx, tx, runID, event); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {

@@ -149,6 +149,9 @@ type activeRoomRound struct {
 	Context               *protocol.ConversationContextAggregate
 	RoundID               string
 	RootRoundID           string
+	AdmissionID           string
+	ClientRequestID       string
+	RequestFingerprint    string
 	registrationSequence  uint64
 	HopIndex              int
 	OwnerUserID           string

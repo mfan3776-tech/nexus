@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 
 	"github.com/nexus-research-lab/nexus/internal/config"
@@ -29,12 +30,14 @@ import (
 	projectpermissionsvc "github.com/nexus-research-lab/nexus/internal/service/projectpermission"
 	providercfg "github.com/nexus-research-lab/nexus/internal/service/provider"
 	roomrealtime "github.com/nexus-research-lab/nexus/internal/service/room/realtime"
+	sessionsvc "github.com/nexus-research-lab/nexus/internal/service/session"
 	skillsvc "github.com/nexus-research-lab/nexus/internal/service/skills"
 	subscriptionsvc "github.com/nexus-research-lab/nexus/internal/service/subscription"
 	usagesvc "github.com/nexus-research-lab/nexus/internal/service/usage"
 	workflowsvc "github.com/nexus-research-lab/nexus/internal/service/workflow"
 	workspacepkg "github.com/nexus-research-lab/nexus/internal/service/workspace"
 	goalstore "github.com/nexus-research-lab/nexus/internal/storage/goal"
+	roomchatstore "github.com/nexus-research-lab/nexus/internal/storage/roomchat"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
@@ -93,6 +96,7 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	imagegenService := imagegensvc.NewService(providerService)
 	loopService := loopsvc.NewService()
 	workflowService := workflowsvc.NewService(workflowstore.NewRepository(cfg, db))
+	workflowService.SetLogger(logger.With("component", "workflow"))
 	workflowService.SetWorkflowFileDirs(workflowsvc.DefaultWorkflowFileDirs(cfg.WorkspacePath, cfg.WorkflowFileDirs))
 	imagegenService.SetPreferences(preferencesService)
 	workspaceService := workspacepkg.NewService(cfg, core.Agent)
@@ -138,6 +142,7 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	ingressService.SetControlService(channelControl)
 	channelRouter.SetIngress(ingressService)
 	roomRealtime := roomrealtime.NewService(cfg, core.Room, core.Agent, runtimeManager, permission)
+	roomRealtime.SetChatAdmissionStore(roomchatstore.NewRepository(cfg, db))
 	roomRealtime.SetLogger(logger.With("component", "room"))
 	roomRealtime.SetProviderResolver(providerService)
 	roomRealtime.SetPreferences(preferencesService)
@@ -148,8 +153,13 @@ func NewAppServicesWithDB(cfg config.Config, db *sql.DB, logger *slog.Logger) *A
 	workflowService.SetRoomRunner(roomRealtime)
 	workflowService.SetTaskStopper(func(ctx context.Context, sessionKey string, taskID string) error {
 		_, err := core.Session.StopSubagentTask(ctx, sessionKey, taskID)
+		if errors.Is(err, sessionsvc.ErrSubagentTaskNotFound) ||
+			errors.Is(err, sessionsvc.ErrSubagentTaskNotRunning) {
+			return nil
+		}
 		return err
 	})
+	workflowService.SetRoundStopper(roomRealtime.StopWorkflowRound)
 	goalService.SetRoomGoalCompletionReadiness(roomRealtime)
 	goalService.SetGuidanceDispatcher(goalGuidanceDispatcher{runtime: runtimeManager, room: roomRealtime})
 	goalService.SetRuntimeInterrupter(newGoalInterruptDispatcher(dmService, roomRealtime))

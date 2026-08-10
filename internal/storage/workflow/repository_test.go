@@ -1294,6 +1294,689 @@ func TestRepositoryTaskUpdateDoesNotRebindTerminalAttemptToRetry(t *testing.T) {
 	}
 }
 
+func TestRepositoryReplaceActiveNodeRunIsAtomicAndFenced(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 27, 9, 0, 0, 0, time.UTC)
+	run, previous := createRepositoryRunFixture(t, repository, "active-replacement", "replacement-owner", now, true)
+	reason := "explicitly replace the disconnected active attempt"
+	replacement := protocol.WorkflowNodeRun{
+		NodeRunID:    "active-replacement-node-run-2",
+		RunID:        run.RunID,
+		NodeID:       previous.NodeID,
+		NodeKey:      previous.NodeKey,
+		Attempt:      previous.Attempt + 1,
+		Status:       protocol.WorkflowNodeRunStatusPending,
+		ExecutorType: previous.ExecutorType,
+		ExecutorRef:  previous.ExecutorRef,
+		SessionKey:   "room:group:replacement",
+		Input: map[string]any{
+			"replacement_request": map[string]any{
+				"replaces_node_run_id": previous.NodeRunID,
+			},
+		},
+		CreatedAt: now.Add(time.Minute),
+		UpdatedAt: now.Add(time.Minute),
+	}
+	event := protocol.WorkflowEvent{
+		EventID:   "active-replacement-queued",
+		RunID:     run.RunID,
+		NodeID:    previous.NodeID,
+		EventType: "node_replacement_queued",
+		Message:   "replacement queued",
+		Payload: map[string]any{
+			"node_run_id":          replacement.NodeRunID,
+			"replaces_node_run_id": previous.NodeRunID,
+			"attempt":              replacement.Attempt,
+		},
+		CreatedAt: replacement.CreatedAt,
+	}
+	replaced, err := repository.ReplaceActiveNodeRun(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		previous.NodeRunID,
+		replacement,
+		reason,
+		event,
+		RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced == nil ||
+		replaced.Revision != run.Revision+1 ||
+		replaced.LastEventSequence != run.LastEventSequence+1 ||
+		len(replaced.NodeRuns) != 2 {
+		t.Fatalf("replaced run = %+v", replaced)
+	}
+	var cancelled protocol.WorkflowNodeRun
+	var created protocol.WorkflowNodeRun
+	for _, nodeRun := range replaced.NodeRuns {
+		switch nodeRun.NodeRunID {
+		case previous.NodeRunID:
+			cancelled = nodeRun
+		case replacement.NodeRunID:
+			created = nodeRun
+		}
+	}
+	if cancelled.NodeRunID == "" ||
+		cancelled.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		cancelled.Error != reason ||
+		cancelled.FinishedAt == nil ||
+		!cancelled.FinishedAt.Equal(replacement.CreatedAt) {
+		t.Fatalf("cancelled previous attempt = %+v", cancelled)
+	}
+	if created.NodeRunID == "" ||
+		created.Attempt != previous.Attempt+1 ||
+		created.Status != protocol.WorkflowNodeRunStatusPending ||
+		created.NodeKey != previous.NodeKey {
+		t.Fatalf("created replacement attempt = %+v", created)
+	}
+	replacementEvent, ok := workflowRepositoryEventByID(replaced.Events, event.EventID)
+	if !ok ||
+		replacementEvent.EventType != event.EventType ||
+		replacementEvent.EventSequence != replaced.LastEventSequence ||
+		replacementEvent.RunRevision != replaced.Revision {
+		t.Fatalf("replacement event = %+v ok=%v run=%+v", replacementEvent, ok, replaced)
+	}
+
+	attemptThree := replacement
+	attemptThree.NodeRunID = "active-replacement-node-run-3"
+	attemptThree.Attempt = replacement.Attempt + 1
+	attemptThree.CreatedAt = replacement.CreatedAt.Add(time.Minute)
+	attemptThree.UpdatedAt = attemptThree.CreatedAt
+	staleEvent := event
+	staleEvent.EventID = "active-replacement-stale"
+	staleEvent.Payload = map[string]any{"node_run_id": attemptThree.NodeRunID}
+	if _, err = repository.ReplaceActiveNodeRun(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		replacement.NodeRunID,
+		attemptThree,
+		reason,
+		staleEvent,
+		RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	); !errors.Is(err, ErrRunTransitionConflict) {
+		t.Fatalf("stale replacement error = %v, want %v", err, ErrRunTransitionConflict)
+	}
+
+	duplicateEvent := staleEvent
+	duplicateEvent.EventID = "active-replacement-duplicate"
+	if _, err = repository.ReplaceActiveNodeRun(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		previous.NodeRunID,
+		attemptThree,
+		reason,
+		duplicateEvent,
+		RunTransitionGuard{
+			ExpectedRevision: replaced.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{replaced.Status},
+		},
+	); !errors.Is(err, ErrNodeDispatchStateConflict) {
+		t.Fatalf("duplicate replacement error = %v, want %v", err, ErrNodeDispatchStateConflict)
+	}
+
+	afterRejected, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRejected.Revision != replaced.Revision ||
+		afterRejected.LastEventSequence != replaced.LastEventSequence ||
+		len(afterRejected.NodeRuns) != 2 ||
+		workflowRepositoryNodeAttemptExists(afterRejected.NodeRuns, previous.NodeKey, attemptThree.Attempt) {
+		t.Fatalf("rejected replacements changed run = %+v", afterRejected)
+	}
+}
+
+func TestRepositoryNodeDispatchClaimIsIdempotentAndHydratesLatestEpoch(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := time.Date(2026, 7, 27, 10, 0, 0, 0, time.UTC)
+	run, nodeRun := createRepositoryRunFixture(t, repository, "dispatch-claim", "dispatch-owner", now, true)
+
+	basePlan := NodeDispatchPlan{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		NodeRunID:          nodeRun.NodeRunID,
+		DispatchID:         "dispatch-claim-1",
+		Kind:               protocol.WorkflowDispatchKindAgent,
+		Epoch:              1,
+		IdempotencyKey:     "workflow:dispatch-claim:epoch:1",
+		RequestFingerprint: "sha256:dispatch-claim-request",
+		Request: map[string]any{
+			"content":          "canonical dispatch request",
+			"target_agent_ids": []any{"agent-host"},
+		},
+		LeaseDuration: time.Minute,
+		RoundID:       "dispatch-claim-round",
+		UserMessageID: "dispatch-claim-message",
+		Guard: RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	}
+	type claimResult struct {
+		result *NodeDispatchClaimResult
+		err    error
+	}
+	results := make(chan claimResult, 2)
+	for index, worker := range []string{"dispatch-worker-a", "dispatch-worker-b"} {
+		plan := basePlan
+		plan.LeaseOwner = worker
+		plan.Event = protocol.WorkflowEvent{
+			EventID:   fmt.Sprintf("dispatch-claim-event-%d", index),
+			EventType: "node_dispatch_claimed",
+			CreatedAt: now.Add(time.Duration(index) * time.Second),
+		}
+		go func() {
+			result, err := repository.PlanAndClaimNodeDispatch(ctx, plan)
+			results <- claimResult{result: result, err: err}
+		}()
+	}
+	var acquired *NodeDispatchClaimResult
+	var observed *NodeDispatchClaimResult
+	for range 2 {
+		item := <-results
+		if item.err != nil {
+			t.Fatal(item.err)
+		}
+		if item.result.Acquired {
+			if acquired != nil {
+				t.Fatalf("multiple dispatch claims acquired: first=%+v second=%+v", acquired, item.result)
+			}
+			acquired = item.result
+		} else {
+			observed = item.result
+		}
+	}
+	if acquired == nil || observed == nil {
+		t.Fatalf("claim results = acquired:%+v observed:%+v", acquired, observed)
+	}
+	if acquired.Dispatch.Status != protocol.WorkflowDispatchStatusClaimed ||
+		acquired.Dispatch.FencingToken != 1 ||
+		acquired.Dispatch.Attempt != 1 ||
+		acquired.RunRevision != run.Revision+1 {
+		t.Fatalf("acquired claim = %+v", acquired)
+	}
+	if observed.Dispatch.DispatchID != acquired.Dispatch.DispatchID ||
+		observed.Dispatch.LeaseOwner != acquired.Dispatch.LeaseOwner ||
+		observed.Dispatch.FencingToken != acquired.Dispatch.FencingToken ||
+		observed.AlreadyAccepted {
+		t.Fatalf("contending claim did not observe current lease: %+v", observed)
+	}
+
+	loaded, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Revision != acquired.RunRevision ||
+		len(loaded.NodeRuns) != 1 ||
+		loaded.NodeRuns[0].Dispatch == nil ||
+		loaded.NodeRuns[0].Dispatch.DispatchID != acquired.Dispatch.DispatchID {
+		t.Fatalf("hydrated dispatch run = %+v", loaded)
+	}
+	storedRequest, err := repository.GetNodeDispatchRequest(
+		ctx,
+		run.OwnerUserID,
+		run.RunID,
+		nodeRun.NodeRunID,
+		acquired.Dispatch.DispatchID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedRequest["content"] != "canonical dispatch request" ||
+		len(storedRequest["target_agent_ids"].([]any)) != 1 {
+		t.Fatalf("stored dispatch request = %+v", storedRequest)
+	}
+	if _, err = repository.GetNodeDispatchRequest(
+		ctx,
+		"other-owner",
+		run.RunID,
+		nodeRun.NodeRunID,
+		acquired.Dispatch.DispatchID,
+	); !errors.Is(err, ErrNodeDispatchNotFound) {
+		t.Fatalf("wrong-owner request error = %v, want %v", err, ErrNodeDispatchNotFound)
+	}
+
+	mismatch := basePlan
+	mismatch.LeaseOwner = "dispatch-worker-c"
+	mismatch.RequestFingerprint = "sha256:different-request"
+	mismatch.Event = protocol.WorkflowEvent{EventID: "dispatch-claim-mismatch"}
+	if _, err = repository.PlanAndClaimNodeDispatch(ctx, mismatch); !errors.Is(err, ErrNodeDispatchIdentityConflict) {
+		t.Fatalf("identity mismatch error = %v, want %v", err, ErrNodeDispatchIdentityConflict)
+	}
+
+	secondEpoch := basePlan
+	secondEpoch.DispatchID = "dispatch-claim-2"
+	secondEpoch.Epoch = 2
+	secondEpoch.LeaseOwner = "dispatch-worker-c"
+	secondEpoch.Guard.ExpectedRevision = loaded.Revision
+	secondEpoch.Event = protocol.WorkflowEvent{EventID: "dispatch-claim-epoch-2"}
+	if _, err = repository.PlanAndClaimNodeDispatch(ctx, secondEpoch); !errors.Is(err, ErrNodeDispatchIdentityConflict) {
+		t.Fatalf("reused idempotency key error = %v, want %v", err, ErrNodeDispatchIdentityConflict)
+	}
+
+	failed, err := repository.MarkNodeDispatchFailed(ctx, NodeDispatchOutcome{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   acquired.Dispatch.DispatchID,
+		LeaseOwner:   acquired.Dispatch.LeaseOwner,
+		FencingToken: acquired.Dispatch.FencingToken,
+		Error:        "definitive local send failure",
+		Event:        protocol.WorkflowEvent{EventID: "dispatch-claim-failed"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEpoch.IdempotencyKey = "workflow:dispatch-claim:epoch:2"
+	secondEpoch.RequestFingerprint = "sha256:dispatch-claim-request-2"
+	secondEpoch.Guard.ExpectedRevision = failed.RunRevision
+	secondEpoch.Event = protocol.WorkflowEvent{EventID: "dispatch-claim-epoch-2-acquired"}
+	secondClaim, err := repository.PlanAndClaimNodeDispatch(ctx, secondEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !secondClaim.Acquired ||
+		latest.NodeRuns[0].Dispatch == nil ||
+		latest.NodeRuns[0].Dispatch.Epoch != 2 ||
+		latest.NodeRuns[0].Dispatch.DispatchID != secondEpoch.DispatchID {
+		t.Fatalf("latest dispatch epoch = claim:%+v run:%+v", secondClaim, latest)
+	}
+}
+
+func TestRepositoryNodeDispatchExpiredLeaseFencesStaleAcceptanceAndReplaysAccepted(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 27, 11, 0, 0, 0, time.UTC)
+	run, nodeRun := createRepositoryRunFixture(t, repository, "dispatch-fence", "dispatch-owner", now, true)
+	plan := NodeDispatchPlan{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		NodeRunID:          nodeRun.NodeRunID,
+		DispatchID:         "dispatch-fence-1",
+		Kind:               protocol.WorkflowDispatchKindRoom,
+		Epoch:              1,
+		IdempotencyKey:     "workflow:dispatch-fence:epoch:1",
+		RequestFingerprint: "sha256:dispatch-fence-request",
+		LeaseOwner:         "dispatch-worker-1",
+		LeaseDuration:      time.Minute,
+		RoundID:            "dispatch-fence-round",
+		UserMessageID:      "dispatch-fence-message",
+		Event:              protocol.WorkflowEvent{EventID: "dispatch-fence-claimed-1"},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	}
+	first, err := repository.PlanAndClaimNodeDispatch(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.db.ExecContext(
+		ctx,
+		"UPDATE workflow_dispatches SET lease_expires_at = ? WHERE dispatch_id = ?",
+		time.Now().UTC().Add(-time.Minute),
+		plan.DispatchID,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	plan.LeaseOwner = "dispatch-worker-2"
+	plan.Guard.ExpectedRevision = first.RunRevision
+	plan.Event = protocol.WorkflowEvent{EventID: "dispatch-fence-claimed-2"}
+	reclaimed, err := repository.PlanAndClaimNodeDispatch(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reclaimed.Acquired ||
+		reclaimed.Dispatch.FencingToken != 2 ||
+		reclaimed.Dispatch.Attempt != 2 ||
+		reclaimed.Dispatch.LeaseOwner != "dispatch-worker-2" {
+		t.Fatalf("reclaimed dispatch = %+v", reclaimed)
+	}
+
+	staleAcceptance := NodeDispatchAcceptance{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   plan.DispatchID,
+		LeaseOwner:   "dispatch-worker-1",
+		FencingToken: first.Dispatch.FencingToken,
+		ExternalID:   "task-stale",
+		AcceptedAt:   now.Add(time.Minute),
+		Event:        protocol.WorkflowEvent{EventID: "dispatch-fence-stale-accepted"},
+	}
+	if _, err = repository.MarkNodeDispatchAccepted(ctx, staleAcceptance); !errors.Is(err, ErrNodeDispatchFenceConflict) {
+		t.Fatalf("stale fencing error = %v, want %v", err, ErrNodeDispatchFenceConflict)
+	}
+	staleAcceptance.OwnerUserID = "other-owner"
+	staleAcceptance.LeaseOwner = reclaimed.Dispatch.LeaseOwner
+	staleAcceptance.FencingToken = reclaimed.Dispatch.FencingToken
+	if _, err = repository.MarkNodeDispatchAccepted(ctx, staleAcceptance); !errors.Is(err, ErrNodeDispatchNotFound) {
+		t.Fatalf("wrong owner error = %v, want %v", err, ErrNodeDispatchNotFound)
+	}
+
+	acceptance := staleAcceptance
+	acceptance.OwnerUserID = run.OwnerUserID
+	acceptance.ExternalID = "task-accepted"
+	acceptance.Receipt = map[string]any{"duplicate": false}
+	acceptance.Event = protocol.WorkflowEvent{EventID: "dispatch-fence-accepted"}
+	accepted, err := repository.MarkNodeDispatchAccepted(ctx, acceptance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !accepted.Applied ||
+		accepted.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted ||
+		accepted.Dispatch.ExternalID != "task-accepted" ||
+		accepted.Dispatch.Receipt["duplicate"] != false {
+		t.Fatalf("accepted dispatch = %+v", accepted)
+	}
+	replayed, err := repository.MarkNodeDispatchAccepted(ctx, acceptance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Applied ||
+		replayed.RunRevision != accepted.RunRevision ||
+		replayed.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("accepted replay = %+v, first = %+v", replayed, accepted)
+	}
+
+	plan.Guard.ExpectedRevision = first.RunRevision
+	plan.Event = protocol.WorkflowEvent{EventID: "dispatch-fence-plan-after-accepted"}
+	alreadyAccepted, err := repository.PlanAndClaimNodeDispatch(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alreadyAccepted.Acquired ||
+		!alreadyAccepted.AlreadyAccepted ||
+		alreadyAccepted.RunRevision != accepted.RunRevision {
+		t.Fatalf("plan replay after acceptance = %+v", alreadyAccepted)
+	}
+}
+
+func TestRepositoryNodeDispatchGuardsOwnerRunNodeAndAmbiguousOutcome(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 27, 12, 0, 0, 0, time.UTC)
+	run, nodeRun := createRepositoryRunFixture(t, repository, "dispatch-guard", "dispatch-owner", now, true)
+	plan := NodeDispatchPlan{
+		OwnerUserID:        run.OwnerUserID,
+		RunID:              run.RunID,
+		NodeRunID:          nodeRun.NodeRunID,
+		DispatchID:         "dispatch-guard-1",
+		Kind:               protocol.WorkflowDispatchKindAgent,
+		Epoch:              1,
+		IdempotencyKey:     "workflow:dispatch-guard:epoch:1",
+		RequestFingerprint: "sha256:dispatch-guard-request",
+		LeaseOwner:         "dispatch-worker",
+		LeaseDuration:      time.Minute,
+		Event:              protocol.WorkflowEvent{EventID: "dispatch-guard-claimed"},
+		Guard: RunTransitionGuard{
+			ExpectedRevision: run.Revision,
+			AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+		},
+	}
+	wrongOwner := plan
+	wrongOwner.OwnerUserID = "other-owner"
+	wrongOwner.Event = protocol.WorkflowEvent{EventID: "dispatch-guard-wrong-owner"}
+	if _, err := repository.PlanAndClaimNodeDispatch(ctx, wrongOwner); !errors.Is(err, ErrRunTransitionConflict) {
+		t.Fatalf("wrong owner claim error = %v, want %v", err, ErrRunTransitionConflict)
+	}
+	staleRun := plan
+	staleRun.Guard.ExpectedRevision = run.Revision + 10
+	staleRun.Event = protocol.WorkflowEvent{EventID: "dispatch-guard-stale-run"}
+	if _, err := repository.PlanAndClaimNodeDispatch(ctx, staleRun); !errors.Is(err, ErrRunTransitionConflict) {
+		t.Fatalf("stale run claim error = %v, want %v", err, ErrRunTransitionConflict)
+	}
+
+	claimed, err := repository.PlanAndClaimNodeDispatch(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambiguous, err := repository.MarkNodeDispatchAmbiguous(ctx, NodeDispatchOutcome{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   plan.DispatchID,
+		LeaseOwner:   claimed.Dispatch.LeaseOwner,
+		FencingToken: claimed.Dispatch.FencingToken,
+		Error:        "sender lost acknowledgement",
+		OccurredAt:   now.Add(time.Minute),
+		Event:        protocol.WorkflowEvent{EventID: "dispatch-guard-ambiguous"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ambiguous.Applied ||
+		ambiguous.Dispatch.Status != protocol.WorkflowDispatchStatusAmbiguous ||
+		ambiguous.Dispatch.LastError != "sender lost acknowledgement" {
+		t.Fatalf("ambiguous dispatch = %+v", ambiguous)
+	}
+	if retry, err := repository.PlanAndClaimNodeDispatch(ctx, plan); err != nil ||
+		retry.Acquired ||
+		retry.AlreadyAccepted ||
+		retry.Dispatch.Status != protocol.WorkflowDispatchStatusAmbiguous {
+		t.Fatalf("ambiguous plan replay = result:%+v err:%v", retry, err)
+	}
+
+	reconcilePlan := plan
+	reconcilePlan.ReclaimAmbiguous = true
+	reconcilePlan.LeaseOwner = "dispatch-reconciler"
+	reconcilePlan.Guard.ExpectedRevision = ambiguous.RunRevision
+	reconcilePlan.Event = protocol.WorkflowEvent{EventID: "dispatch-guard-reconcile-claimed"}
+	reclaimed, err := repository.PlanAndClaimNodeDispatch(ctx, reconcilePlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reclaimed.Acquired ||
+		reclaimed.Dispatch.Status != protocol.WorkflowDispatchStatusClaimed ||
+		reclaimed.Dispatch.LeaseOwner != reconcilePlan.LeaseOwner ||
+		reclaimed.Dispatch.FencingToken != claimed.Dispatch.FencingToken+1 ||
+		reclaimed.Dispatch.Attempt != claimed.Dispatch.Attempt+1 {
+		t.Fatalf("ambiguous dispatch reclaim = %+v", reclaimed)
+	}
+	if _, err = repository.MarkNodeDispatchAccepted(ctx, NodeDispatchAcceptance{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   plan.DispatchID,
+		LeaseOwner:   claimed.Dispatch.LeaseOwner,
+		FencingToken: claimed.Dispatch.FencingToken,
+		ExternalID:   "task-stale-late-accepted",
+		AcceptedAt:   now.Add(2 * time.Minute),
+		Event:        protocol.WorkflowEvent{EventID: "dispatch-guard-stale-late-accepted"},
+	}); !errors.Is(err, ErrNodeDispatchFenceConflict) {
+		t.Fatalf("stale ambiguous acceptance error = %v, want %v", err, ErrNodeDispatchFenceConflict)
+	}
+
+	lateAccepted, err := repository.MarkNodeDispatchAccepted(ctx, NodeDispatchAcceptance{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   plan.DispatchID,
+		LeaseOwner:   reclaimed.Dispatch.LeaseOwner,
+		FencingToken: reclaimed.Dispatch.FencingToken,
+		ExternalID:   "task-late-accepted",
+		AcceptedAt:   now.Add(2 * time.Minute),
+		Event:        protocol.WorkflowEvent{EventID: "dispatch-guard-late-accepted"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lateAccepted.Applied ||
+		lateAccepted.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted ||
+		lateAccepted.Dispatch.LastError != "" {
+		t.Fatalf("late accepted dispatch = %+v", lateAccepted)
+	}
+
+	if _, err = repository.db.ExecContext(
+		ctx,
+		"UPDATE workflow_node_runs SET status = ? WHERE node_run_id = ?",
+		protocol.WorkflowNodeRunStatusSucceeded,
+		nodeRun.NodeRunID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	terminalPlan := plan
+	terminalPlan.DispatchID = "dispatch-guard-2"
+	terminalPlan.Epoch = 2
+	terminalPlan.IdempotencyKey = "workflow:dispatch-guard:epoch:2"
+	terminalPlan.Guard.ExpectedRevision = lateAccepted.RunRevision
+	terminalPlan.Event = protocol.WorkflowEvent{EventID: "dispatch-guard-terminal-node"}
+	if _, err = repository.PlanAndClaimNodeDispatch(ctx, terminalPlan); !errors.Is(err, ErrNodeDispatchStateConflict) {
+		t.Fatalf("terminal node claim error = %v, want %v", err, ErrNodeDispatchStateConflict)
+	}
+}
+
+func TestRepositoryNodeDispatchLateOutcomesDoNotMutateTerminalRun(t *testing.T) {
+	repository := newTestRepository(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 27, 13, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		apply func(protocol.WorkflowRun, protocol.WorkflowNodeRun, protocol.WorkflowDispatch, protocol.WorkflowEvent) error
+	}{
+		{
+			name: "accepted",
+			apply: func(run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, dispatch protocol.WorkflowDispatch, event protocol.WorkflowEvent) error {
+				_, err := repository.MarkNodeDispatchAccepted(ctx, NodeDispatchAcceptance{
+					OwnerUserID:  run.OwnerUserID,
+					RunID:        run.RunID,
+					NodeRunID:    nodeRun.NodeRunID,
+					DispatchID:   dispatch.DispatchID,
+					LeaseOwner:   dispatch.LeaseOwner,
+					FencingToken: dispatch.FencingToken,
+					ExternalID:   "late-task",
+					Event:        event,
+				})
+				return err
+			},
+		},
+		{
+			name: "failed",
+			apply: func(run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, dispatch protocol.WorkflowDispatch, event protocol.WorkflowEvent) error {
+				_, err := repository.MarkNodeDispatchFailed(ctx, NodeDispatchOutcome{
+					OwnerUserID:  run.OwnerUserID,
+					RunID:        run.RunID,
+					NodeRunID:    nodeRun.NodeRunID,
+					DispatchID:   dispatch.DispatchID,
+					LeaseOwner:   dispatch.LeaseOwner,
+					FencingToken: dispatch.FencingToken,
+					Error:        "late failure",
+					Event:        event,
+				})
+				return err
+			},
+		},
+		{
+			name: "ambiguous",
+			apply: func(run protocol.WorkflowRun, nodeRun protocol.WorkflowNodeRun, dispatch protocol.WorkflowDispatch, event protocol.WorkflowEvent) error {
+				_, err := repository.MarkNodeDispatchAmbiguous(ctx, NodeDispatchOutcome{
+					OwnerUserID:  run.OwnerUserID,
+					RunID:        run.RunID,
+					NodeRunID:    nodeRun.NodeRunID,
+					DispatchID:   dispatch.DispatchID,
+					LeaseOwner:   dispatch.LeaseOwner,
+					FencingToken: dispatch.FencingToken,
+					Error:        "late ambiguity",
+					Event:        event,
+				})
+				return err
+			},
+		},
+	}
+	for index, testCase := range cases {
+		prefix := "dispatch-terminal-" + testCase.name
+		run, nodeRun := createRepositoryRunFixture(
+			t,
+			repository,
+			prefix,
+			"dispatch-terminal-owner",
+			now.Add(time.Duration(index)*time.Minute),
+			true,
+		)
+		claim, err := repository.PlanAndClaimNodeDispatch(ctx, NodeDispatchPlan{
+			OwnerUserID:        run.OwnerUserID,
+			RunID:              run.RunID,
+			NodeRunID:          nodeRun.NodeRunID,
+			DispatchID:         prefix + "-dispatch",
+			Kind:               protocol.WorkflowDispatchKindAgent,
+			Epoch:              1,
+			IdempotencyKey:     prefix + "-idempotency",
+			RequestFingerprint: prefix + "-fingerprint",
+			LeaseOwner:         prefix + "-worker",
+			LeaseDuration:      time.Minute,
+			Event:              protocol.WorkflowEvent{EventID: prefix + "-claimed"},
+			Guard: RunTransitionGuard{
+				ExpectedRevision: run.Revision,
+				AllowedStatuses:  []protocol.WorkflowRunStatus{run.Status},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancelledAt := now.Add(time.Duration(index+1) * time.Minute)
+		cancelled, err := repository.UpdateRunControlStatus(
+			ctx,
+			run.OwnerUserID,
+			run.RunID,
+			protocol.WorkflowRunStatusCancelled,
+			"user cancelled before external acknowledgement",
+			&cancelledAt,
+			true,
+			protocol.WorkflowEvent{
+				EventID:   prefix + "-cancelled",
+				EventType: "run_cancelled",
+				CreatedAt: cancelledAt,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = testCase.apply(
+			*cancelled,
+			nodeRun,
+			claim.Dispatch,
+			protocol.WorkflowEvent{EventID: prefix + "-late-" + testCase.name},
+		)
+		if !errors.Is(err, ErrRunTransitionConflict) {
+			t.Fatalf("%s late outcome error = %v, want %v", testCase.name, err, ErrRunTransitionConflict)
+		}
+		after, err := repository.GetRun(ctx, run.OwnerUserID, run.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Status != protocol.WorkflowRunStatusCancelled ||
+			after.Revision != cancelled.Revision ||
+			after.LastEventSequence != cancelled.LastEventSequence ||
+			len(after.Events) != len(cancelled.Events) ||
+			len(after.NodeRuns) != 1 ||
+			after.NodeRuns[0].Dispatch == nil ||
+			after.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusSettled ||
+			after.NodeRuns[0].Dispatch.SettledAt == nil ||
+			after.NodeRuns[0].Dispatch.FencingToken != claim.Dispatch.FencingToken {
+			t.Fatalf("%s late outcome changed terminal truth: before=%+v after=%+v", testCase.name, cancelled, after)
+		}
+	}
+}
+
 func createRepositoryRunFixture(
 	t *testing.T,
 	repository *Repository,
@@ -1379,7 +2062,26 @@ func newTestRepository(t *testing.T) *Repository {
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00052_workflow_node_runs.sql")
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00053_workflow_run_execution_snapshot.sql")
 	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00054_workflow_resumable_created_cursor.sql")
+	applyWorkflowMigrationFile(t, db, "../../../db/migrations/sqlite/00055_workflow_dispatches.sql")
 	return NewRepository(config.Config{DatabaseDriver: "sqlite"}, db)
+}
+
+func workflowRepositoryEventByID(events []protocol.WorkflowEvent, eventID string) (protocol.WorkflowEvent, bool) {
+	for _, event := range events {
+		if event.EventID == eventID {
+			return event, true
+		}
+	}
+	return protocol.WorkflowEvent{}, false
+}
+
+func workflowRepositoryNodeAttemptExists(nodeRuns []protocol.WorkflowNodeRun, nodeKey string, attempt int) bool {
+	for _, nodeRun := range nodeRuns {
+		if nodeRun.NodeKey == nodeKey && nodeRun.Attempt == attempt {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowDefinitionListHasNodeCount(items []protocol.WorkflowDefinition, workflowID string, count int) bool {

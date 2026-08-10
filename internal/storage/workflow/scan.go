@@ -1,3 +1,6 @@
+// INPUT: SQL query fragments and row sets for workflow definitions, runs, nodes, events, and snapshots.
+// OUTPUT: Stable model scanners and select statements used by repository read paths.
+// POS: Workflow storage read projection layer shared by list, reload, recovery, and protocol hydration paths.
 package workflow
 
 import (
@@ -107,6 +110,34 @@ func nodeRunSelectQuery(where string) string {
     created_at,
     updated_at
 FROM workflow_node_runs
+WHERE ` + where
+}
+
+func dispatchSelectQuery(where string) string {
+	return `SELECT
+    dispatch_id,
+    run_id,
+    node_run_id,
+    kind,
+    epoch,
+    idempotency_key,
+    request_fingerprint,
+    status,
+    lease_owner,
+    lease_expires_at,
+    fencing_token,
+    attempt,
+    round_id,
+    user_message_id,
+    external_id,
+    redispatch_source,
+    receipt_json,
+    last_error,
+    accepted_at,
+    settled_at,
+    created_at,
+    updated_at
+FROM workflow_dispatches
 WHERE ` + where
 }
 
@@ -293,6 +324,62 @@ func scanNodeRun(scanner interface{ Scan(...any) error }) (protocol.WorkflowNode
 	item.Output = parseMap(outputJSON)
 	item.StartedAt = nullTimePointer(startedAt)
 	item.FinishedAt = nullTimePointer(finishedAt)
+	item.CreatedAt = item.CreatedAt.UTC()
+	item.UpdatedAt = item.UpdatedAt.UTC()
+	return item, nil
+}
+
+func scanDispatch(scanner interface{ Scan(...any) error }) (protocol.WorkflowDispatch, error) {
+	var item protocol.WorkflowDispatch
+	var kind string
+	var status string
+	var leaseOwner sql.NullString
+	var leaseExpiresAt sql.NullTime
+	var roundID sql.NullString
+	var userMessageID sql.NullString
+	var externalID sql.NullString
+	var redispatchSource sql.NullString
+	var receiptJSON string
+	var acceptedAt sql.NullTime
+	var settledAt sql.NullTime
+	err := scanner.Scan(
+		&item.DispatchID,
+		&item.RunID,
+		&item.NodeRunID,
+		&kind,
+		&item.Epoch,
+		&item.IdempotencyKey,
+		&item.RequestFingerprint,
+		&status,
+		&leaseOwner,
+		&leaseExpiresAt,
+		&item.FencingToken,
+		&item.Attempt,
+		&roundID,
+		&userMessageID,
+		&externalID,
+		&redispatchSource,
+		&receiptJSON,
+		&item.LastError,
+		&acceptedAt,
+		&settledAt,
+		&item.CreatedAt,
+		&item.UpdatedAt,
+	)
+	if err != nil {
+		return protocol.WorkflowDispatch{}, err
+	}
+	item.Kind = protocol.WorkflowDispatchKind(strings.TrimSpace(kind))
+	item.Status = protocol.WorkflowDispatchStatus(strings.TrimSpace(status))
+	item.LeaseOwner = nullStringValue(leaseOwner)
+	item.LeaseExpiresAt = nullTimePointer(leaseExpiresAt)
+	item.RoundID = nullStringValue(roundID)
+	item.UserMessageID = nullStringValue(userMessageID)
+	item.ExternalID = nullStringValue(externalID)
+	item.RedispatchSource = nullStringValue(redispatchSource)
+	item.Receipt = parseMap(receiptJSON)
+	item.AcceptedAt = nullTimePointer(acceptedAt)
+	item.SettledAt = nullTimePointer(settledAt)
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.UpdatedAt = item.UpdatedAt.UTC()
 	return item, nil

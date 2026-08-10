@@ -1,8 +1,12 @@
+// INPUT: Failed, cancelled, skipped, or script-failed Workflow attempts selected for explicit retry.
+// OUTPUT: New node attempts, script retry transitions, and durable dispatch requests without restarting unrelated work.
+// POS: Workflow retry control plane shared by HTTP, MCP, Room actions, and Goal recovery steering.
 package workflow
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -210,14 +214,16 @@ func (s *Service) dispatchRetriedNodeRun(
 	}
 	metadata := retryNodeMetadata(definition, run, previous, retry)
 	workflowAddTargetAgentMetadata(metadata, targetAgentIDs)
-	if err := s.room.HandleChat(ctx, roomrealtime.ChatRequest{
+	dispatchKind := protocol.WorkflowDispatchKindAgent
+	if retry.ExecutorType == protocol.WorkflowExecutorTypeRoom {
+		dispatchKind = protocol.WorkflowDispatchKindRoom
+	}
+	delivery, err := s.deliverWorkflowRoomChat(ctx, run, retry, dispatchKind, roomrealtime.ChatRequest{
 		SessionKey:           run.SessionKey,
 		RoomID:               run.RoomID,
 		ConversationID:       run.ConversationID,
 		Content:              renderRoomNodeRetryInstruction(definition, run, previous, retry),
 		TargetAgentIDs:       targetAgentIDs,
-		RoundID:              s.idFactory("workflow_round"),
-		ClientRequestID:      retry.NodeRunID,
 		BroadcastUserMessage: true,
 		Internal:             true,
 		EventObserver:        s.observeRoomWorkflowEvent(run, retry.NodeRunID),
@@ -226,8 +232,24 @@ func (s *Service) dispatchRetriedNodeRun(
 			Purpose:   "workflow_node_retry",
 			Metadata:  metadata,
 		},
-	}); err != nil {
-		return s.recordNodeRetryDispatchFailure(ctx, run, retry, err)
+	}, "")
+	if err != nil {
+		if errors.Is(err, ErrWorkflowDispatchAmbiguous) ||
+			delivery.Dispatch.Status != protocol.WorkflowDispatchStatusFailed {
+			return &delivery.Run, err
+		}
+		return s.recordNodeRetryDispatchFailure(ctx, delivery.Run, retry, err)
+	}
+	if !delivery.Accepted {
+		return &delivery.Run, nil
+	}
+	run = delivery.Run
+	if currentNodeRun, ok := findWorkflowNodeRunByID(run.NodeRuns, retry.NodeRunID); ok {
+		retry = currentNodeRun
+	}
+	if workflowNodeRunStatusTerminal(retry.Status) ||
+		workflowRunHasDispatchStartedEvent(run, delivery.Dispatch.DispatchID) {
+		return &run, nil
 	}
 	now := s.nowFn()
 	event := protocol.WorkflowEvent{
@@ -244,6 +266,11 @@ func (s *Service) dispatchRetriedNodeRun(
 			"phase":                retryWorkflowString(retry, "phase"),
 			"agent_type":           retryWorkflowString(retry, "agent_type"),
 			"target_agent_ids":     targetAgentIDs,
+			"dispatch_id":          delivery.Dispatch.DispatchID,
+			"dispatch_epoch":       delivery.Dispatch.Epoch,
+			"idempotency_key":      delivery.Dispatch.IdempotencyKey,
+			"round_id":             delivery.Dispatch.RoundID,
+			"user_message_id":      delivery.Dispatch.UserMessageID,
 		},
 		CreatedAt: now,
 	}

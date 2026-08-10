@@ -1,13 +1,19 @@
+// INPUT: User control commands, active node/task identities, child workflow runs, and Room round dispatches.
+// OUTPUT: Durable pause/cancel transitions, external stop attempts, child cancellation, and terminal control truth.
+// POS: Workflow run control stage; durable cancellation fences precede best-effort runtime cleanup.
 package workflow
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/nexus-research-lab/nexus/internal/protocol"
+	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
 
 type workflowTaskStopper func(context.Context, string, string) error
+type workflowRoundStopper func(context.Context, string, string) error
 
 // PauseRun 暂停 workflow run，已派发节点可以继续回写，但不会自动推进下一步。
 func (s *Service) PauseRun(ctx context.Context, runID string, request protocol.PauseWorkflowRunRequest) (*protocol.WorkflowRun, error) {
@@ -59,43 +65,43 @@ func (s *Service) CancelRun(ctx context.Context, runID string, request protocol.
 }
 
 func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request protocol.CancelWorkflowRunRequest, visited map[string]struct{}) (*protocol.WorkflowRun, error) {
-	run, err := s.GetRun(ctx, request.OwnerUserID, runID)
-	if err != nil {
-		return nil, err
-	}
-	if workflowRunStatusTerminal(run.Status) {
-		return run, nil
-	}
-	normalizedRunID := strings.TrimSpace(run.RunID)
+	normalizedRunID := strings.TrimSpace(runID)
 	if normalizedRunID == "" {
-		return run, nil
+		return nil, ErrRunNotFound
 	}
 	if _, exists := visited[normalizedRunID]; exists {
-		return run, nil
+		return s.GetRun(ctx, request.OwnerUserID, normalizedRunID)
 	}
 	visited[normalizedRunID] = struct{}{}
 
-	now := s.nowFn()
-	reason := workflowFirstNonEmpty(strings.TrimSpace(request.Reason), "Workflow run cancelled.")
-	stopResult := s.stopWorkflowRunTasks(ctx, *run)
-	childRunIDs := activeWorkflowChildRunIDs(*run)
-	execution := workflowRunExecutionSnapshot(*run)
-	execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
-	execution.WaitingHumanCheckpoints = nil
-	workflowExecutionSetTerminal(
-		execution,
-		protocol.WorkflowRunStatusCancelled,
-		protocol.WorkflowRunTerminalKindControl,
-		protocol.WorkflowEvent{CreatedAt: now},
-		reason,
-	)
-	execution.UpdatedAt = now
-	var childCancelResult workflowChildCancelResult
-	if len(childRunIDs) > 0 {
+	for {
+		run, err := s.GetRun(ctx, request.OwnerUserID, normalizedRunID)
+		if err != nil {
+			return nil, err
+		}
+		if workflowRunStatusTerminal(run.Status) {
+			return run, nil
+		}
+
+		now := s.nowFn()
+		reason := workflowFirstNonEmpty(strings.TrimSpace(request.Reason), "Workflow run cancelled.")
+		stopRun := *run
+		childRunIDs := activeWorkflowChildRunIDs(stopRun)
+		execution := workflowRunExecutionSnapshot(stopRun)
+		execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
+		execution.WaitingHumanCheckpoints = nil
+		workflowExecutionSetTerminal(
+			execution,
+			protocol.WorkflowRunStatusCancelled,
+			protocol.WorkflowRunTerminalKindControl,
+			protocol.WorkflowEvent{CreatedAt: now},
+			reason,
+		)
+		execution.UpdatedAt = now
 		markedRun, markErr := s.repo.UpdateRunControlStatusWithExecutionGuarded(
 			ctx,
 			request.OwnerUserID,
-			run.RunID,
+			stopRun.RunID,
 			protocol.WorkflowRunStatusCancelled,
 			reason,
 			&now,
@@ -110,58 +116,81 @@ func (s *Service) cancelWorkflowRun(ctx context.Context, runID string, request p
 			),
 		)
 		if markErr != nil {
-			return s.resolveWorkflowRunTransitionConflict(ctx, *run, markErr)
+			if errors.Is(markErr, workflowstore.ErrRunTransitionConflict) {
+				current, currentErr := s.repo.GetRun(ctx, request.OwnerUserID, normalizedRunID)
+				if currentErr != nil {
+					return nil, errors.Join(markErr, currentErr)
+				}
+				if current == nil || workflowRunStatusTerminal(current.Status) {
+					return current, nil
+				}
+				continue
+			}
+			return nil, markErr
 		}
 		if markedRun != nil {
 			run = markedRun
 		}
-		childCancelResult = s.cancelWorkflowChildRuns(ctx, request.OwnerUserID, childRunIDs, reason, visited)
+
+		stopResult := s.stopWorkflowRunTasks(ctx, stopRun)
+		childCancelResult := s.cancelWorkflowChildRuns(ctx, request.OwnerUserID, childRunIDs, reason, visited)
 		currentRun, reloadErr := s.reloadWorkflowRun(ctx, *run)
 		if reloadErr != nil {
 			return nil, reloadErr
 		}
 		run = &currentRun
+		event := protocol.WorkflowEvent{
+			EventID:   s.idFactory("wfe"),
+			RunID:     run.RunID,
+			EventType: "run_cancelled",
+			Message:   "Workflow run cancelled.",
+			Payload: map[string]any{
+				"reason":                  reason,
+				"stopped_task_ids":        stopResult.StoppedTaskIDs,
+				"stopped_round_ids":       stopResult.StoppedRoundIDs,
+				"stop_errors":             stopResult.Errors,
+				"cancelled_child_run_ids": childCancelResult.CancelledRunIDs,
+				"child_run_ids":           childRunIDs,
+				"child_cancel_errors":     childCancelResult.Errors,
+			},
+			CreatedAt: now,
+		}
+		execution = workflowRunExecutionSnapshot(*run)
+		execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
+		execution.WaitingHumanCheckpoints = nil
+		workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusCancelled, protocol.WorkflowRunTerminalKindControl, event, reason)
+		execution.UpdatedAt = now
+		updatedRun, err := s.repo.UpdateRunControlStatusWithExecutionGuarded(
+			ctx,
+			request.OwnerUserID,
+			run.RunID,
+			protocol.WorkflowRunStatusCancelled,
+			reason,
+			&now,
+			true,
+			execution,
+			event,
+			workflowRunTransitionGuard(*run),
+		)
+		if err != nil {
+			if errors.Is(err, workflowstore.ErrRunTransitionConflict) {
+				current, currentErr := s.repo.GetRun(ctx, request.OwnerUserID, run.RunID)
+				if currentErr != nil {
+					return nil, errors.Join(err, currentErr)
+				}
+				if current != nil && current.Status == protocol.WorkflowRunStatusCancelled {
+					*current = workflowRunWithRecovery(*current)
+					return current, nil
+				}
+			}
+			return s.resolveWorkflowRunTransitionConflict(ctx, *run, err)
+		}
+		if updatedRun != nil {
+			*updatedRun = workflowRunWithRecovery(*updatedRun)
+			s.notifyWorkflowRunChanged(ctx, "run_cancelled", *updatedRun)
+		}
+		return updatedRun, err
 	}
-	event := protocol.WorkflowEvent{
-		EventID:   s.idFactory("wfe"),
-		RunID:     run.RunID,
-		EventType: "run_cancelled",
-		Message:   "Workflow run cancelled.",
-		Payload: map[string]any{
-			"reason":                  reason,
-			"stopped_task_ids":        stopResult.StoppedTaskIDs,
-			"stop_errors":             stopResult.Errors,
-			"cancelled_child_run_ids": childCancelResult.CancelledRunIDs,
-			"child_run_ids":           childRunIDs,
-			"child_cancel_errors":     childCancelResult.Errors,
-		},
-		CreatedAt: now,
-	}
-	execution = workflowRunExecutionSnapshot(*run)
-	execution.Script.Status = protocol.WorkflowRunScriptStatusCancelled
-	execution.WaitingHumanCheckpoints = nil
-	workflowExecutionSetTerminal(execution, protocol.WorkflowRunStatusCancelled, protocol.WorkflowRunTerminalKindControl, event, reason)
-	execution.UpdatedAt = now
-	updatedRun, err := s.repo.UpdateRunControlStatusWithExecutionGuarded(
-		ctx,
-		request.OwnerUserID,
-		run.RunID,
-		protocol.WorkflowRunStatusCancelled,
-		reason,
-		&now,
-		true,
-		execution,
-		event,
-		workflowRunTransitionGuard(*run),
-	)
-	if err != nil {
-		return s.resolveWorkflowRunTransitionConflict(ctx, *run, err)
-	}
-	if updatedRun != nil {
-		*updatedRun = workflowRunWithRecovery(*updatedRun)
-		s.notifyWorkflowRunChanged(ctx, "run_cancelled", *updatedRun)
-	}
-	return updatedRun, err
 }
 
 type workflowChildCancelResult struct {
@@ -224,49 +253,79 @@ func workflowNodeRunStatusActive(status protocol.WorkflowNodeRunStatus) bool {
 }
 
 type workflowTaskStopResult struct {
-	StoppedTaskIDs []string
-	Errors         []map[string]string
+	StoppedTaskIDs  []string
+	StoppedRoundIDs []string
+	Errors          []map[string]string
 }
 
 func (s *Service) stopWorkflowRunTasks(ctx context.Context, run protocol.WorkflowRun) workflowTaskStopResult {
 	var result workflowTaskStopResult
-	if s == nil || s.taskStopper == nil {
+	if s == nil {
 		return result
 	}
-	seen := map[string]struct{}{}
+	seenTasks := map[string]struct{}{}
+	seenRounds := map[string]struct{}{}
 	for _, nodeRun := range run.NodeRuns {
-		if !workflowNodeRunHasActiveTask(nodeRun) {
+		if !workflowNodeRunStatusActive(nodeRun.Status) {
 			continue
 		}
 		taskID := strings.TrimSpace(nodeRun.TaskID)
 		sessionKey := workflowFirstNonEmpty(nodeRun.SessionKey, run.SessionKey)
-		if taskID == "" || sessionKey == "" {
+		if sessionKey == "" {
 			continue
 		}
-		seenKey := sessionKey + "\x00" + taskID
-		if _, exists := seen[seenKey]; exists {
+		if taskID != "" && s.taskStopper != nil {
+			seenKey := sessionKey + "\x00" + taskID
+			if _, exists := seenTasks[seenKey]; !exists {
+				seenTasks[seenKey] = struct{}{}
+				if err := s.taskStopper(ctx, sessionKey, taskID); err != nil {
+					result.Errors = append(result.Errors, map[string]string{
+						"task_id":     taskID,
+						"session_key": sessionKey,
+						"error":       err.Error(),
+					})
+				} else {
+					result.StoppedTaskIDs = append(result.StoppedTaskIDs, taskID)
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if s.roundStopper == nil || !workflowNodeRunHasActiveDispatch(nodeRun) {
 			continue
 		}
-		seen[seenKey] = struct{}{}
-		if err := s.taskStopper(ctx, sessionKey, taskID); err != nil {
+		roundID := strings.TrimSpace(nodeRun.Dispatch.RoundID)
+		if roundID == "" {
+			continue
+		}
+		seenKey := sessionKey + "\x00" + roundID
+		if _, exists := seenRounds[seenKey]; exists {
+			continue
+		}
+		seenRounds[seenKey] = struct{}{}
+		if err := s.roundStopper(ctx, sessionKey, roundID); err != nil {
 			result.Errors = append(result.Errors, map[string]string{
-				"task_id":     taskID,
+				"round_id":    roundID,
 				"session_key": sessionKey,
 				"error":       err.Error(),
 			})
 			continue
 		}
-		result.StoppedTaskIDs = append(result.StoppedTaskIDs, taskID)
+		result.StoppedRoundIDs = append(result.StoppedRoundIDs, roundID)
 	}
 	return result
 }
 
-func workflowNodeRunHasActiveTask(nodeRun protocol.WorkflowNodeRun) bool {
-	if strings.TrimSpace(nodeRun.TaskID) == "" {
+func workflowNodeRunHasActiveDispatch(nodeRun protocol.WorkflowNodeRun) bool {
+	if nodeRun.Dispatch == nil {
 		return false
 	}
-	switch nodeRun.Status {
-	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+	switch nodeRun.Dispatch.Status {
+	case protocol.WorkflowDispatchStatusPlanned,
+		protocol.WorkflowDispatchStatusClaimed,
+		protocol.WorkflowDispatchStatusAmbiguous,
+		protocol.WorkflowDispatchStatusAccepted:
 		return true
 	default:
 		return false

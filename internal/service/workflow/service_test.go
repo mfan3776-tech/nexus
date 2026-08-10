@@ -1076,7 +1076,7 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	service.nowFn = func() time.Time {
 		return time.Date(2026, 7, 3, 15, 0, 0, 0, time.UTC)
 	}
-	ids := []string{"wf-test", "node-test", "wfr-test", "wfe-created", "wfnr-test", "workflow-round-test", "wfe-dispatched"}
+	ids := []string{"wf-test", "node-test", "wfr-test", "wfe-created", "wfnr-test", "wfe-dispatch-claimed", "wfe-dispatch-accepted", "wfe-dispatched"}
 	service.idFactory = func(string) string {
 		if len(ids) == 0 {
 			t.Fatal("unexpected id request")
@@ -1158,7 +1158,10 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	if run.GoalID != "goal-1" || run.GoalTaskID != "goal-task-1" {
 		t.Fatalf("run goal binding = %q / %q", run.GoalID, run.GoalTaskID)
 	}
-	if len(run.Events) != 2 || run.Events[1].EventType != "node_dispatch_started" {
+	if len(run.Events) != 4 ||
+		run.Events[1].EventType != "node_dispatch_claimed" ||
+		run.Events[2].EventType != "node_dispatch_accepted" ||
+		run.Events[3].EventType != "node_dispatch_started" {
 		t.Fatalf("run events = %+v", run.Events)
 	}
 	if len(run.NodeRuns) != 1 ||
@@ -1166,10 +1169,25 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 		run.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning {
 		t.Fatalf("node runs = %+v", run.NodeRuns)
 	}
+	if run.NodeRuns[0].Dispatch == nil ||
+		run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted ||
+		run.NodeRuns[0].Dispatch.DispatchID == "" {
+		t.Fatalf("initial durable dispatch = %+v", run.NodeRuns[0].Dispatch)
+	}
 	if len(room.requests) != 1 {
 		t.Fatalf("room requests = %d, want 1", len(room.requests))
 	}
 	request := room.requests[0]
+	if request.ClientRequestID != run.NodeRuns[0].Dispatch.IdempotencyKey ||
+		request.RoundID != run.NodeRuns[0].Dispatch.RoundID ||
+		request.UserMessageID != run.NodeRuns[0].Dispatch.UserMessageID {
+		t.Fatalf("room request identity = client:%q round:%q message:%q dispatch:%+v",
+			request.ClientRequestID,
+			request.RoundID,
+			request.UserMessageID,
+			run.NodeRuns[0].Dispatch,
+		)
+	}
 	if len(request.TargetAgentIDs) != 1 || request.TargetAgentIDs[0] != "agent-host" {
 		t.Fatalf("target agent ids = %+v", request.TargetAgentIDs)
 	}
@@ -1260,7 +1278,14 @@ func TestCreateRunDispatchesToRoomHost(t *testing.T) {
 	if updatedRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusSucceeded || updatedRun.NodeRuns[0].FinishedAt == nil {
 		t.Fatalf("node run after task_updated = %+v", updatedRun.NodeRuns[0])
 	}
-	if len(updatedRun.Events) != 4 || updatedRun.Events[3].EventType != "node_task_succeeded" {
+	if updatedRun.NodeRuns[0].Dispatch == nil ||
+		updatedRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusSettled ||
+		updatedRun.NodeRuns[0].Dispatch.ExternalID != "task-1" {
+		t.Fatalf("settled durable dispatch = %+v", updatedRun.NodeRuns[0].Dispatch)
+	}
+	if len(updatedRun.Events) != 7 ||
+		updatedRun.Events[5].EventType != "node_task_succeeded" ||
+		updatedRun.Events[6].EventType != "node_dispatch_settled" {
 		t.Fatalf("workflow events = %+v", updatedRun.Events)
 	}
 }
@@ -2031,11 +2056,13 @@ func TestRetryNodeRunDispatchesSingleNodeAttempt(t *testing.T) {
 		"wfr-retry",
 		"wfe-created",
 		"wfnr-original",
-		"workflow-round-original",
-		"wfe-dispatched",
+		"wfe-dispatch-original-claimed",
+		"wfe-dispatch-original-accepted",
+		"wfe-dispatched-original",
 		"wfnr-retry",
 		"wfe-retry-queued",
-		"workflow-round-retry",
+		"wfe-dispatch-retry-claimed",
+		"wfe-dispatch-retry-accepted",
 		"wfe-retry-dispatched",
 	}
 	service.idFactory = func(string) string {
@@ -2709,9 +2736,11 @@ func TestRoomTaskEventBindsWorkflowNodeByMetadata(t *testing.T) {
 		"wfe-created",
 		"wfnr-first",
 		"wfnr-second",
-		"workflow-round-first",
+		"wfe-dispatch-first-claimed",
+		"wfe-dispatch-first-accepted",
 		"wfe-dispatch-first",
-		"workflow-round-second",
+		"wfe-dispatch-second-claimed",
+		"wfe-dispatch-second-accepted",
 		"wfe-dispatch-second",
 	}
 	service.idFactory = func(string) string {
@@ -4117,6 +4146,10 @@ func TestResumeActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	if run.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning || run.NodeRuns[0].TaskID != "" {
 		t.Fatalf("node before task_started = %+v", run.NodeRuns[0])
 	}
+	if run.NodeRuns[0].Dispatch == nil || run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("initial accepted dispatch = %+v", run.NodeRuns[0].Dispatch)
+	}
+	initialDispatchID := run.NodeRuns[0].Dispatch.DispatchID
 
 	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
 		OwnerUserID:    "owner-missing-task",
@@ -4126,41 +4159,51 @@ func TestResumeActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after surface recovery = %d, want 2", len(room.requests))
-	}
-	recoveredRequest := room.requests[1]
-	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "missing-task:first" ||
-		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
-		t.Fatalf("surface recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	if len(room.requests) != 1 {
+		t.Fatalf("accepted dispatch must not be admitted again during surface recovery: requests=%d", len(room.requests))
 	}
 	recoveredRun, err := service.GetRun(ctx, "owner-missing-task", run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(recoveredRun.NodeRuns) != 1 ||
+		recoveredRun.NodeRuns[0].NodeRunID != run.NodeRuns[0].NodeRunID ||
+		recoveredRun.NodeRuns[0].Dispatch == nil ||
+		recoveredRun.NodeRuns[0].Dispatch.DispatchID != initialDispatchID ||
+		recoveredRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("surface recovery changed accepted dispatch identity = %+v", recoveredRun.NodeRuns)
+	}
 	recoveredResumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
 	if !ok || recoveredResumeEvent.Payload["source"] != "active_scan" {
 		t.Fatalf("recovered resume event = %+v", recoveredResumeEvent)
 	}
-	foundRedispatchEvent := false
-	for _, event := range recoveredRun.Events {
-		if event.EventType == "node_dispatch_started" && event.Payload["redispatch_source"] == "active_scan" {
-			foundRedispatchEvent = true
-			break
-		}
+	if workflowRunEventCount(recoveredRun.Events, "node_dispatch_started") != 1 {
+		t.Fatalf("surface recovery duplicated dispatch-start truth: %+v", recoveredRun.Events)
 	}
-	if !foundRedispatchEvent {
-		t.Fatalf("surface redispatch event missing: %+v", recoveredRun.Events)
+	for _, event := range recoveredRun.Events {
+		if event.EventType == "node_dispatch_started" && workflowString(event.Payload["redispatch_source"]) != "" {
+			t.Fatalf("accepted dispatch gained a recovery redispatch event: %+v", event)
+		}
 	}
 	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after idempotent missing-task recovery = %d, want 2", len(room.requests))
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after repeated missing-task recovery = %d, want 1", len(room.requests))
+	}
+	afterRepeatedRecovery, err := service.GetRun(ctx, "owner-missing-task", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRepeatedRecovery.NodeRuns) != 1 ||
+		afterRepeatedRecovery.NodeRuns[0].Dispatch == nil ||
+		afterRepeatedRecovery.NodeRuns[0].Dispatch.DispatchID != initialDispatchID ||
+		workflowRunEventCount(afterRepeatedRecovery.Events, "node_dispatch_started") != 1 {
+		t.Fatalf("repeated missing-task recovery changed durable dispatch truth = %+v", afterRepeatedRecovery)
 	}
 }
 
-func TestResumeAllActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
+func TestResumeAllActiveRunsPreservesAcceptedRunningNodeWithoutTaskID(t *testing.T) {
 	ctx := context.Background()
 	service := newTestService(t)
 	service.nowFn = func() time.Time {
@@ -4204,6 +4247,10 @@ func TestResumeAllActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	if run.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning || run.NodeRuns[0].TaskID != "" {
 		t.Fatalf("node before startup recovery = %+v", run.NodeRuns[0])
 	}
+	if run.NodeRuns[0].Dispatch == nil || run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("initial accepted dispatch = %+v", run.NodeRuns[0].Dispatch)
+	}
+	initialDispatchID := run.NodeRuns[0].Dispatch.DispatchID
 
 	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
 	if err != nil {
@@ -4212,38 +4259,37 @@ func TestResumeAllActiveRunsRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	if resumed != 1 {
 		t.Fatalf("resumed runs = %d, want 1", resumed)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after startup missing-task recovery = %d, want 2", len(room.requests))
-	}
-	recoveredRequest := room.requests[1]
-	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "startup-missing:first" ||
-		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
-		t.Fatalf("startup missing-task recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	if len(room.requests) != 1 {
+		t.Fatalf("accepted dispatch must not be admitted again during startup recovery: requests=%d", len(room.requests))
 	}
 	recoveredRun, err := service.GetRun(ctx, "owner-startup-missing", run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recoveredResumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
-	if !ok || recoveredResumeEvent.Payload["source"] != "startup_recovery" {
-		t.Fatalf("startup recovered resume event = %+v", recoveredResumeEvent)
+	if len(recoveredRun.NodeRuns) != 1 ||
+		recoveredRun.NodeRuns[0].NodeRunID != run.NodeRuns[0].NodeRunID ||
+		recoveredRun.NodeRuns[0].Dispatch == nil ||
+		recoveredRun.NodeRuns[0].Dispatch.DispatchID != initialDispatchID ||
+		recoveredRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("startup recovery changed accepted dispatch identity = %+v", recoveredRun.NodeRuns)
 	}
-	foundRedispatchEvent := false
+	if workflowRunEventCount(recoveredRun.Events, "run_resumed") != 0 {
+		t.Fatalf("startup inspection without executable recovery must not record run_resumed: %+v", recoveredRun.Events)
+	}
+	if workflowRunEventCount(recoveredRun.Events, "node_dispatch_started") != 1 {
+		t.Fatalf("startup recovery duplicated dispatch-start truth: %+v", recoveredRun.Events)
+	}
 	for _, event := range recoveredRun.Events {
-		if event.EventType == "node_dispatch_started" && event.Payload["redispatch_source"] == "startup_recovery" {
-			foundRedispatchEvent = true
-			break
+		if event.EventType == "node_dispatch_started" && workflowString(event.Payload["redispatch_source"]) != "" {
+			t.Fatalf("accepted dispatch gained a startup redispatch event: %+v", event)
 		}
-	}
-	if !foundRedispatchEvent {
-		t.Fatalf("startup missing-task redispatch event missing: %+v", recoveredRun.Events)
 	}
 
 	if _, err := service.ResumeAllActiveRuns(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after idempotent startup missing-task recovery = %d, want 2", len(room.requests))
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after repeated startup missing-task recovery = %d, want 1", len(room.requests))
 	}
 }
 
@@ -4493,6 +4539,10 @@ func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	if len(room.requests) != 1 || len(run.NodeRuns) != 1 || run.NodeRuns[0].TaskID != "" {
 		t.Fatalf("initial run requests=%d nodeRuns=%+v", len(room.requests), run.NodeRuns)
 	}
+	if run.NodeRuns[0].Dispatch == nil || run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("initial accepted dispatch = %+v", run.NodeRuns[0].Dispatch)
+	}
+	initialDispatchID := run.NodeRuns[0].Dispatch.DispatchID
 
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
 		OwnerUserID: "owner-manual-missing",
@@ -4500,31 +4550,31 @@ func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after manual recovery = %d, want 2", len(room.requests))
-	}
-	recoveredRequest := room.requests[1]
-	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "manual-missing:first" ||
-		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
-		t.Fatalf("manual recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
+	if len(room.requests) != 1 {
+		t.Fatalf("accepted dispatch must not be admitted again during manual recovery: requests=%d", len(room.requests))
 	}
 	recoveredRun, err := service.GetRun(ctx, "owner-manual-missing", run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(recoveredRun.NodeRuns) != 1 ||
+		recoveredRun.NodeRuns[0].NodeRunID != run.NodeRuns[0].NodeRunID ||
+		recoveredRun.NodeRuns[0].Dispatch == nil ||
+		recoveredRun.NodeRuns[0].Dispatch.DispatchID != initialDispatchID ||
+		recoveredRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("manual recovery changed accepted dispatch identity = %+v", recoveredRun.NodeRuns)
+	}
 	resumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
 	if !ok || resumeEvent.Payload["source"] != "manual" || resumeEvent.Payload["reason"] != "recover missing task" {
 		t.Fatalf("manual resume event = %+v", resumeEvent)
 	}
-	foundRedispatchEvent := false
-	for _, event := range recoveredRun.Events {
-		if event.EventType == "node_dispatch_started" && event.Payload["redispatch_source"] == "manual" {
-			foundRedispatchEvent = true
-			break
-		}
+	if workflowRunEventCount(recoveredRun.Events, "node_dispatch_started") != 1 {
+		t.Fatalf("manual recovery duplicated dispatch-start truth: %+v", recoveredRun.Events)
 	}
-	if !foundRedispatchEvent {
-		t.Fatalf("manual redispatch event missing: %+v", recoveredRun.Events)
+	for _, event := range recoveredRun.Events {
+		if event.EventType == "node_dispatch_started" && workflowString(event.Payload["redispatch_source"]) != "" {
+			t.Fatalf("accepted dispatch gained a manual redispatch event: %+v", event)
+		}
 	}
 
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
@@ -4532,8 +4582,8 @@ func TestResumeRunRedispatchesRunningNodeWithoutTaskID(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(room.requests) != 2 {
-		t.Fatalf("room requests after idempotent manual recovery = %d, want 2", len(room.requests))
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests after repeated manual recovery = %d, want 1", len(room.requests))
 	}
 }
 
@@ -4553,6 +4603,11 @@ func TestResumeRunRedispatchesTrackedActiveNodeWhenRequested(t *testing.T) {
 	}
 	service.SetRoomRunner(room)
 	service.scriptExecutor = twoStepResumeScript("manual-stale:first", "manual-stale:second")
+	var stoppedTaskID string
+	service.SetTaskStopper(func(_ context.Context, _ string, taskID string) error {
+		stoppedTaskID = taskID
+		return nil
+	})
 
 	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
 		OwnerUserID: "owner-manual-stale",
@@ -4597,6 +4652,12 @@ func TestResumeRunRedispatchesTrackedActiveNodeWhenRequested(t *testing.T) {
 		activeRun.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusRunning {
 		t.Fatalf("active node before stale redispatch = %+v", activeRun.NodeRuns[0])
 	}
+	if activeRun.NodeRuns[0].Dispatch == nil ||
+		activeRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("active node dispatch before replacement = %+v", activeRun.NodeRuns[0].Dispatch)
+	}
+	originalNodeRun := activeRun.NodeRuns[0]
+	originalDispatchID := originalNodeRun.Dispatch.DispatchID
 
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
 		OwnerUserID: "owner-manual-stale",
@@ -4619,22 +4680,89 @@ func TestResumeRunRedispatchesTrackedActiveNodeWhenRequested(t *testing.T) {
 	if resumed.Status != protocol.WorkflowRunStatusRunning || len(room.requests) != 2 {
 		t.Fatalf("stale active resumed run = %+v requests=%d", resumed, len(room.requests))
 	}
+	if stoppedTaskID != originalNodeRun.TaskID {
+		t.Fatalf("stopped task = %q, want %q", stoppedTaskID, originalNodeRun.TaskID)
+	}
 	recoveredRequest := room.requests[1]
+	replacementNodeRunID := recoveredRequest.InputOptions.Metadata["node_run_id"]
 	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "manual-stale:first" ||
-		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
+		replacementNodeRunID == "" ||
+		replacementNodeRunID == originalNodeRun.NodeRunID ||
+		recoveredRequest.InputOptions.Metadata["retry_of_node_run_id"] != originalNodeRun.NodeRunID {
 		t.Fatalf("stale active recovery metadata = %+v", recoveredRequest.InputOptions.Metadata)
 	}
-	foundRedispatchEvent := false
+	if len(resumed.NodeRuns) != 2 {
+		t.Fatalf("explicit replacement node attempts = %+v", resumed.NodeRuns)
+	}
+	cancelledOriginal, ok := findWorkflowNodeRunByID(resumed.NodeRuns, originalNodeRun.NodeRunID)
+	if !ok ||
+		cancelledOriginal.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		cancelledOriginal.FinishedAt == nil ||
+		cancelledOriginal.Dispatch == nil ||
+		cancelledOriginal.Dispatch.DispatchID != originalDispatchID ||
+		cancelledOriginal.Dispatch.Status != protocol.WorkflowDispatchStatusSettled {
+		t.Fatalf("superseded original attempt = %+v", cancelledOriginal)
+	}
+	replacement, ok := findWorkflowNodeRunByID(resumed.NodeRuns, replacementNodeRunID)
+	if !ok ||
+		replacement.Attempt != originalNodeRun.Attempt+1 ||
+		replacement.Status != protocol.WorkflowNodeRunStatusRunning ||
+		replacement.TaskID != "" ||
+		replacement.Dispatch == nil ||
+		replacement.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted ||
+		replacement.Dispatch.DispatchID == originalDispatchID ||
+		replacement.Dispatch.IdempotencyKey == originalNodeRun.Dispatch.IdempotencyKey {
+		t.Fatalf("fresh replacement attempt = %+v", replacement)
+	}
+	replacementRequest, ok := workflowMap(replacement.Input["replacement_request"])
+	if !ok ||
+		workflowString(replacementRequest["replaces_node_run_id"]) != originalNodeRun.NodeRunID ||
+		workflowString(replacementRequest["replaces_dispatch_id"]) != originalDispatchID ||
+		workflowString(replacementRequest["replaces_task_id"]) != originalNodeRun.TaskID ||
+		workflowString(replacementRequest["reason"]) != "task was disconnected" {
+		t.Fatalf("replacement request provenance = %+v", replacement.Input)
+	}
+	foundReplacementQueuedEvent := false
+	foundReplacementDispatchEvent := false
 	for _, event := range resumed.Events {
-		if event.EventType == "node_dispatch_started" &&
-			event.Payload["redispatch_source"] == "manual" &&
-			event.Payload["node_run_id"] == run.NodeRuns[0].NodeRunID {
-			foundRedispatchEvent = true
-			break
+		if event.EventType == "node_replacement_queued" &&
+			workflowString(event.Payload["node_run_id"]) == replacement.NodeRunID &&
+			workflowString(event.Payload["replaces_node_run_id"]) == originalNodeRun.NodeRunID {
+			foundReplacementQueuedEvent = true
+		}
+		if event.EventType == "node_retry_dispatched" &&
+			workflowString(event.Payload["node_run_id"]) == replacement.NodeRunID &&
+			workflowString(event.Payload["retry_of_node_run_id"]) == originalNodeRun.NodeRunID &&
+			workflowString(event.Payload["dispatch_id"]) == replacement.Dispatch.DispatchID {
+			foundReplacementDispatchEvent = true
 		}
 	}
-	if !foundRedispatchEvent {
-		t.Fatalf("stale active redispatch event missing: %+v", resumed.Events)
+	if !foundReplacementQueuedEvent || !foundReplacementDispatchEvent {
+		t.Fatalf("explicit replacement audit events missing: %+v", resumed.Events)
+	}
+
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_updated",
+				"task_id": originalNodeRun.TaskID,
+				"status":  "completed",
+			},
+		},
+		Timestamp: time.Date(2026, 7, 4, 12, 57, 0, 0, time.UTC).UnixMilli(),
+	})
+	afterLateOriginalEvent, err := service.GetRun(ctx, "owner-manual-stale", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelledOriginal, _ = findWorkflowNodeRunByID(afterLateOriginalEvent.NodeRuns, originalNodeRun.NodeRunID)
+	replacement, _ = findWorkflowNodeRunByID(afterLateOriginalEvent.NodeRuns, replacementNodeRunID)
+	if cancelledOriginal.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		replacement.Status != protocol.WorkflowNodeRunStatusRunning ||
+		replacement.TaskID != "" {
+		t.Fatalf("late original task event changed replacement truth: old=%+v new=%+v", cancelledOriginal, replacement)
 	}
 
 	if _, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
@@ -4646,11 +4774,266 @@ func TestResumeRunRedispatchesTrackedActiveNodeWhenRequested(t *testing.T) {
 	if len(room.requests) != 2 {
 		t.Fatalf("second stale active resume should be idempotent: %d", len(room.requests))
 	}
+	afterRepeatedReplacement, err := service.GetRun(ctx, "owner-manual-stale", run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeatedReplacement, ok := findWorkflowNodeRunByID(afterRepeatedReplacement.NodeRuns, replacementNodeRunID)
+	if len(afterRepeatedReplacement.NodeRuns) != 2 ||
+		!ok ||
+		repeatedReplacement.Dispatch == nil ||
+		repeatedReplacement.Dispatch.DispatchID != replacement.Dispatch.DispatchID {
+		t.Fatalf("repeated explicit replacement changed active attempt = %+v", afterRepeatedReplacement.NodeRuns)
+	}
+}
+
+func TestResumeRunStopsAcceptedRoundBeforeReplacingNodeWithoutTaskID(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-round-replacement", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{{
+			Key:    "round-replacement:dispatch",
+			Prompt: "Replace this accepted round before its task ID is observed.",
+			Label:  "round replacement",
+			Metadata: map[string]string{
+				"node_key":    "dispatch",
+				"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "dispatch"),
+			},
+		}}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-round-replacement",
+		Scope:       "room",
+		RoomID:      "room-round-replacement",
+		Name:        "round-replacement",
+		Title:       "Round replacement",
+		Nodes: []protocol.CreateWorkflowNodeRequest{{
+			NodeKey:      "dispatch",
+			Title:        "Dispatch",
+			ExecutorType: protocol.WorkflowExecutorTypeAgent,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    definition.OwnerUserID,
+		RoomID:         definition.RoomID,
+		ConversationID: "conversation-round-replacement",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.NodeRuns) != 1 ||
+		run.NodeRuns[0].TaskID != "" ||
+		run.NodeRuns[0].Dispatch == nil ||
+		run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("accepted attempt before round replacement = %+v", run.NodeRuns)
+	}
+	original := run.NodeRuns[0]
+	var stoppedSessionKey string
+	var stoppedRoundID string
+	service.SetRoundStopper(func(_ context.Context, sessionKey string, roundID string) error {
+		if len(room.requests) != 1 {
+			t.Fatalf("fresh attempt dispatched before old round stop: requests=%d", len(room.requests))
+		}
+		stoppedSessionKey = sessionKey
+		stoppedRoundID = roundID
+		return nil
+	})
+	service.SetTaskStopper(func(context.Context, string, string) error {
+		t.Fatal("task stopper must not be used before a task ID exists")
+		return nil
+	})
+
+	replaced, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:      definition.OwnerUserID,
+		Reason:           "the accepted round is disconnected",
+		RedispatchActive: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stoppedSessionKey != run.SessionKey ||
+		stoppedRoundID != original.Dispatch.RoundID ||
+		len(room.requests) != 2 {
+		t.Fatalf(
+			"round stop session=%q round=%q requests=%d, want session=%q round=%q requests=2",
+			stoppedSessionKey,
+			stoppedRoundID,
+			len(room.requests),
+			run.SessionKey,
+			original.Dispatch.RoundID,
+		)
+	}
+	superseded, ok := findWorkflowNodeRunByID(replaced.NodeRuns, original.NodeRunID)
+	if !ok ||
+		superseded.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		superseded.Dispatch == nil ||
+		superseded.Dispatch.Status != protocol.WorkflowDispatchStatusSettled {
+		t.Fatalf("superseded round attempt = %+v", superseded)
+	}
+}
+
+func TestResumeRunPersistsReplacementIntentBeforeStoppingTask(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 27, 18, 0, 0, 0, time.UTC)
+	service.nowFn = func() time.Time { return now }
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-replacement-intent", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{{
+			Key:    "replacement:intent",
+			Prompt: "Persist replacement intent before stopping this task.",
+			Label:  "replacement intent",
+			Metadata: map[string]string{
+				"node_key":    "replace",
+				"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "replace"),
+			},
+		}}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-replacement-intent",
+		Scope:       "room",
+		RoomID:      "room-replacement-intent",
+		Name:        "replacement-intent",
+		Title:       "Replacement intent",
+		Nodes: []protocol.CreateWorkflowNodeRequest{{
+			NodeKey:      "replace",
+			Title:        "Replace",
+			ExecutorType: protocol.WorkflowExecutorTypeAgent,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    definition.OwnerUserID,
+		RoomID:         definition.RoomID,
+		ConversationID: "conversation-replacement-intent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 || len(run.NodeRuns) != 1 {
+		t.Fatalf("initial replacement run=%+v requests=%d", run, len(room.requests))
+	}
+	originalNodeRunID := run.NodeRuns[0].NodeRunID
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-replacement-intent",
+			},
+		},
+		Timestamp: now.Add(time.Minute).UnixMilli(),
+	})
+
+	stopAttempts := 0
+	service.SetTaskStopper(func(_ context.Context, _ string, taskID string) error {
+		stopAttempts++
+		if taskID != "task-replacement-intent" {
+			t.Fatalf("stop task id = %q", taskID)
+		}
+		if stopAttempts == 1 {
+			return errors.New("injected task stop failure")
+		}
+		return nil
+	})
+	first, err := service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:      definition.OwnerUserID,
+		Reason:           "replace after transport loss",
+		RedispatchActive: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "injected task stop failure") {
+		t.Fatalf("first replacement error = %v", err)
+	}
+	if first == nil || len(first.NodeRuns) != 2 || len(room.requests) != 1 {
+		t.Fatalf("replacement intent after stop failure = run:%+v requests:%d", first, len(room.requests))
+	}
+	original, ok := findWorkflowNodeRunByID(first.NodeRuns, originalNodeRunID)
+	if !ok ||
+		original.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		original.Dispatch == nil ||
+		original.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("fenced original after stop failure = %+v", original)
+	}
+	var pending protocol.WorkflowNodeRun
+	for _, nodeRun := range first.NodeRuns {
+		if nodeRun.NodeRunID != originalNodeRunID {
+			pending = nodeRun
+		}
+	}
+	replacementRequest, ok := workflowMap(pending.Input["replacement_request"])
+	if pending.NodeRunID == "" ||
+		pending.Status != protocol.WorkflowNodeRunStatusPending ||
+		pending.Dispatch != nil ||
+		!ok ||
+		workflowString(replacementRequest["replaces_node_run_id"]) != originalNodeRunID ||
+		replacementRequest["stop_required"] != true {
+		t.Fatalf("durable pending replacement = %+v", pending)
+	}
+
+	reconcileResult, err := service.ReconcilePendingNodeReplacements(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconcileResult.TargetCount != 1 || reconcileResult.ResumedCount != 1 {
+		t.Fatalf("pending replacement reconcile result = %+v", reconcileResult)
+	}
+	recovered, err := service.GetRun(ctx, definition.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopAttempts != 2 || len(room.requests) != 2 || len(recovered.NodeRuns) != 2 {
+		t.Fatalf("continued replacement stopAttempts=%d requests=%d run=%+v", stopAttempts, len(room.requests), recovered)
+	}
+	original, _ = findWorkflowNodeRunByID(recovered.NodeRuns, originalNodeRunID)
+	replacement, ok := findWorkflowNodeRunByID(recovered.NodeRuns, pending.NodeRunID)
+	if original.Dispatch == nil ||
+		original.Dispatch.Status != protocol.WorkflowDispatchStatusSettled ||
+		!ok ||
+		replacement.Status != protocol.WorkflowNodeRunStatusRunning ||
+		replacement.Dispatch == nil ||
+		replacement.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("continued durable replacement old=%+v new=%+v", original, replacement)
+	}
+
+	if _, err = service.ResumeRun(ctx, run.RunID, protocol.ResumeWorkflowRunRequest{
+		OwnerUserID:      definition.OwnerUserID,
+		RedispatchActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stopAttempts != 2 || len(room.requests) != 2 {
+		t.Fatalf("completed replacement intent replayed side effects: stop=%d requests=%d", stopAttempts, len(room.requests))
+	}
 }
 
 func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 	ctx := context.Background()
-	service := newTestService(t)
+	service, db := newTestServiceWithDB(t)
 	service.nowFn = func() time.Time {
 		return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
 	}
@@ -4707,6 +5090,11 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 	if workflowRunEventCount(activeRun.Events, "script_yielded") != 1 {
 		t.Fatalf("script_yielded before surface recovery = %+v", activeRun.Events)
 	}
+	if activeRun.NodeRuns[0].Dispatch == nil ||
+		activeRun.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("active dispatch before startup recovery = %+v", activeRun.NodeRuns[0].Dispatch)
+	}
+	initialDispatchID := activeRun.NodeRuns[0].Dispatch.DispatchID
 
 	if _, err := service.ResumeActiveRuns(ctx, protocol.ResumeWorkflowRunsRequest{
 		OwnerUserID:    "owner-stale",
@@ -4727,7 +5115,11 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 		t.Fatalf("script_yielded after surface recovery = %+v", afterSurfaceRecovery.Events)
 	}
 
-	resumed, err := service.ResumeAllActiveRuns(ctx, 100)
+	restartedService := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
+	restartedService.nowFn = service.nowFn
+	restartedService.scriptExecutor = service.scriptExecutor
+	restartedService.SetRoomRunner(room)
+	resumed, err := restartedService.ResumeAllActiveRuns(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4735,20 +5127,142 @@ func TestResumeAllActiveRunsRedispatchesTrackedActiveNode(t *testing.T) {
 		t.Fatalf("resumed runs = %d, want 1", resumed)
 	}
 	if len(room.requests) != 2 {
-		t.Fatalf("room requests after startup recovery = %d, want 2", len(room.requests))
+		t.Fatalf("startup recovery replacement requests=%d, want 2", len(room.requests))
 	}
-	recoveredRequest := room.requests[1]
-	if recoveredRequest.InputOptions.Metadata["workflow_call_key"] != "stale:first" ||
-		recoveredRequest.InputOptions.Metadata["node_run_id"] != run.NodeRuns[0].NodeRunID {
-		t.Fatalf("startup recovery request metadata = %+v", recoveredRequest.InputOptions.Metadata)
-	}
-	recoveredRun, err := service.GetRun(ctx, "owner-stale", run.RunID)
+	recoveredRun, err := restartedService.GetRun(ctx, "owner-stale", run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recoveredResumeEvent, ok := workflowRunEventByType(recoveredRun.Events, "run_resumed")
-	if !ok || recoveredResumeEvent.Payload["source"] != "startup_recovery" {
-		t.Fatalf("recovered resume event = %+v", recoveredResumeEvent)
+	if len(recoveredRun.NodeRuns) != 2 {
+		t.Fatalf("startup recovery node attempts = %+v", recoveredRun.NodeRuns)
+	}
+	original, ok := findWorkflowNodeRunByID(recoveredRun.NodeRuns, activeRun.NodeRuns[0].NodeRunID)
+	if !ok ||
+		original.Status != protocol.WorkflowNodeRunStatusCancelled ||
+		original.Dispatch == nil ||
+		original.Dispatch.DispatchID != initialDispatchID ||
+		original.Dispatch.Status != protocol.WorkflowDispatchStatusSettled {
+		t.Fatalf("startup recovery original attempt = %+v", original)
+	}
+	replacementNodeRunID := room.requests[1].InputOptions.Metadata["node_run_id"]
+	replacement, ok := findWorkflowNodeRunByID(recoveredRun.NodeRuns, replacementNodeRunID)
+	if !ok ||
+		replacement.Attempt != original.Attempt+1 ||
+		replacement.Status != protocol.WorkflowNodeRunStatusRunning ||
+		replacement.Dispatch == nil ||
+		replacement.Dispatch.Status != protocol.WorkflowDispatchStatusAccepted ||
+		replacement.Dispatch.DispatchID == initialDispatchID ||
+		replacement.Dispatch.LeaseOwner != restartedService.dispatchOwner {
+		t.Fatalf("startup recovery replacement attempt = %+v", replacement)
+	}
+	replacementRequest, ok := workflowMap(replacement.Input["replacement_request"])
+	if !ok ||
+		workflowString(replacementRequest["source"]) != "startup_recovery" ||
+		replacementRequest["stop_required"] != false {
+		t.Fatalf("startup recovery replacement request = %+v", replacement.Input)
+	}
+	if workflowRunEventCount(recoveredRun.Events, "node_replacement_queued") != 1 ||
+		workflowRunEventCount(recoveredRun.Events, "node_retry_dispatched") != 1 {
+		t.Fatalf("startup recovery audit events = %+v", recoveredRun.Events)
+	}
+	if workflowRunEventCount(recoveredRun.Events, "run_resumed") != 0 {
+		t.Fatalf("startup dispatch replacement must not resume Workflow JavaScript: %+v", recoveredRun.Events)
+	}
+	if _, err := restartedService.ResumeAllActiveRuns(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 2 {
+		t.Fatalf("same-process repeated startup recovery replaced the current attempt: requests=%d", len(room.requests))
+	}
+}
+
+func TestResumeAllActiveRunsLeavesAmbiguousOutboxForCanonicalRecovery(t *testing.T) {
+	ctx := context.Background()
+	service, db := newTestServiceWithDB(t)
+	room := &crashReplayWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{
+				ID:          "room-startup-ambiguous",
+				HostAgentID: "agent-startup-ambiguous",
+			},
+			Members: []protocol.MemberRecord{{
+				MemberType:    protocol.MemberTypeAgent,
+				MemberAgentID: "agent-startup-ambiguous",
+			}},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{{
+			Key:    "startup-ambiguous:dispatch",
+			Prompt: "Preserve this ambiguous outbox for canonical recovery.",
+			Label:  "startup ambiguous",
+			Metadata: map[string]string{
+				"node_key":    "dispatch",
+				"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "dispatch"),
+			},
+		}}
+	})
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-startup-ambiguous",
+		Scope:       "room",
+		RoomID:      "room-startup-ambiguous",
+		Name:        "startup-ambiguous",
+		Title:       "Startup ambiguous",
+		Nodes: []protocol.CreateWorkflowNodeRequest{{
+			NodeKey:      "dispatch",
+			Title:        "Dispatch",
+			ExecutorType: protocol.WorkflowExecutorTypeAgent,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, createErr := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    definition.OwnerUserID,
+		RoomID:         definition.RoomID,
+		ConversationID: "conversation-startup-ambiguous",
+	})
+	if !errors.Is(createErr, ErrWorkflowDispatchAmbiguous) ||
+		run == nil ||
+		len(run.NodeRuns) != 1 ||
+		run.NodeRuns[0].Dispatch == nil ||
+		run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAmbiguous {
+		t.Fatalf("initial ambiguous run=%+v err=%v", run, createErr)
+	}
+
+	restarted := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
+	restarted.SetRoomRunner(room)
+	scriptExecutions := 0
+	restarted.scriptExecutor = func(
+		context.Context,
+		protocol.WorkflowDefinition,
+		protocol.WorkflowRun,
+	) (workflowScriptResult, error) {
+		scriptExecutions++
+		return workflowScriptResult{}, nil
+	}
+	resumed, err := restarted.ResumeAllActiveRuns(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != 1 || scriptExecutions != 0 || len(room.requests) != 1 {
+		t.Fatalf(
+			"startup ambiguous recovery resumed=%d script=%d requests=%d",
+			resumed,
+			scriptExecutions,
+			len(room.requests),
+		)
+	}
+	current, err := restarted.GetRun(ctx, definition.OwnerUserID, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusPending ||
+		current.NodeRuns[0].Dispatch == nil ||
+		current.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAmbiguous ||
+		workflowRunEventCount(current.Events, "node_dispatch_failed") != 0 {
+		t.Fatalf("startup scan changed ambiguous outbox truth = %+v", current)
 	}
 }
 
@@ -5195,6 +5709,203 @@ func TestCancelRunPreventsResumeAndCancelsActiveNodes(t *testing.T) {
 		afterLateTask.Execution.Terminal == nil ||
 		afterLateTask.Execution.Terminal.EventID != cancelEvent.EventID {
 		t.Fatalf("late Room task overwrote cancel truth: %+v", afterLateTask)
+	}
+}
+
+func TestCancelRunFencesBeforeTaskStopperCanObserveTerminalEvent(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	now := time.Date(2026, 7, 4, 11, 5, 0, 0, time.UTC)
+	service.nowFn = func() time.Time { return now }
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{ID: "room-cancel-stopper-race", HostAgentID: "agent-host"},
+			Members: []protocol.MemberRecord{
+				{MemberType: protocol.MemberTypeAgent, MemberAgentID: "agent-host"},
+			},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{{
+			Key:    "cancel-race:work",
+			Prompt: "Remain active while cancellation stops the Room task.",
+			Label:  "work",
+			Metadata: map[string]string{
+				"node_key":    "work",
+				"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "work"),
+			},
+		}}
+	})
+
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-cancel-stopper-race",
+		Scope:       "room",
+		RoomID:      "room-cancel-stopper-race",
+		Name:        "cancel-stopper-race",
+		Title:       "Cancel stopper race",
+		Nodes: []protocol.CreateWorkflowNodeRequest{
+			{NodeKey: "work", Title: "Work", ExecutorType: protocol.WorkflowExecutorTypeAgent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    definition.OwnerUserID,
+		RoomID:         definition.RoomID,
+		ConversationID: "conversation-cancel-stopper-race",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(room.requests) != 1 {
+		t.Fatalf("room requests = %d, want 1", len(room.requests))
+	}
+	taskStartedAt := now.Add(time.Second)
+	room.requests[0].EventObserver(ctx, protocol.EventMessage{
+		EventType:  protocol.EventTypeMessage,
+		SessionKey: run.SessionKey,
+		Data: map[string]any{
+			"metadata": map[string]any{
+				"subtype": "task_started",
+				"task_id": "task-cancel-stopper-race",
+			},
+		},
+		Timestamp: taskStartedAt.UnixMilli(),
+	})
+	service.SetTaskStopper(func(_ context.Context, _ string, taskID string) error {
+		if taskID != "task-cancel-stopper-race" {
+			t.Fatalf("task stopper task ID = %q", taskID)
+		}
+		room.requests[0].EventObserver(ctx, protocol.EventMessage{
+			EventType:  protocol.EventTypeMessage,
+			SessionKey: run.SessionKey,
+			Data: map[string]any{
+				"message_id": "terminal-during-cancel-stop",
+				"metadata": map[string]any{
+					"subtype": "task_updated",
+					"task_id": taskID,
+					"status":  "completed",
+					"patch":   map[string]any{"summary": "late terminal"},
+				},
+			},
+			Timestamp: now.Add(2 * time.Second).UnixMilli(),
+		})
+		return nil
+	})
+
+	cancelled, err := service.CancelRun(ctx, run.RunID, protocol.CancelWorkflowRunRequest{
+		OwnerUserID: definition.OwnerUserID,
+		Reason:      "cancel while task stop races terminal event",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != protocol.WorkflowRunStatusCancelled ||
+		len(cancelled.NodeRuns) != 1 ||
+		cancelled.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled ||
+		workflowRunEventCount(cancelled.Events, "run_cancelled") != 1 ||
+		workflowRunEventCount(cancelled.Events, "node_task_succeeded") != 0 {
+		t.Fatalf("cancelled run after stopper terminal race = %+v", cancelled)
+	}
+}
+
+func TestCancelRunStopsAcceptedRoundWithoutTaskIDAndSettlesDispatch(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t)
+	service.nowFn = func() time.Time {
+		return time.Date(2026, 7, 4, 11, 10, 0, 0, time.UTC)
+	}
+	room := &fakeWorkflowRoomRunner{
+		contextValue: &protocol.ConversationContextAggregate{
+			Room: protocol.RoomRecord{
+				ID:          "room-cancel-round",
+				HostAgentID: "agent-cancel-round",
+			},
+			Members: []protocol.MemberRecord{{
+				MemberType:    protocol.MemberTypeAgent,
+				MemberAgentID: "agent-cancel-round",
+			}},
+		},
+	}
+	service.SetRoomRunner(room)
+	setWorkflowScriptCalls(service, func(_ protocol.WorkflowDefinition, run protocol.WorkflowRun) []workflowScriptAgentCall {
+		return []workflowScriptAgentCall{{
+			Key:    "cancel-round:dispatch",
+			Prompt: "Remain active until the Workflow run is cancelled.",
+			Label:  "cancel round",
+			Metadata: map[string]string{
+				"node_key":    "dispatch",
+				"node_run_id": nodeRunIDForNodeKey(run.NodeRuns, "dispatch"),
+			},
+		}}
+	})
+	var stoppedSessionKey string
+	var stoppedRoundID string
+	service.SetRoundStopper(func(_ context.Context, sessionKey string, roundID string) error {
+		stoppedSessionKey = sessionKey
+		stoppedRoundID = roundID
+		return nil
+	})
+	service.SetTaskStopper(func(context.Context, string, string) error {
+		t.Fatal("task stopper must not be used before a task ID exists")
+		return nil
+	})
+	definition, err := service.CreateDefinition(ctx, protocol.CreateWorkflowDefinitionRequest{
+		OwnerUserID: "owner-cancel-round",
+		Scope:       "room",
+		RoomID:      room.contextValue.Room.ID,
+		Name:        "cancel-round",
+		Title:       "Cancel round",
+		Nodes: []protocol.CreateWorkflowNodeRequest{{
+			NodeKey:      "dispatch",
+			Title:        "Dispatch",
+			ExecutorType: protocol.WorkflowExecutorTypeAgent,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.CreateRun(ctx, definition.WorkflowID, protocol.CreateWorkflowRunRequest{
+		OwnerUserID:    definition.OwnerUserID,
+		RoomID:         definition.RoomID,
+		ConversationID: "conversation-cancel-round",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.NodeRuns) != 1 ||
+		run.NodeRuns[0].TaskID != "" ||
+		run.NodeRuns[0].Dispatch == nil ||
+		run.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusAccepted {
+		t.Fatalf("active accepted round = %+v", run.NodeRuns)
+	}
+	roundID := run.NodeRuns[0].Dispatch.RoundID
+	cancelled, err := service.CancelRun(ctx, run.RunID, protocol.CancelWorkflowRunRequest{
+		OwnerUserID: definition.OwnerUserID,
+		Reason:      "cancel accepted round without task identity",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stoppedSessionKey != run.SessionKey ||
+		stoppedRoundID != roundID ||
+		cancelled.Status != protocol.WorkflowRunStatusCancelled ||
+		cancelled.NodeRuns[0].Status != protocol.WorkflowNodeRunStatusCancelled ||
+		cancelled.NodeRuns[0].Dispatch == nil ||
+		cancelled.NodeRuns[0].Dispatch.Status != protocol.WorkflowDispatchStatusSettled {
+		t.Fatalf(
+			"cancelled round session=%q round=%q run=%+v",
+			stoppedSessionKey,
+			stoppedRoundID,
+			cancelled,
+		)
+	}
+	cancelEvent, ok := workflowRunEventByType(cancelled.Events, "run_cancelled")
+	stoppedRoundIDs, _ := cancelEvent.Payload["stopped_round_ids"].([]any)
+	if !ok || len(stoppedRoundIDs) != 1 || stoppedRoundIDs[0] != roundID {
+		t.Fatalf("cancelled round event = %+v", cancelEvent)
 	}
 }
 
@@ -6025,7 +6736,7 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 	if got := strings.Join(decorated.Recovery.ActiveNodeRunIDs, ","); got != "node-agent,node-child" {
 		t.Fatalf("active node ids = %q", got)
 	}
-	if got := strings.Join(decorated.Recovery.RedispatchActiveNodeRunIDs, ","); got != "node-agent,node-child" {
+	if got := strings.Join(decorated.Recovery.RedispatchActiveNodeRunIDs, ","); got != "node-agent" {
 		t.Fatalf("redispatch node ids = %q", got)
 	}
 	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "retry_workflow_node"); action == nil ||
@@ -6044,10 +6755,9 @@ func TestWorkflowRunWithRecoverySummarizesLatestAttemptsAndActions(t *testing.T)
 	}
 	if action := workflowRunSuggestedActionByName(decorated.Recovery.SuggestedActions, "redispatch_active_nodes"); action == nil ||
 		action.Args["redispatch_active"] != true ||
-		strings.Join(action.NodeRunIDs, ",") != "node-agent,node-child" ||
-		len(action.NodeContexts) != 2 ||
-		action.NodeContexts[0].Phase != "Dispatch" ||
-		action.NodeContexts[1].AgentType != "workflow-coordinator" {
+		strings.Join(action.NodeRunIDs, ",") != "node-agent" ||
+		len(action.NodeContexts) != 1 ||
+		action.NodeContexts[0].Phase != "Dispatch" {
 		t.Fatalf("redispatch action = %+v", action)
 	}
 }
@@ -10349,6 +11059,7 @@ func newTestServiceWithDB(t *testing.T) (*Service, *sql.DB) {
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00052_workflow_node_runs.sql")
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00053_workflow_run_execution_snapshot.sql")
 	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00054_workflow_resumable_created_cursor.sql")
+	applyWorkflowServiceMigrationFile(t, db, "../../../db/migrations/sqlite/00055_workflow_dispatches.sql")
 	service := NewService(workflowstore.NewRepository(config.Config{DatabaseDriver: "sqlite"}, db))
 	service.scriptExecutor = func(context.Context, protocol.WorkflowDefinition, protocol.WorkflowRun) (workflowScriptResult, error) {
 		return workflowScriptResult{}, nil

@@ -1,5 +1,5 @@
 // INPUT: Room runtime task lifecycle events and their owner-scoped Workflow run/attempt identity.
-// OUTPUT: Idempotent durable task updates plus post-commit Workflow notifications and continuation.
+// OUTPUT: Idempotent atomic task/dispatch terminal updates plus post-commit Workflow notifications and continuation.
 // POS: Async Room task callback adapter; storage owns the revision/terminal-truth linearization point.
 package workflow
 
@@ -47,7 +47,20 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 		if !workflowRoomTaskEventMatchesRun(run, taskEvent, preferred) {
 			return
 		}
-		updatedRun, updatedNodeRun := s.persistRoomWorkflowTaskEvent(ctx, run, event, taskEvent, preferred)
+		updatedRun, updatedNodeRun, persistErr := s.persistRoomWorkflowTaskEvent(ctx, run, event, taskEvent, preferred)
+		if persistErr != nil {
+			s.logger.ErrorContext(
+				ctx,
+				"持久化 Workflow Room task 与 dispatch settlement 失败",
+				"workflow_id", run.WorkflowID,
+				"run_id", run.RunID,
+				"node_run_id", workflowFirstNonEmpty(taskEvent.NodeRunID, preferred),
+				"task_id", taskEvent.TaskID,
+				"task_status", taskEvent.Status,
+				"err", persistErr,
+			)
+			return
+		}
 		if updatedRun == nil || updatedNodeRun == nil || strings.TrimSpace(updatedNodeRun.NodeRunID) == "" {
 			return
 		}
@@ -70,21 +83,77 @@ func (s *Service) observeRoomWorkflowEvent(run protocol.WorkflowRun, preferredNo
 	}
 }
 
+func workflowRoomTaskDispatchSettlement(
+	run protocol.WorkflowRun,
+	taskEvent workflowRoomTaskEvent,
+	preferredNodeRunID string,
+) *workflowstore.NodeDispatchOutcome {
+	if !workflowNodeRunStatusTerminal(taskEvent.Status) {
+		return nil
+	}
+	nodeRun, ok := workflowRoomTaskEventNodeRun(run, taskEvent, preferredNodeRunID)
+	if !ok || nodeRun.Dispatch == nil {
+		return nil
+	}
+	dispatch := *nodeRun.Dispatch
+	switch dispatch.Status {
+	case protocol.WorkflowDispatchStatusClaimed,
+		protocol.WorkflowDispatchStatusAmbiguous,
+		protocol.WorkflowDispatchStatusAccepted,
+		protocol.WorkflowDispatchStatusSettled:
+	default:
+		return nil
+	}
+	eventID := workflowStableDispatchID(
+		"wfe_dispatch_settled",
+		dispatch.DispatchID,
+		taskEvent.TaskID,
+		string(taskEvent.Status),
+	)
+	return &workflowstore.NodeDispatchOutcome{
+		OwnerUserID:  run.OwnerUserID,
+		RunID:        run.RunID,
+		NodeRunID:    nodeRun.NodeRunID,
+		DispatchID:   dispatch.DispatchID,
+		LeaseOwner:   dispatch.LeaseOwner,
+		FencingToken: dispatch.FencingToken,
+		ExternalID:   taskEvent.TaskID,
+		Receipt: map[string]any{
+			"task_id": taskEvent.TaskID,
+			"status":  taskEvent.Status,
+			"error":   taskEvent.Error,
+		},
+		Error:      taskEvent.Error,
+		OccurredAt: taskEvent.EventTime,
+		Event: protocol.WorkflowEvent{
+			EventID:   eventID,
+			RunID:     run.RunID,
+			NodeID:    nodeRun.NodeID,
+			EventType: "node_dispatch_settled",
+			Message:   "Workflow node Room dispatch reached a terminal task outcome.",
+			CreatedAt: taskEvent.EventTime,
+		},
+	}
+}
+
 func (s *Service) persistRoomWorkflowTaskEvent(
 	ctx context.Context,
 	run protocol.WorkflowRun,
 	event protocol.EventMessage,
 	taskEvent workflowRoomTaskEvent,
 	preferredNodeRunID string,
-) (*protocol.WorkflowRun, *protocol.WorkflowNodeRun) {
+) (*protocol.WorkflowRun, *protocol.WorkflowNodeRun, error) {
 	conflictCount := 0
 	for {
 		if ctx.Err() != nil {
-			return nil, nil
+			return nil, nil, ctx.Err()
 		}
 		currentRun, err := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
-		if err != nil || currentRun == nil || workflowRunStatusTerminal(currentRun.Status) {
-			return nil, nil
+		if err != nil {
+			return nil, nil, err
+		}
+		if currentRun == nil || workflowRunStatusTerminal(currentRun.Status) {
+			return nil, nil, nil
 		}
 		validatedTaskEvent := workflowRoomTaskEventWithSchemaValidation(*currentRun, taskEvent, preferredNodeRunID)
 		startedAt := validatedTaskEvent.EventTime
@@ -111,6 +180,7 @@ func (s *Service) persistRoomWorkflowTaskEvent(
 			StartedAt:          &startedAt,
 			FinishedAt:         finishedAt,
 			Event:              workflowEvent,
+			DispatchSettlement: workflowRoomTaskDispatchSettlement(*currentRun, validatedTaskEvent, preferredNodeRunID),
 			PreferredNodeRunID: workflowFirstNonEmpty(validatedTaskEvent.NodeRunID, preferredNodeRunID),
 			PreferredNodeKey:   validatedTaskEvent.NodeKey,
 			Guard: workflowstore.RunTransitionGuard{
@@ -125,25 +195,31 @@ func (s *Service) persistRoomWorkflowTaskEvent(
 		if errors.Is(applyErr, workflowstore.ErrRunTransitionConflict) {
 			conflictCount++
 			if !workflowWaitForRoomTaskReconcile(ctx, conflictCount) {
-				return nil, nil
+				return nil, nil, ctx.Err()
 			}
 			continue
 		}
-		if applyErr != nil || updatedNodeRun == nil {
-			return nil, nil
+		if applyErr != nil {
+			return nil, nil, applyErr
+		}
+		if updatedNodeRun == nil {
+			return nil, nil, nil
 		}
 		updatedRun, reloadErr := s.repo.GetRun(ctx, run.OwnerUserID, run.RunID)
-		if reloadErr != nil || updatedRun == nil || workflowRunStatusTerminal(updatedRun.Status) {
-			return nil, nil
+		if reloadErr != nil {
+			return nil, nil, reloadErr
+		}
+		if updatedRun == nil || workflowRunStatusTerminal(updatedRun.Status) {
+			return nil, nil, nil
 		}
 		currentNodeRun, ok := findWorkflowNodeRunByID(updatedRun.NodeRuns, updatedNodeRun.NodeRunID)
 		if !ok ||
 			currentNodeRun.Status != updatedNodeRun.Status ||
 			currentNodeRun.TaskID != updatedNodeRun.TaskID ||
 			!currentNodeRun.UpdatedAt.Equal(updatedNodeRun.UpdatedAt) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return updatedRun, &currentNodeRun
+		return updatedRun, &currentNodeRun, nil
 	}
 }
 

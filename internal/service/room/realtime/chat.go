@@ -30,6 +30,7 @@ type roomChatExecution struct {
 	service            *Service
 	ctx                context.Context
 	request            ChatRequest
+	admissionID        string
 	sessionKey         string
 	roomID             string
 	conversationID     string
@@ -128,46 +129,91 @@ func (s *Service) HandleChat(ctx context.Context, request ChatRequest) error {
 	return s.handleChat(ctx, request)
 }
 
+// HandleChatWithReceipt 幂等受理 Room 主对话消息，并返回 canonical admission receipt。
+func (s *Service) HandleChatWithReceipt(ctx context.Context, request ChatRequest) (ChatReceipt, error) {
+	return s.handleChatWithReceipt(ctx, request)
+}
+
 // handleChat 负责获取 conversation 级派发闸门。
 func (s *Service) handleChat(ctx context.Context, request ChatRequest) error {
+	_, err := s.handleChatWithReceipt(ctx, request)
+	return err
+}
+
+// handleChatWithReceipt 负责获取 conversation 级派发闸门并返回受理回执。
+func (s *Service) handleChatWithReceipt(ctx context.Context, request ChatRequest) (ChatReceipt, error) {
 	sessionKey, conversationID, err := s.validateChatRequest(request)
 	if err != nil {
-		return err
+		return ChatReceipt{}, err
 	}
 	lease := s.lockRoomDispatch(sessionKey, conversationID)
 	defer lease.Unlock()
-	return s.handleChatLocked(ctx, request)
+	return s.handleChatLockedWithReceipt(ctx, request)
 }
 
 // handleChatLocked 在已经持有 conversation 派发闸门时执行输入交接。
 func (s *Service) handleChatLocked(ctx context.Context, request ChatRequest) error {
+	_, err := s.handleChatLockedWithReceipt(ctx, request)
+	return err
+}
+
+// handleChatLockedWithReceipt 在已经持有 conversation 派发闸门时执行输入交接并返回回执。
+func (s *Service) handleChatLockedWithReceipt(ctx context.Context, request ChatRequest) (receipt ChatReceipt, err error) {
 	execution, err := s.prepareRoomChat(ctx, request)
 	if err != nil {
-		return err
+		return receipt, err
 	}
+	receipt, launch, err := s.claimRoomChatAdmission(execution)
+	if err != nil {
+		return receipt, err
+	}
+	if receipt.RoundID != "" {
+		execution.useAdmissionReceipt(receipt)
+	}
+	receipt.RuntimeAttached = s.roomChatAdmissionAlreadyRunning(execution, receipt)
+	if launch && receipt.RuntimeAttached {
+		return s.startRoomChatAdmission(execution.ctx, receipt)
+	}
+	if !launch {
+		return receipt, nil
+	}
+	roundLaunched := false
+	defer func() {
+		if err != nil && !roundLaunched {
+			s.failRoomChatAdmissionBeforeLaunch(execution.ctx, receipt, err)
+		}
+	}()
 	if err = s.cancelActiveRoomGoalForUser(execution.ctx, execution.sessionKey, request.Content); err != nil {
-		return err
+		return receipt, err
 	}
 	if len(execution.targetAgentIDs) == 0 {
 		if err = execution.persistInput(); err != nil {
-			return err
+			return receipt, err
 		}
 		_, handleErr := execution.finishWithoutTarget()
-		return handleErr
+		return receipt, handleErr
 	}
 	if handled, routeErr := execution.routeActiveSlots(); handled {
-		return routeErr
+		return receipt, routeErr
 	}
 	if err = execution.persistInput(); err != nil {
-		return err
+		return receipt, err
 	}
 
 	activeRound, pending := execution.buildRound()
 	if len(activeRound.Slots) == 0 {
-		return execution.reportUnavailableMembers()
+		return receipt, execution.reportUnavailableMembers()
 	}
 	execution.startRound(activeRound, pending)
-	return nil
+	// startRound has handed the side effect to the runtime. From this point a
+	// failed started receipt is ambiguous, not a definitive launch failure:
+	// keep the fenced launching lease so replay cannot immediately launch a
+	// duplicate round. Same-process replay reconciles the registered round;
+	// another process must wait for the lease before taking over.
+	roundLaunched = true
+	receipt.RuntimeAttached = true
+	receipt, err = s.startRoomChatAdmission(execution.ctx, receipt)
+	return receipt, err
 }
 
 func (s *Service) prepareRoomChat(ctx context.Context, request ChatRequest) (*roomChatExecution, error) {
@@ -263,6 +309,7 @@ func (s *Service) prepareRoomChat(ctx context.Context, request ChatRequest) (*ro
 }
 
 func ensureRoomChatIDs(request *ChatRequest) {
+	normalizeRoomChatAdmissionRequest(request)
 	if strings.TrimSpace(request.RoundID) == "" {
 		request.RoundID = protocol.NewRoundID()
 	}
@@ -343,21 +390,31 @@ func newRoomUserMessage(
 	if len(attachments) > 0 {
 		result["attachments"] = attachments
 	}
+	if clientRequestID := strings.TrimSpace(request.ClientRequestID); clientRequestID != "" {
+		result["client_request_id"] = clientRequestID
+		result["idempotency_fingerprint"] = roomChatRequestFingerprint(request)
+	}
 	return result
 }
 
 func (e *roomChatExecution) persistInput() error {
 	if !e.request.Internal || e.request.BroadcastUserMessage {
-		if err := e.service.persistSharedInlineMessage(e.conversationID, e.userMessage); err != nil {
+		persisted, err := roomChatInputAlreadyPersisted(e.history, e.request)
+		if err != nil {
 			return err
 		}
-		e.history = append(e.history, e.userMessage)
-		e.service.broadcastSharedEvent(
-			e.ctx,
-			e.sessionKey,
-			e.roomID,
-			roomdomain.WrapMessageEvent(e.roomID, e.conversationID, e.userMessage, e.request.RoundID),
-		)
+		if !persisted {
+			if err = e.service.persistSharedInlineMessage(e.conversationID, e.userMessage); err != nil {
+				return err
+			}
+			e.history = append(e.history, e.userMessage)
+			e.service.broadcastSharedEvent(
+				e.ctx,
+				e.sessionKey,
+				e.roomID,
+				roomdomain.WrapMessageEvent(e.roomID, e.conversationID, e.userMessage, e.request.RoundID),
+			)
+		}
 	}
 	if e.request.Internal {
 		return nil
@@ -539,6 +596,9 @@ func (e *roomChatExecution) buildRound() (*activeRoomRound, []protocol.ChatAckPe
 		Context:               e.contextValue,
 		RoundID:               e.request.RoundID,
 		RootRoundID:           e.request.RoundID,
+		AdmissionID:           strings.TrimSpace(e.admissionID),
+		ClientRequestID:       strings.TrimSpace(e.request.ClientRequestID),
+		RequestFingerprint:    roomChatRequestFingerprint(e.request),
 		OwnerUserID:           authctx.OwnerUserID(e.ctx),
 		Internal:              e.request.Internal,
 		InputOptions:          e.request.InputOptions,
@@ -561,6 +621,10 @@ func (e *roomChatExecution) buildRound() (*activeRoomRound, []protocol.ChatAckPe
 		}
 		msgID := newRealtimeID()
 		agentRoundID := protocol.NewAgentRoundID()
+		if clientRequestID := strings.TrimSpace(e.request.ClientRequestID); clientRequestID != "" {
+			msgID = deterministicRoomChatID("workflow_slot", e.conversationID, clientRequestID, agentID)
+			agentRoundID = deterministicRoomChatID("workflow_agent_round", e.conversationID, clientRequestID, agentID)
+		}
 		slotTrigger := initialTrigger
 		slotTrigger.TargetAgentID = agentID
 		slot := &activeRoomSlot{
@@ -621,6 +685,9 @@ func (e *roomChatExecution) reportUnavailableMembers() error {
 			"Room 中没有可用成员会话",
 		),
 	)
+	if e.request.Internal && strings.TrimSpace(e.admissionID) != "" {
+		return errors.New("Room 中没有可用成员会话")
+	}
 	return nil
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/nexus-research-lab/nexus/internal/service/conversation/titlegen"
 	preferencessvc "github.com/nexus-research-lab/nexus/internal/service/preferences"
 	usagesvc "github.com/nexus-research-lab/nexus/internal/service/usage"
+	roomchatstore "github.com/nexus-research-lab/nexus/internal/storage/roomchat"
 	workspacestore "github.com/nexus-research-lab/nexus/internal/storage/workspace"
 	"log/slog"
 	"strings"
@@ -91,6 +92,26 @@ type ChatRequest struct {
 	EventObserver         RoomEventObserver
 }
 
+// ChatReceipt 是 Room 对内部幂等聊天受理的持久回执。
+// Accepted 表示 inbox 已受理请求；Started 表示对应 round 曾交给 runtime；
+// RuntimeAttached 表示当前 Room 进程仍持有匹配的 active round。
+type ChatReceipt struct {
+	AdmissionID     string
+	OwnerUserID     string
+	ConversationID  string
+	ClientRequestID string
+	RoundID         string
+	UserMessageID   string
+	LeaseOwner      string
+	Duplicate       bool
+	Accepted        bool
+	Started         bool
+	RuntimeAttached bool
+	FencingToken    int64
+	AcceptedAt      time.Time
+	StartedAt       *time.Time
+}
+
 // InterruptRequest 表示 Room 会话中断请求。按 root round + agent slot 定位执行对象。
 type InterruptRequest struct {
 	SessionKey   string
@@ -119,6 +140,14 @@ type roomContextStore interface {
 	BuildRoomSkillPrompt(context.Context, []string) (string, error)
 }
 
+type roomChatAdmissionStore interface {
+	Admit(context.Context, roomchatstore.AdmitInput) (roomchatstore.AdmitResult, error)
+	GetByKey(context.Context, string, string, string) (*roomchatstore.Admission, error)
+	ClaimLaunch(context.Context, roomchatstore.ClaimLaunchInput) (roomchatstore.ClaimLaunchResult, error)
+	MarkStarted(context.Context, roomchatstore.LaunchTransitionInput) (*roomchatstore.Admission, error)
+	MarkFailed(context.Context, roomchatstore.LaunchTransitionInput) (*roomchatstore.Admission, error)
+}
+
 type Service struct {
 	config           config.Config
 	rooms            roomContextStore
@@ -133,6 +162,8 @@ type Service struct {
 	directedWakes    *workspacestore.RoomDirectedMessageWakeStore
 	publicHandoffs   *workspacestore.RoomPublicHandoffStore
 	inputQueue       *workspacestore.InputQueueStore
+	chatAdmissions   roomChatAdmissionStore
+	admissionOwner   string
 	usage            usageRecorder
 	quota            quotaChecker
 	goals            goalContextProvider
@@ -216,11 +247,20 @@ func NewServiceWithFactory(
 		directedWakes:    workspacestore.NewRoomDirectedMessageWakeStore(cfg.WorkspacePath),
 		publicHandoffs:   workspacestore.NewRoomPublicHandoffStore(cfg.WorkspacePath),
 		inputQueue:       workspacestore.NewInputQueueStore(cfg.WorkspacePath),
+		admissionOwner:   newRealtimeID(),
 		factory:          factory,
 		logger:           logx.NewDiscardLogger(),
 		rounds:           newRoomRoundRegistry(),
 		wakeTimers:       newRoomWakeTimerRegistry(),
 	}
+}
+
+// SetChatAdmissionStore 注入 durable Room chat admission inbox。
+func (s *Service) SetChatAdmissionStore(store roomChatAdmissionStore) {
+	if s == nil {
+		return
+	}
+	s.chatAdmissions = store
 }
 
 // SetRoomBroadcaster 注入 Room 共享事件广播器。

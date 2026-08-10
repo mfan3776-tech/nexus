@@ -1,3 +1,6 @@
+// INPUT: Resume requests, persisted run snapshots, active node state, and explicit retry flags.
+// OUTPUT: Script continuation, recovery-aware dispatch decisions, and canonical run refreshes.
+// POS: Workflow continuation entrypoint used by HTTP, MCP, lifecycle recovery, Room events, and Goal steering.
 package workflow
 
 import (
@@ -86,7 +89,7 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 	if batchSize <= 0 || batchSize > 100 {
 		batchSize = 100
 	}
-	throughCreatedAt := time.Now().UTC()
+	throughCreatedAt := s.nowFn().UTC()
 	var afterCreatedAt *time.Time
 	afterRunID := ""
 	resumedCount := 0
@@ -106,8 +109,9 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 				continue
 			}
 			resumed, resumeErr := s.resumeWorkflowRun(ctx, run.OwnerUserID, run.RunID, workflowResumeOptions{
+				ProcessRestart: true,
 				Dispatch: workflowDispatchOptions{
-					RedispatchActiveCalls: true,
+					RedispatchMissingTasks: true,
 					ResumeEvent: &workflowResumeEvent{
 						Source: "startup_recovery",
 					},
@@ -135,6 +139,7 @@ func (s *Service) ResumeAllActiveRuns(ctx context.Context, limit int) (int, erro
 type workflowResumeOptions struct {
 	IncludePaused     bool
 	RetryFailedScript bool
+	ProcessRestart    bool
 	ResumeEvent       *workflowResumeEvent
 	Dispatch          workflowDispatchOptions
 }
@@ -143,8 +148,13 @@ func (s *Service) resumeWorkflowRun(ctx context.Context, ownerUserID string, run
 	if s == nil || s.repo == nil {
 		return nil, ErrRunNotFound
 	}
-	s.resumeMu.Lock()
-	defer s.resumeMu.Unlock()
+	var unlock func()
+	var err error
+	ctx, unlock, err = s.lockWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return s.resumeWorkflowRunUnlocked(ctx, ownerUserID, runID, options)
 }
 
@@ -181,11 +191,47 @@ func (s *Service) resumeWorkflowRunUnlocked(ctx context.Context, ownerUserID str
 	if err != nil {
 		return s.recordRunDispatchFailure(ctx, *run, err)
 	}
+	if options.ProcessRestart {
+		recovered, recoverErr := s.recoverRoomNodeRunsAfterProcessRestart(ctx, *definition, *run)
+		if recoverErr != nil {
+			return recovered, recoverErr
+		}
+		if recovered != nil {
+			run = recovered
+		}
+		if workflowRunHasInFlightRoomDispatch(*run) {
+			return run, nil
+		}
+	}
+	if options.Dispatch.RedispatchActiveCalls {
+		if options.ResumeEvent != nil {
+			resumed, resumeErr := s.recordRunResumed(ctx, *run, options.ResumeEvent)
+			if resumeErr != nil {
+				return nil, resumeErr
+			}
+			if resumed != nil {
+				run = resumed
+			}
+		}
+		return s.replaceActiveRoomNodeRuns(
+			ctx,
+			*definition,
+			*run,
+			workflowResumeReason(options.ResumeEvent),
+		)
+	}
 	dispatchOptions := options.Dispatch
 	if dispatchOptions.ResumeEvent == nil {
 		dispatchOptions.ResumeEvent = options.ResumeEvent
 	}
 	return s.dispatchCreatedRun(ctx, *definition, run, dispatchOptions)
+}
+
+func workflowResumeReason(resume *workflowResumeEvent) string {
+	if resume == nil {
+		return ""
+	}
+	return strings.TrimSpace(resume.Reason)
 }
 
 func (s *Service) retryFailedScriptRunUnlocked(ctx context.Context, run protocol.WorkflowRun, options workflowResumeOptions) (*protocol.WorkflowRun, error) {

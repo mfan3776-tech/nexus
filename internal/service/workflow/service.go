@@ -1,12 +1,16 @@
+// INPUT: Workflow repositories, Room runtime adapters, tool runners, lifecycle hooks, and change observers.
+// OUTPUT: Cohesive Workflow service API for definitions, runs, commands, recovery, and runtime wiring.
+// POS: Workflow service composition root below app/server and above storage, Room, Goal, and runtime adapters.
 package workflow
 
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/nexus-research-lab/nexus/internal/infra/logx"
 	"github.com/nexus-research-lab/nexus/internal/protocol"
 	workflowstore "github.com/nexus-research-lab/nexus/internal/storage/workflow"
 )
@@ -17,24 +21,41 @@ type Service struct {
 	room             roomRunner
 	toolRunner       ToolRunner
 	taskStopper      workflowTaskStopper
+	roundStopper     workflowRoundStopper
 	notifier         workflowChangeNotifier
+	logger           *slog.Logger
 	nowFn            func() time.Time
 	idFactory        func(string) string
 	scriptExecutor   workflowScriptExecutor
 	workflowFileDirs []string
 	fileSyncTimeout  time.Duration
-	resumeMu         sync.Mutex
+	dispatchOwner    string
+	runLocks         workflowRunLockSet
 }
 
 // NewService 创建 workflow 服务。
 func NewService(repo *workflowstore.Repository) *Service {
 	return &Service{
 		repo:            repo,
+		logger:          logx.NewDiscardLogger(),
 		nowFn:           func() time.Time { return time.Now().UTC() },
 		idFactory:       newID,
 		scriptExecutor:  executeWorkflowScriptWithNode,
 		fileSyncTimeout: workflowFileSyncRequestTimeout,
+		dispatchOwner:   newID("workflow_dispatcher"),
 	}
+}
+
+// SetLogger 注入 Workflow 业务日志实例。
+func (s *Service) SetLogger(logger *slog.Logger) {
+	if s == nil {
+		return
+	}
+	if logger == nil {
+		s.logger = logx.NewDiscardLogger()
+		return
+	}
+	s.logger = logger
 }
 
 // ToolRequest 描述 workflow tool() 节点要调用的内建 MCP 工具。
@@ -94,6 +115,14 @@ func (s *Service) SetTaskStopper(stopper workflowTaskStopper) {
 		return
 	}
 	s.taskStopper = stopper
+}
+
+// SetRoundStopper 注入 Room root round 停止能力，用于尚未产生 task ID 的 active replacement。
+func (s *Service) SetRoundStopper(stopper workflowRoundStopper) {
+	if s == nil {
+		return
+	}
+	s.roundStopper = stopper
 }
 
 // SetChangeNotifier 注入 workflow 变更广播器。

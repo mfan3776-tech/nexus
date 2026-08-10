@@ -1,3 +1,6 @@
+// INPUT: Workflow run rows, node rows, execution snapshots, events, and CAS transition guards.
+// OUTPUT: Owner-scoped run mutations, terminal control updates, event insertion, and canonical reloads.
+// POS: Workflow storage transaction boundary for run lifecycle and terminal truth linearization.
 package workflow
 
 import (
@@ -433,6 +436,39 @@ WHERE owner_user_id = ` + r.bind(5) + ` AND run_id = ` + r.bind(6)
 		return nil, err
 	}
 	if cancelActiveNodes {
+		dispatchQuery := `UPDATE workflow_dispatches SET
+    status = ` + r.bind(1) + `,
+    lease_expires_at = NULL,
+    recovery_not_before = NULL,
+    last_error = COALESCE(NULLIF(` + r.bind(2) + `, ''), last_error),
+    settled_at = COALESCE(settled_at, ` + r.bind(3) + `),
+    updated_at = ` + r.bind(4) + `
+WHERE run_id = ` + r.bind(5) + `
+  AND status IN (` + r.bind(6) + `, ` + r.bind(7) + `, ` + r.bind(8) + `, ` + r.bind(9) + `)
+  AND node_run_id IN (
+      SELECT node_run_id
+      FROM workflow_node_runs
+      WHERE run_id = ` + r.bind(10) + `
+        AND status IN (` + r.bind(11) + `, ` + r.bind(12) + `)
+  )`
+		if _, err := tx.ExecContext(
+			ctx,
+			dispatchQuery,
+			protocol.WorkflowDispatchStatusSettled,
+			strings.TrimSpace(reason),
+			updatedAt,
+			updatedAt,
+			strings.TrimSpace(runID),
+			protocol.WorkflowDispatchStatusPlanned,
+			protocol.WorkflowDispatchStatusClaimed,
+			protocol.WorkflowDispatchStatusAmbiguous,
+			protocol.WorkflowDispatchStatusAccepted,
+			strings.TrimSpace(runID),
+			protocol.WorkflowNodeRunStatusPending,
+			protocol.WorkflowNodeRunStatusRunning,
+		); err != nil {
+			return nil, err
+		}
 		nodeQuery := `UPDATE workflow_node_runs SET
     status = ` + r.bind(1) + `,
     error = COALESCE(NULLIF(` + r.bind(2) + `, ''), error),
@@ -754,6 +790,19 @@ func (r *Repository) ListNodeRuns(ctx context.Context, runID string) ([]protocol
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	dispatches, err := r.listLatestNodeDispatches(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	for index := range items {
+		if dispatch, ok := dispatches[items[index].NodeRunID]; ok {
+			item := dispatch
+			items[index].Dispatch = &item
+		}
 	}
 	return items, nil
 }

@@ -35,6 +35,14 @@ export type WorkflowNodeRunStatus =
   | "skipped"
   | "cancelled";
 export type WorkflowExecutorType = "agent" | "workflow" | "human" | "tool" | "room";
+export type WorkflowDispatchKind = "agent" | "room";
+export type WorkflowDispatchStatus =
+  | "planned"
+  | "claimed"
+  | "accepted"
+  | "settled"
+  | "ambiguous"
+  | "failed";
 export type WorkflowRunGoalScope = "current_goal" | "goal" | "room" | "unbound";
 
 export interface WorkflowNode {
@@ -161,6 +169,31 @@ export interface WorkflowArtifact {
   created_at: string;
 }
 
+export interface WorkflowDispatch {
+  dispatch_id: string;
+  run_id: string;
+  node_run_id: string;
+  kind: WorkflowDispatchKind;
+  epoch: number;
+  idempotency_key: string;
+  request_fingerprint: string;
+  status: WorkflowDispatchStatus;
+  lease_owner?: string;
+  lease_expires_at?: string | null;
+  fencing_token: number;
+  attempt: number;
+  round_id?: string;
+  user_message_id?: string;
+  external_id?: string;
+  redispatch_source?: string;
+  receipt?: Record<string, unknown>;
+  last_error?: string;
+  accepted_at?: string | null;
+  settled_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface WorkflowNodeRun {
   node_run_id: string;
   run_id: string;
@@ -175,6 +208,7 @@ export interface WorkflowNodeRun {
   input?: Record<string, unknown>;
   output?: Record<string, unknown>;
   error?: string;
+  dispatch?: WorkflowDispatch;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;

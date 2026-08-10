@@ -1,3 +1,6 @@
+// INPUT: Room conversation runtime state, round identities, slots, guidance, and Workflow dispatch references.
+// OUTPUT: In-memory round lookup, lifecycle mutation, runtime attachment checks, and stop targets.
+// POS: Realtime Room execution registry that Workflow uses as the live counterpart to durable dispatch truth.
 package realtime
 
 import (
@@ -327,6 +330,34 @@ func (r *roomRoundRegistry) findByRoundID(sessionKey string, roundID string) *ac
 			continue
 		}
 		if strings.TrimSpace(roundValue.RootRoundID) == roundID || strings.TrimSpace(roundValue.RoundID) == roundID {
+			return roundValue
+		}
+	}
+	return nil
+}
+
+func (r *roomRoundRegistry) findByAdmission(
+	sessionKey string,
+	admissionID string,
+	clientRequestID string,
+	roundID string,
+	requestFingerprint string,
+) *activeRoomRound {
+	admissionID = strings.TrimSpace(admissionID)
+	clientRequestID = strings.TrimSpace(clientRequestID)
+	roundID = strings.TrimSpace(roundID)
+	requestFingerprint = strings.TrimSpace(requestFingerprint)
+	if admissionID == "" || clientRequestID == "" || roundID == "" || requestFingerprint == "" {
+		return nil
+	}
+	for _, roundValue := range r.roundsForSession(sessionKey) {
+		if roundValue == nil || strings.TrimSpace(roundValue.SessionKey) != strings.TrimSpace(sessionKey) {
+			continue
+		}
+		if strings.TrimSpace(roundValue.AdmissionID) == admissionID &&
+			strings.TrimSpace(roundValue.ClientRequestID) == clientRequestID &&
+			strings.TrimSpace(roundValue.RoundID) == roundID &&
+			strings.TrimSpace(roundValue.RequestFingerprint) == requestFingerprint {
 			return roundValue
 		}
 	}

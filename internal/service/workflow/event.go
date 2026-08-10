@@ -1,3 +1,6 @@
+// INPUT: Workflow definition and run changes emitted by service transitions.
+// OUTPUT: Normalized change notifications and event helper projections for UI, Room, and Goal observers.
+// POS: Workflow service notification boundary; storage commits remain the canonical state mutation point.
 package workflow
 
 import (
@@ -173,11 +176,13 @@ func workflowNodeRunRedispatchActiveSnapshot(runStatus protocol.WorkflowRunStatu
 		return false
 	}
 	switch nodeRun.Status {
-	case protocol.WorkflowNodeRunStatusPending, protocol.WorkflowNodeRunStatusRunning:
+	case protocol.WorkflowNodeRunStatusPending:
+		return workflowNodeRunReplacementNeedsContinuation(nodeRun)
+	case protocol.WorkflowNodeRunStatusRunning:
 	default:
 		return false
 	}
-	if nodeRun.Status == protocol.WorkflowNodeRunStatusRunning && strings.TrimSpace(nodeRun.TaskID) != "" {
+	if strings.TrimSpace(nodeRun.TaskID) != "" {
 		return true
 	}
 	return workflowNodeRunRecoverableChildStartupSnapshot(nodeRun)

@@ -1,3 +1,6 @@
+// INPUT: User or Workflow interrupt requests scoped to a Room session, round, or agent slot.
+// OUTPUT: Runtime stop signals plus round or slot terminal projection without mutating durable Workflow state.
+// POS: Realtime Room control surface used by manual interrupts and Workflow cancellation cleanup.
 package realtime
 
 import (
@@ -30,6 +33,23 @@ func (s *Service) HandleInterrupt(ctx context.Context, request InterruptRequest)
 		return s.interruptActiveRound(ctx, roundValue, "")
 	}
 	return s.interruptRound(ctx, sessionKey, "", "", false)
+}
+
+// StopWorkflowRound idempotently stops one Workflow-owned root round.
+func (s *Service) StopWorkflowRound(ctx context.Context, sessionKey string, roundID string) error {
+	normalizedSessionKey, err := protocol.RequireStructuredSessionKey(sessionKey)
+	if err != nil {
+		return err
+	}
+	roundID = strings.TrimSpace(roundID)
+	if roundID == "" {
+		return errors.New("target room round is required")
+	}
+	roundValue := s.findActiveRoundByRoundID(normalizedSessionKey, roundID)
+	if roundValue == nil {
+		return nil
+	}
+	return s.interruptActiveRound(ctx, roundValue, "Workflow active attempt was replaced.")
 }
 
 // InterruptConversation 中断指定 conversation 的全部活跃轮次。
